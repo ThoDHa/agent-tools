@@ -1,8 +1,10 @@
-# Shared test harness for the repo's Result-line suites:
-# tests/tasks/test-tasks.sh, tests/tasks/test-tasks-hazard.sh,
-# tests/task-metrics/test-task-metrics.sh, tests/oc-continue/test-oc-continue.sh,
-# tests/pi-continue/test-pi-continue.sh, tests/agents-md/test-sync.sh,
-# tests/pi-agents/test-sync.sh, and tests/pi/test-pi.sh.
+# Shared test harness for the Result-line suites. The store-local
+# consumers are tests/tasks/test-tasks.sh and
+# tests/tasks/test-tasks-hazard.sh beside this file; the dotfiles
+# staying suites (tests/task-metrics/, tests/oc-continue/,
+# tests/pi-continue/, tests/agents-md/, tests/pi-agents/, and tests/pi/)
+# source it through the repo-side symlink at the dotfiles
+# tests/lib/harness.sh, which resolves into this store.
 # lint-corpus.sh runs a different contract
 # (fail-fast lint, no counters) and is out of bounds here. Sourcing it
 # defines the per-suite pass/fail/skip counters, the ok/bad/skip_test
