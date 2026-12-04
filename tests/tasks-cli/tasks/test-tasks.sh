@@ -2094,7 +2094,8 @@ if ((EUID == 0)); then
 	skip_test "edit reports a write failure explicitly (skipped under root)"
 	skip_test "write failure is not misreported as unknown section (skipped under root)"
 	skip_test "write failure names the task file (skipped under root)"
-	skip_test "a failed edit leaves Updated untouched and leaves no temp file behind (skipped under root)"
+	skip_test "a failed edit leaves Updated untouched (skipped under root)"
+	skip_test "a failed edit leaves no temp file behind (skipped under root)"
 else
 	ed_fail_updated="$(grep -oP '^\*\*Updated:\*\*\s+\K.*' "$f_ed")"
 	ed_perm_mode="$(stat -c %a "$TASKS_DIR/current")"
