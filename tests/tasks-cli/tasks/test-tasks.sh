@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1418
+EXPECTED_ASSERTIONS=1422
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -1634,6 +1634,8 @@ section "report: create failure is all-or-nothing"
 if ((EUID == 0)); then
 	skip_test "failed deposit removes nothing and mutates nothing (skipped under root)"
 	skip_test "failed deposit reports the create failure (skipped under root)"
+	skip_test "failed deposit leaves no report file (skipped under root)"
+	skip_test "failed deposit appends no Work Log entry and leaves Updated untouched (skipped under root)"
 else
 	perm_mode="$(stat -c %a "$rpdir")"
 	chmod 500 "$rpdir"
@@ -1785,6 +1787,9 @@ section "log: append failure is explicit and leaves no partial state"
 if ((EUID == 0)); then
 	skip_test "log reports an append failure explicitly (skipped under root)"
 	skip_test "a failed log append leaves the file untouched (skipped under root)"
+	skip_test "append failure names the task file (skipped under root)"
+	skip_test "a failed log append appends no entry and leaves Updated untouched (skipped under root)"
+	skip_test "a failed log append leaves no temp file behind (skipped under root)"
 else
 	lg_fail_entries_before="$(grep -c '^### ' "$f_lg")"
 	lg_fail_updated_before="$(grep -oP '^\*\*Updated:\*\*\s+\K.*' "$f_lg")"
@@ -2075,6 +2080,9 @@ if ((EUID != 0)); then
 	assert_contains "creation write failure is reported explicitly" "$cr2_err" "failed to update"
 	assert_not_contains "failed creation inserts no section" "$(cat "$f_cr2")" "## Risk Assessment"
 	rm -f "$f_cr2"
+else
+	skip_test "creation write failure is reported explicitly (skipped under root)"
+	skip_test "failed creation inserts no section (skipped under root)"
 fi
 rm -f "$f_cr"
 t render >/dev/null
@@ -2085,6 +2093,8 @@ section "edit: write failure is not misreported as unknown section"
 if ((EUID == 0)); then
 	skip_test "edit reports a write failure explicitly (skipped under root)"
 	skip_test "write failure is not misreported as unknown section (skipped under root)"
+	skip_test "write failure names the task file (skipped under root)"
+	skip_test "a failed edit leaves Updated untouched and leaves no temp file behind (skipped under root)"
 else
 	ed_fail_updated="$(grep -oP '^\*\*Updated:\*\*\s+\K.*' "$f_ed")"
 	ed_perm_mode="$(stat -c %a "$TASKS_DIR/current")"
@@ -7020,6 +7030,29 @@ else
 fi
 assert_contains "self-pin total control: drift names the actual total" "$selfpin_out" "4 passed, the suite declares 9"
 assert_contains "self-pin total control: drift gives per-section diagnostics" "$selfpin_out" "fixture beta: 2"
+
+# Labeled skips reconcile the declared total: an assertion the executing
+# environment cannot run accounts for itself as a skip_test, and the
+# pass-plus-skip comparison tolerates exactly that accounting, never a
+# silent loss.
+selfpin_fixture "$ROOT/selfpin-skip.sh" 4 "fixture alpha"
+sed -i "s/^print_result$/skip_test \"fixture skip one\"\\nskip_test \"fixture skip two\"\\nprint_result/" "$ROOT/selfpin-skip.sh"
+selfpin_run "$ROOT/selfpin-skip.sh"
+assert_eq "self-pin skip control: labeled skips reconcile the declared total" 0 "$selfpin_rc"
+assert_contains "self-pin skip control: the result line names the skips" "$selfpin_out" "2 passed, 0 failed, 2 skipped"
+
+# Skips cannot excuse a real shortfall: pass plus labeled skip still short
+# of the declaration fails, so a skip is an accounting label, never a
+# blind spot.
+selfpin_fixture "$ROOT/selfpin-short.sh" 9 "fixture alpha"
+sed -i "s/^print_result$/skip_test \"fixture skip one\"\\nskip_test \"fixture skip two\"\\nprint_result/" "$ROOT/selfpin-short.sh"
+selfpin_run "$ROOT/selfpin-short.sh"
+if ((selfpin_rc == 0)); then
+	bad "self-pin shortfall control: skips do not excuse a drift below the declaration"
+else
+	ok "self-pin shortfall control: skips do not excuse a drift below the declaration"
+fi
+assert_contains "self-pin shortfall control: drift names the pass total against the declaration" "$selfpin_out" "2 passed, the suite declares 9"
 
 # The manifest sed sees only `section "name"` lines, so a call site
 # outside that shape registers at runtime without entering the manifest;

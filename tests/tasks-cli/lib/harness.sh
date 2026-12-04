@@ -25,7 +25,11 @@
 # A derivation that cannot read the suite file, or that yields an
 # empty manifest while the registry proves the suite adopted the
 # mechanism, is itself a loud failure, never a vacuously-passing
-# empty set. The pass total must also match the declaration. Each
+# empty set. The pass-plus-skip total must also match the declaration:
+# an assertion the executing environment cannot run (a chmod provocation
+# under root, say) must account for itself as a labeled skip_test, and a
+# run reconciles only when every non-passing assertion is accounted, so
+# a silently lost assertion still fails the pin. Each
 # violation increments fail so the suite's exit gate fires; a green
 # run therefore cannot hide a section that never started, a shrunk
 # assertion count, or a manifest that stopped seeing real call
@@ -103,7 +107,7 @@ print_result() {
 			fail=$((fail + 1))
 		fi
 	fi
-	if [[ -n "${EXPECTED_ASSERTIONS:-}" ]] && ((pass != EXPECTED_ASSERTIONS)); then
+	if [[ -n "${EXPECTED_ASSERTIONS:-}" ]] && ((pass + skip != EXPECTED_ASSERTIONS)); then
 		printf 'FAIL: self-pin: assertion total drift: %d passed, the suite declares %d (bump EXPECTED_ASSERTIONS in the suite only with the change that shifts it); per-section contributions:\n' "$pass" "$EXPECTED_ASSERTIONS"
 		for ((i = 0; i < ${#SECTION_REGISTRY[@]}; i++)); do
 			start="${SECTION_STARTS[i]}"
