@@ -1667,8 +1667,9 @@ resolve_tasks_dir() {
 # Canonicalize an explicit board pin (an --dir value or a TASKS_DIR
 # value) to the absolute physical path: the option-poisoning disarm runs
 # first, prefixing a value shaped like an option or a tilde path with ./
-# so readlink sees a pathname (the same defusing cmd_lint and
-# render_unlocked apply after resolution), then readlink -f resolves
+# so readlink sees a pathname and every downstream consumer (render's
+# spawned utilities and the lint's git plumbing) receives a
+# pathname-shaped value, then readlink -f resolves
 # symlinks and traversal the way resolve_task_file's containment already
 # does. A value whose parent directories do not exist yet has no
 # physical resolution and stays verbatim (still disarmed); prints the
@@ -1897,10 +1898,6 @@ board_files() { # <tasks_dir> <array-name>
 # pre-lock via render; direct callers must hold the lock themselves).
 render_unlocked() {
 	local tasks_dir="$1"
-	# A relative tasks_dir with a leading dash or tilde option-poisons or
-	# tilde-expands the utilities the render spawns and the re-parsed trap
-	# string; "./" defuses both.
-	[[ "$tasks_dir" == -* || "$tasks_dir" == ~* ]] && tasks_dir="./$tasks_dir"
 	local dash="$tasks_dir/$DASHBOARD_NAME"
 	local tmp; tmp="$(mktemp "$dash.XXXXXX")"
 	# Both render temps die with the render span: the EXIT trap runs on
@@ -4512,9 +4509,6 @@ cmd_lint() {
 	# silently empty stream); lint_reach_repo's on-demand load is a
 	# guarded no-op after this.
 	[[ "$tasks_dir" == "$TASKS_DEV_ROOT/tasks/"* ]] && load_store_registry
-	# Same option-poisoning defusing as render_unlocked: the path is handed
-	# to git and re-parsed below.
-	[[ "$tasks_dir" == -* || "$tasks_dir" == ~* ]] && tasks_dir="./$tasks_dir"
 
 	local -a files=()
 	local subdir file
