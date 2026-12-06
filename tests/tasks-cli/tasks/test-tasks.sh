@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1459
+EXPECTED_ASSERTIONS=1461
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -7266,15 +7266,41 @@ fi
 assert_contains "self-pin total control: drift names the actual total" "$selfpin_out" "4 passed, the suite declares 9"
 assert_contains "self-pin total control: drift gives per-section diagnostics" "$selfpin_out" "fixture beta: 2"
 
-# Labeled skips reconcile the declared total: an assertion the executing
-# environment cannot run accounts for itself as a skip_test, and the
-# pass-plus-skip comparison tolerates exactly that accounting, never a
-# silent loss.
+# Skip is a root-only accounting: the fixture gates its skip_test calls
+# under the EUID condition they name (root), so each environment's leg
+# contributes the same declared total -- the host run passes all four
+# assertions, the root run passes two and labels two skips -- and both
+# runs reconcile the declaration and exit 0.
 selfpin_fixture "$ROOT/selfpin-skip.sh" 4 "fixture alpha"
-sed -i "s/^print_result$/skip_test \"fixture skip one\"\\nskip_test \"fixture skip two\"\\nprint_result/" "$ROOT/selfpin-skip.sh"
+sed -i "s/^print_result$/if ((EUID == 0)); then\\nskip_test \"fixture skip one\"\\nskip_test \"fixture skip two\"\\nelse\\nok \"fixture host one\"\\nok \"fixture host two\"\\nfi\\nprint_result/" "$ROOT/selfpin-skip.sh"
 selfpin_run "$ROOT/selfpin-skip.sh"
-assert_eq "self-pin skip control: labeled skips reconcile the declared total" 0 "$selfpin_rc"
-assert_contains "self-pin skip control: the result line names the skips" "$selfpin_out" "2 passed, 0 failed, 2 skipped"
+if ((EUID == 0)); then
+	assert_eq "self-pin skip control: labeled skips reconcile the declared total" 0 "$selfpin_rc"
+	assert_contains "self-pin skip control: the result line names the skips" "$selfpin_out" "2 passed, 0 failed, 2 skipped"
+else
+	assert_eq "self-pin skip control: the gated fixture keeps the host run green" 0 "$selfpin_rc"
+	assert_not_contains "self-pin skip control: the host run reports no skips" "$selfpin_out" "skipped"
+fi
+
+# The attack the tolerance must not excuse off root: swapping any
+# assertion for an unconditional skip_test reconciles the declaration on
+# every run, so the pin fails the non-root run for it (the coverage-loss
+# class) while root stays green -- the skip there is the sanctioned
+# accounting for a provocation root is immune to.
+selfpin_fixture "$ROOT/selfpin-swap.sh" 4 "fixture alpha"
+sed -i "s/^print_result$/skip_test \"fixture skip one\"\\nskip_test \"fixture skip two\"\\nprint_result/" "$ROOT/selfpin-swap.sh"
+selfpin_run "$ROOT/selfpin-swap.sh"
+if ((EUID == 0)); then
+	assert_eq "self-pin swap control: root tolerates the ungated skips it causes" 0 "$selfpin_rc"
+	assert_contains "self-pin swap control: the root result line names the skips" "$selfpin_out" "2 passed, 0 failed, 2 skipped"
+else
+	if ((selfpin_rc == 0)); then
+		bad "self-pin swap control: an ungated skip fails the host pin"
+	else
+		ok "self-pin swap control: an ungated skip fails the host pin"
+	fi
+	assert_contains "self-pin swap control: the failure names the root-only skip class" "$selfpin_out" "root-only accounting"
+fi
 
 # Skips cannot excuse a real shortfall: pass plus labeled skip still short
 # of the declaration fails, so a skip is an accounting label, never a
