@@ -29,7 +29,11 @@
 # an assertion the executing environment cannot run (a chmod provocation
 # under root, say) must account for itself as a labeled skip_test, and a
 # run reconciles only when every non-passing assertion is accounted, so
-# a silently lost assertion still fails the pin. Each
+# a silently lost assertion still fails the pin. The tolerance is bound
+# to its cause: skip is a root-only accounting, so a pinned run
+# executing as non-root fails the pin on any skip (gate the skip under
+# the EUID condition that causes it or restore the assertion); runs
+# without a declared pin are unaffected. Each
 # violation increments fail so the suite's exit gate fires; a green
 # run therefore cannot hide a section that never started, a shrunk
 # assertion count, or a manifest that stopped seeing real call
@@ -114,6 +118,10 @@ print_result() {
 			end="${SECTION_STARTS[$((i + 1))]:-$pass}"
 			printf '    %s: %d\n' "${SECTION_REGISTRY[i]}" "$((end - start))"
 		done
+		fail=$((fail + 1))
+	fi
+	if [[ -n "${EXPECTED_ASSERTIONS:-}" ]] && ((skip > 0)) && ((EUID != 0)); then
+		printf 'FAIL: self-pin: non-root run reports %d skipped assertion(s): skip is a root-only accounting (a provocation root is immune to, like a chmod denial), so a host skip is silent coverage loss; gate the skip under the EUID condition that causes it or restore the assertion\n' "$skip"
 		fail=$((fail + 1))
 	fi
 	printf '\nResult: \033[0;32m%d passed\033[0m, ' "$pass"
