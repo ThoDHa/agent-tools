@@ -182,6 +182,14 @@ readonly LANE_LATEST=7
 # sentinel lands last; a malformed hand-edited value may sort
 # elsewhere in its lane, but still deterministically.
 readonly UNDATED_SORT_KEY="9999-99-99 99:99"
+# The undated sentinel for the descending-keyed lanes (Completed,
+# Archive): their dated keys are digit-complemented, so the sentinel
+# must sort above every complemented stamp byte-wise; ~ is above every
+# digit and every stamp separator, so the fixed-width all-tilde key
+# lands last in both lanes. Same malformed-value caveat as the ascending
+# sentinel: a malformed hand-edited value may sort elsewhere in its
+# lane, but still deterministically.
+readonly UNDATED_DESC_SORT_KEY="~~~~~~~~~~~~~~~~"
 # Each ID segment is zero-padded to this width in the sort key, so byte
 # order equals numeric order for any plausible sequential numbering.
 readonly ID_KEY_SEGMENT_WIDTH=6
@@ -415,6 +423,36 @@ readonly AWK_ROW_HELPERS='		BEGIN {
 			}
 			sub(/^-/, "", key)
 			return key
+		}
+		# The descending sort key for a lane ordered newest-Completed-first:
+		# each digit of the stamp maps to its 9-complement and every other
+		# byte passes through, so byte order over complemented keys inverts
+		# byte order over the stamps exactly (the newest stamp complements to
+		# the smallest key) while the key stays a same-width byte string the
+		# one global sort orders without direction flags. A bare date-only
+		# stamp (the hand-edited shape live boards carry) pads to midnight of
+		# the same day first: complementing preserves the prefix relation, so an
+		# unpadded bare date would keep sorting above its same-day datetimes
+		# instead of below them. Canonical "YYYY-MM-DD HH:MM" stamps miss the
+		# pad (a no-op, so fully canonical boards render unchanged); any
+		# other malformed hand-edited value complements digit-wise
+		# deterministically and may sort elsewhere in its lane, but never
+		# nondeterministically. A character loop over substr with an
+		# index() table lookup stays inside the mawk/gawk intersection (no
+		# regex classes, no capture arrays); the anchored bracket match of the
+		# pad follows the idkeyof precedent.
+		function descstamp(s,  out, i, n, c, p) {
+			if (s ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) {
+				s = s " 00:00"
+			}
+			out = ""
+			n = length(s)
+			for (i = 1; i <= n; i++) {
+				c = substr(s, i, 1)
+				p = index("0123456789", c)
+				out = out (p ? substr("9876543210", p, 1) : c)
+			}
+			return out
 		}
 '
 
@@ -1737,6 +1775,7 @@ assemble_rows() {
 	# paths survive verbatim; the AWK_ prefix avoids the shell's own
 	# readonly constant names.
 	AWK_NA="$NA" AWK_DEFAULT_PRIORITY="$DEFAULT_PRIORITY" AWK_UNDATED="$UNDATED_SORT_KEY" \
+		AWK_UNDATED_DESC="$UNDATED_DESC_SORT_KEY" \
 		AWK_TASKS_DIR="$tasks_dir" AWK_CURRENT_DIR="$CURRENT_DIR" AWK_ARCHIVE_DIR="$ARCHIVE_DIR" \
 		AWK_ID_KEY_WIDTH="$ID_KEY_SEGMENT_WIDTH" \
 		AWK_READY="$STATUS_READY" AWK_IN_PROGRESS="$STATUS_IN_PROGRESS" \
@@ -1748,6 +1787,7 @@ assemble_rows() {
 			na = ENVIRON["AWK_NA"]
 			dp = ENVIRON["AWK_DEFAULT_PRIORITY"]
 			undated = ENVIRON["AWK_UNDATED"]
+			undated_desc = ENVIRON["AWK_UNDATED_DESC"]
 			td = ENVIRON["AWK_TASKS_DIR"] "/"
 			cd = ENVIRON["AWK_CURRENT_DIR"]
 			ad = ENVIRON["AWK_ARCHIVE_DIR"]
@@ -1792,7 +1832,7 @@ assemble_rows() {
 				link = "[" mdescape(name) "](./" subdir "/" mdescape(fb) ")"
 				if (updated != "" && updated > newest_acc) newest_acc = updated
 				if (arch) {
-					sortkey = (completed == "" ? undated : completed)
+					sortkey = (completed == "" ? undated_desc : descstamp(completed))
 					row = "| " link " | " mdescape(completed == "" ? na : completed) " | " mdescape(duration) " |"
 					print "6" sep sortkey sep idkey sep row
 					continue
@@ -1808,7 +1848,7 @@ assemble_rows() {
 					row = "| " link " | " mdescape(status) " | " mdescape(created) " | " mdescape(updated) " |"
 					print "4" sep sortkey sep idkey sep row
 				} else if (status == st_completed) {
-					sortkey = (completed == "" ? undated : completed)
+					sortkey = (completed == "" ? undated_desc : descstamp(completed))
 					row = "| " link " | " mdescape(completed == "" ? updated : completed) " | " mdescape(duration) " |"
 					print "5" sep sortkey sep idkey sep row
 				} else {
@@ -7196,6 +7236,7 @@ cmd_list() {
 	arm_tmp_cleanup_trap "$rows_file"
 	AWK_TASKS_DIR="$tasks_dir" AWK_ID_KEY_WIDTH="$ID_KEY_SEGMENT_WIDTH" \
 		AWK_NA="$NA" AWK_DEFAULT_PRIORITY="$DEFAULT_PRIORITY" AWK_UNDATED="$UNDATED_SORT_KEY" \
+		AWK_UNDATED_DESC="$UNDATED_DESC_SORT_KEY" \
 		AWK_CURRENT_DIR="$CURRENT_DIR" AWK_ARCHIVE_DIR="$ARCHIVE_DIR" \
 		AWK_READY="$STATUS_READY" AWK_IN_PROGRESS="$STATUS_IN_PROGRESS" \
 		AWK_BLOCKED="$STATUS_BLOCKED" AWK_CANCELLED="$STATUS_CANCELLED" \
@@ -7241,6 +7282,7 @@ cmd_list() {
 				st_ready = ENVIRON["AWK_READY"]; st_ip = ENVIRON["AWK_IN_PROGRESS"]
 				st_blocked = ENVIRON["AWK_BLOCKED"]; st_cancelled = ENVIRON["AWK_CANCELLED"]
 				st_completed = ENVIRON["AWK_COMPLETED"]
+				undated_desc = ENVIRON["AWK_UNDATED_DESC"]
 				jmode = ENVIRON["AWK_LIST_JSON"] == "1"
 				schema = ENVIRON["AWK_SCHEMA_VERSION"]
 				for (argi = 1; argi < ARGC; argi++) {
@@ -7260,11 +7302,11 @@ cmd_list() {
 					created = trimws(FLD["Created"])
 					if (created == "") created = trimws(FLD["DecoCreated"])
 					if (created == "") created = na
-					if (arch) emit_row(file, fb, subdir, 6, "Archive", (completed == "" ? undated : completed))
+					if (arch) emit_row(file, fb, subdir, 6, "Archive", (completed == "" ? undated_desc : descstamp(completed)))
 					else if (status == st_ready) emit_row(file, fb, subdir, 2, "Ready", (created == na ? undated : created))
 					else if (status == st_ip) emit_row(file, fb, subdir, 3, "In Progress", (created == na ? undated : created))
 					else if (status == st_blocked || status == st_cancelled) emit_row(file, fb, subdir, 4, "Blocked/Cancelled", (created == na ? undated : created))
-					else if (status == st_completed) emit_row(file, fb, subdir, 5, "Completed", (completed == "" ? undated : completed))
+					else if (status == st_completed) emit_row(file, fb, subdir, 5, "Completed", (completed == "" ? undated_desc : descstamp(completed)))
 					else emit_row(file, fb, subdir, 1, "Triage", (created == na ? undated : created))
 				}
 				exit

@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1457
+EXPECTED_ASSERTIONS=1459
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -2248,8 +2248,8 @@ section "render: lanes sort chronologically and cells carry task IDs"
 # Dedicated board: ordering needs controlled Created/Completed values,
 # deliberate date ties, and undated fixtures, isolated from the main
 # board's accumulated tasks. Active lanes must read in Created order,
-# Completed/Archive in Completed order, undated rows last, date ties in
-# segment-numeric task ID order (parent before child), and every Task
+# Completed/Archive newest-Completed-first, undated rows last, date ties
+# in segment-numeric task ID order (parent before child), and every Task
 # cell must carry the filename-derived ID prefix.
 orddir="$ROOT/order/.tasks"
 t init --dir "$orddir" >/dev/null
@@ -2341,23 +2341,34 @@ t set --dir "$orddir" "$(basename "$f_o45")" Status=Completed Completed="2026-03
 t set --dir "$orddir" "$(basename "$f_o7")" Status=Completed Completed="2026-04-01 12:00" Duration="2h" Updated="2026-01-01 00:00" >/dev/null
 t set --dir "$orddir" "$(basename "$f_o40")" Status=Completed Completed="2026-06-01 12:00" Duration="3h" Updated="2026-01-01 00:00" >/dev/null
 t set --dir "$orddir" "$(basename "$f_o8")" Status=Completed Duration="4h" Updated="2026-01-01 00:00" >/dev/null
-assert_eq "Completed sorts by Completed ascending, ties segment-numerically, undated last" \
+assert_eq "Completed sorts by Completed newest-first, ties segment-numerically, undated last" \
 	"$(printf '%s\n' \
-		"ORD-6: Done Early" \
+		"ORD-40: Done Late" \
+		"ORD-7: Done Mid" \
 		"ORD-5: Done Tie Five" \
 		"ORD-45: Done Tie Forty Five" \
-		"ORD-7: Done Mid" \
-		"ORD-40: Done Late" \
+		"ORD-6: Done Early" \
 		"ORD-8: Done Undated")" \
 	"$(ord_labels Completed Archive)"
 mv "$f_o40" "$orddir/archive/"
+# The dated archived row's Completed stamp disagrees with its ID order
+# (ORD-42 completes between ORD-40 and nothing, out of ID sequence), so
+# the Archive pin cannot pass on insertion or ID order.
+f_o42="$(t new --id ORD-42 --name "Done Archived Mid" --dir "$orddir")"
+t set --dir "$orddir" "$(basename "$f_o42")" Status=Completed Completed="2026-03-20 10:00" Duration="1h" Updated="2026-01-01 00:00" >/dev/null
+mv "$f_o42" "$orddir/archive/"
 f_o41="$(t new --id ORD-41 --name "Archived Undated" --dir "$orddir")"
 t set --dir "$orddir" "$(basename "$f_o41")" Status=Completed Duration="5h" Updated="2026-01-01 00:00" >/dev/null
 mv "$f_o41" "$orddir/archive/"
 t render --dir "$orddir" >/dev/null
-assert_eq "Archive sorts by Completed ascending with undated last" \
-	"$(printf '%s\n' "ORD-40: Done Late" "ORD-41: Archived Undated")" \
+assert_eq "Archive sorts by Completed newest-first with undated last" \
+	"$(printf '%s\n' "ORD-40: Done Late" "ORD-42: Done Archived Mid" "ORD-41: Archived Undated")" \
 	"$(ord_labels Archive)"
+assert_eq "list lanes read the same newest-first order as the dashboard lanes" \
+	"$( { t list --dir "$orddir" --lane Completed | cut -f1 | sed 's/^/Completed /'
+	      t list --dir "$orddir" --lane Archive | cut -f1 | sed 's/^/Archive /'; } )" \
+	"$( { ord_labels Completed | cut -d: -f1 | sed 's/^/Completed /'
+	      ord_labels Archive | cut -d: -f1 | sed 's/^/Archive /'; } )"
 # Residual ties (same date, same task ID) still render exactly once each
 # and repeated renders stay byte-identical.
 f_dup1="$(t new --id ORD-50 --name "Duplicate ID Task" --dir "$orddir")"
@@ -2374,6 +2385,25 @@ ord_before="$(cat "$ordboard")"
 t render --dir "$orddir" >/dev/null
 ord_after="$(cat "$ordboard")"
 assert_eq "ordered render is byte-identical on repeat" "$ord_before" "$ord_after"
+
+section "render: mixed-width Completed stamps normalize before the descending flip"
+# A bare date-only stamp is a byte prefix of its same-day datetime
+# stamps and the prefix relation survives the digit complement, so
+# without normalization the shorter key sorts as the newer. The key
+# derivation pads the bare date to the day's midnight, and the same-day
+# timed row must render above the bare row. The CLI write path only
+# emits canonical stamps; the bare shape here mirrors the hand-edited
+# stamps the live boards carry, admitted through the sanctioned set
+# seam like the rest of this board's fixtures. Red against a binary
+# that skips the pad.
+f_o43="$(t new --id ORD-43 --name "Done Bare Date" --dir "$orddir")"
+f_o44="$(t new --id ORD-44 --name "Done Timed Same Day" --dir "$orddir")"
+t set --dir "$orddir" "$(basename "$f_o43")" Status=Completed Completed="2026-06-01" Duration="1h" Updated="2026-01-01 00:00" >/dev/null
+t set --dir "$orddir" "$(basename "$f_o44")" Status=Completed Completed="2026-06-01 09:00" Duration="1h" Updated="2026-01-01 00:00" >/dev/null
+t render --dir "$orddir" >/dev/null
+assert_eq "same-day bare Completed stamp sorts below the same-day datetime" \
+	"$(printf '%s\n' "ORD-44: Done Timed Same Day" "ORD-43: Done Bare Date")" \
+	"$(ord_labels Completed Archive | grep -E '^ORD-(43|44):')"
 
 section "lint: read-only board protocol lint"
 # The lint fixture board lives inside its own tiny git repo so the
