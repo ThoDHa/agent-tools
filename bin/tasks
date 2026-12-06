@@ -1616,10 +1616,19 @@ refuse_registry_namespace_conflict() {
 # through an explicit --dir or TASKS_DIR pin). A derived name the
 # registry binds to a different project refuses with a store namespace
 # collision error instead of resolving.
+#
+# An explicit --dir or TASKS_DIR pin canonicalizes to the absolute
+# physical path (canonicalize_board_pin) before it resolves, so a
+# relative pin carries the same shape a chain-resolved invocation
+# produces and the reachability consult sees a store slice under every
+# invocation shape; a pin whose parent directories do not exist yet
+# (init's create contract scaffolds such paths) has no physical path to
+# resolve and keeps its disarmed verbatim value until the scaffold
+# exists.
 resolve_tasks_dir() {
 	local explicit="${1:-}" create="${2:-}" slice reg_ns=""
-	if [[ -n "$explicit" ]]; then RESOLVED_TASKS_DIR="$explicit"; return; fi
-	if [[ -n "${TASKS_DIR:-}" ]]; then RESOLVED_TASKS_DIR="$TASKS_DIR"; return; fi
+	if [[ -n "$explicit" ]]; then RESOLVED_TASKS_DIR="$(canonicalize_board_pin "$explicit")"; return; fi
+	if [[ -n "${TASKS_DIR:-}" ]]; then RESOLVED_TASKS_DIR="$(canonicalize_board_pin "$TASKS_DIR")"; return; fi
 	# The empty-slice return is the no-project outcome the no-board die
 	# below consumes, so it is consumed here: a bare call returning
 	# non-zero would trip set -e and kill the verb silently.
@@ -1653,6 +1662,22 @@ resolve_tasks_dir() {
 		fi
 	fi
 	diec "$CODE_NO_BOARD" "no task board found from $PWD (no --dir, no TASKS_DIR, no .tasksrc config, no registry entry, and no derived slice under $TASKS_DEV_ROOT/tasks); plant a .tasksrc config with a namespace line, pass --dir, or run 'tasks init' inside a project under $TASKS_DEV_ROOT"
+}
+
+# Canonicalize an explicit board pin (an --dir value or a TASKS_DIR
+# value) to the absolute physical path: the option-poisoning disarm runs
+# first, prefixing a value shaped like an option or a tilde path with ./
+# so readlink sees a pathname (the same defusing cmd_lint and
+# render_unlocked apply after resolution), then readlink -f resolves
+# symlinks and traversal the way resolve_task_file's containment already
+# does. A value whose parent directories do not exist yet has no
+# physical resolution and stays verbatim (still disarmed); prints the
+# canonicalized or disarmed value and changes nothing else.
+canonicalize_board_pin() { # <value>
+	local val="$1" real
+	[[ "$val" == -* || "$val" == ~* ]] && val="./$val"
+	real="$(readlink -f "$val" 2>/dev/null)" && { printf '%s\n' "$real"; return 0; }
+	printf '%s\n' "$val"
 }
 
 # Resolve a task file argument to a real path: as given, or under current/,
@@ -3890,7 +3915,9 @@ lint_class_hard() { # rel; reads status_of/arch_of from the caller's scope
 # reconciliation, dead ../reports/ links (markdown and (evidence: ...)
 # tag forms alike), claim-sidecar hygiene, archive
 # hygiene, and closure push-reconcile (every recorded commit hash must be
-# reachable from some ref of the mapped project repo). Severity: open-task
+# reachable from some ref of a consulted repository: the board's resolved
+# ground and, for a store-slice board, every repository the store registry
+# names). Severity: open-task
 # structural findings (header
 # shape, sections, claim drift, unreachable commits) are hard; body-space
 # findings (dead links, checkbox drift) stay advisory everywhere, and all
@@ -4138,26 +4165,30 @@ lint_scan_files() { # tasks_dir files...
 	' "$@"
 }
 
-# Resolve the repository the reachability pass consults for a board. A
-# store-slice board ($TASKS_DEV_ROOT/tasks/<namespace>) resolves its
-# project repo through the mapping chain, every shape grounded: the
+# Resolve the repository the reachability pass consults as a board's
+# ground. A store-slice board ($TASKS_DEV_ROOT/tasks/<namespace>) resolves
+# its project repo through the mapping chain, every shape grounded: the
 # store registry's forward lookup (namespace to local path) first, then
 # the invocation's own resolution state, so a slice claimed through the
 # nearest .tasksrc config grounds at the config's directory and a
 # derived slice grounds at the project root even with no registry
-# entry. The store repo's own history is board bookkeeping and must
-# never serve as the reachability ground, where every project commit
-# would report unreachable (the migration geometry class). A board
-# outside the store is an explicit --dir or TASKS_DIR pin, and the
-# history around the board itself serves as the ground. Prints the repo
-# directory, or nothing when no ground exists (the caller skips the
-# pass with a note): a slice whose namespace no mapping shape grounds
-# into a project, or a ground that is not a git work tree.
+# entry. The registry loads on demand here (the loader is idempotent),
+# so a canonicalized --dir or TASKS_DIR pin that bypassed the resolution
+# chain still consults it. The store repo's own history is board
+# bookkeeping and must never serve as the reachability ground, where
+# every project commit would report unreachable (the migration geometry
+# class). A board outside the store (a pin naming a non-slice path) has
+# no mapping chain, and the history around the board itself serves as
+# the ground. Prints the repo directory, or nothing when no ground
+# exists (the caller skips the pass with a note): a slice whose
+# namespace no mapping shape grounds into a project, or a ground that is
+# not a git work tree.
 lint_reach_repo() { # <tasks_dir>
 	local tasks_dir="$1" ns bound
 	[[ "$tasks_dir" == "$TASKS_DEV_ROOT/tasks/"* ]] || { printf '%s\n' "$tasks_dir"; return; }
 	ns="${tasks_dir#"$TASKS_DEV_ROOT/tasks/"}"
 	if [[ -z "$ns" || "$ns" == */* ]]; then return 0; fi
+	load_store_registry
 	if store_registry_path_for_namespace "$ns"; then
 		bound="$REGISTRY_LOCAL_PATH"
 	elif [[ "$ns" == "$MARKER_NAMESPACE" && -n "$MARKER_DIR" ]]; then
@@ -4221,41 +4252,97 @@ lint_classified_findings() { # <tasks_dir> <rel>...
 	done
 
 	# ---- pass 2: closure push-reconcile ------------------------------------
-	# Every recorded hash must be reachable from some ref of the repo it was
-	# recorded against: the project repo, resolved through the mapping chain
-	# (lint_reach_repo). One rev-list stream merges against the sorted
-	# candidate list (cands collected while consuming the scan records), so
-	# a board with hundreds of recorded hashes costs one git process total.
-	# Without a usable ground (a store slice no mapping shape grounds into
-	# a project repository, a ground that is not a repository, a board
-	# outside any repo, or a repo with no commits) the pass is skipped
-	# with a note rather than reporting every hash unreachable.
-	local reach_repo=""
-	((${#cands[@]} > 0)) && reach_repo="$(lint_reach_repo "$tasks_dir")"
+	# Every recorded hash must be reachable from some ref of a consulted
+	# repository. For a store-slice board the consulted set is the resolved
+	# ground (lint_reach_repo, resolved through the mapping chain) plus
+	# every local repository the store registry names, normalized and
+	# deduplicated (the ground of a registry-grounded board is already one
+	# registry entry, so a cross-repo citation resolves against the board's
+	# origin repo instead of failing); a board outside the store consults
+	# the board directory itself alone and never loads the registry, which
+	# keeps the suite's scratch boards hermetic. Each consulted repo
+	# contributes one rev-list --all stream merged against the sorted
+	# candidate list (cands collected while consuming the scan records),
+	# the merge cursor reset per stream and the reachable marks unioned
+	# across streams, so a board costs one git process per consulted repo
+	# and no repo is walked twice in one lint process; no persistent cache
+	# is added because the sweep runs one process per board and cache
+	# invalidation would cost more than the bounded walk. A consulted repo
+	# absent on disk or failing the work-tree probe emits a named note and
+	# is dropped, and an origin with no commits notes its emptiness, so
+	# every degradation stays named while the pass proceeds on the
+	# resolvable remainder; a wholly unresolvable set (no ground and no
+	# resolvable origin) or a consulted set with no commits at all skips
+	# the verdict with a note naming what was consulted, rather than
+	# reporting every hash unreachable.
 	local -A cand_reach=()
 	local have_history=0
-	if ((${#cands[@]} > 0)) && [[ -n "$reach_repo" ]]; then
-		local -a uniq_cands=()
-		mapfile -t uniq_cands < <(printf '%s\n' "${cands[@]}" | LC_ALL=C sort -u)
-		local ci=0 nc=${#uniq_cands[@]}
-		local sha saw_any=false
-		# The merge needs BOTH streams sorted; rev-list emits newest-first,
-		# so the stream is sorted to byte order to match the candidates.
-		while IFS= read -r sha; do
-			saw_any=true
-			while ((ci < nc)); do
-				if [[ "$sha" == "${uniq_cands[ci]}"* ]]; then
-					cand_reach["${uniq_cands[ci]}"]="1"; ((ci += 1)); continue
+	if ((${#cands[@]} > 0)); then
+		local reach_repo=""
+		reach_repo="$(lint_reach_repo "$tasks_dir")"
+		local -a consult_repos=()
+		local -A consult_seen=()
+		local repo_path
+		if [[ -n "$reach_repo" ]]; then
+			repo_path="$(normalize_store_path "$reach_repo")"
+			consult_seen["$repo_path"]=1
+			consult_repos+=("$repo_path")
+		fi
+		if [[ "$tasks_dir" == "$TASKS_DEV_ROOT/tasks/"* ]]; then
+			local ri
+			for ri in "${!STORE_REGISTRY_PATHS[@]}"; do
+				repo_path="${STORE_REGISTRY_PATHS[ri]}"
+				[[ -n "${consult_seen[$repo_path]+x}" ]] && continue
+				consult_seen["$repo_path"]=1
+				if [[ ! -e "$repo_path" ]]; then
+					printf 'SKIP\t%s\n' "unresolvable origin $repo_path (absent on disk)"
+					continue
 				fi
-				if [[ "${uniq_cands[ci]}" < "$sha" ]]; then ((ci += 1)); continue; fi
-				break
+				if [[ -z "$(git -C "$repo_path" rev-parse --git-dir 2>/dev/null)" ]]; then
+					printf 'SKIP\t%s\n' "unresolvable origin $repo_path (not a git work tree)"
+					continue
+				fi
+				consult_repos+=("$repo_path")
 			done
-			((ci >= nc)) && break
-		done < <(git -C "$reach_repo" rev-list --all 2>/dev/null | LC_ALL=C sort)
-		$saw_any && have_history=1
-		((have_history)) || printf 'SKIP\t%s\n' "no reachable git history found from $reach_repo"
-	elif ((${#cands[@]} > 0)); then
-		printf 'SKIP\t%s\n' "no project repository resolved for $tasks_dir (the registry, the .tasksrc config, and the derivation name no git work tree for this slice; reachability has no ground)"
+		fi
+		if ((${#consult_repos[@]} == 0)); then
+			printf 'SKIP\t%s\n' "no project repository resolved for $tasks_dir (the registry, the .tasksrc config, and the derivation name no git work tree for this slice; reachability has no ground)"
+		else
+			local -a uniq_cands=() empty_repos=()
+			mapfile -t uniq_cands < <(printf '%s\n' "${cands[@]}" | LC_ALL=C sort -u)
+			local nc=${#uniq_cands[@]} ci sha saw_any joined
+			# The merge needs BOTH streams sorted; rev-list emits newest-first,
+			# so each stream is sorted to byte order to match the candidates.
+			for repo_path in "${consult_repos[@]}"; do
+				ci=0
+				saw_any=false
+				while IFS= read -r sha; do
+					saw_any=true
+					while ((ci < nc)); do
+						if [[ "$sha" == "${uniq_cands[ci]}"* ]]; then
+							cand_reach["${uniq_cands[ci]}"]="1"; ((ci += 1)); continue
+						fi
+						if [[ "${uniq_cands[ci]}" < "$sha" ]]; then ((ci += 1)); continue; fi
+						break
+					done
+					((ci >= nc)) && break
+				done < <(git -C "$repo_path" rev-list --all 2>/dev/null | LC_ALL=C sort)
+				if $saw_any; then have_history=1; else empty_repos+=("$repo_path"); fi
+			done
+			# A single-member set is named exactly by the aggregate note below;
+			# with several members consulted, each empty one names itself so no
+			# degradation hides behind the aggregate.
+			if (( ${#consult_repos[@]} > 1 )); then
+				for repo_path in "${empty_repos[@]}"; do
+					printf 'SKIP\t%s\n' "origin $repo_path resolved but contributes no commits"
+				done
+			fi
+			joined=""
+			for repo_path in "${consult_repos[@]}"; do
+				if [[ -z "$joined" ]]; then joined="$repo_path"; else joined="$joined, $repo_path"; fi
+			done
+			((have_history)) || printf 'SKIP\t%s\n' "no reachable git history found from $joined"
+		fi
 	fi
 
 	# ---- pass 3: classify every finding ------------------------------------
@@ -4339,7 +4426,15 @@ lint_classified_findings() { # <tasks_dir> <rel>...
 					msg="dead report link (line $a): $b" ;;
 				T) ((have_history)) || continue
 					[[ -n "${cand_reach[$b]+x}" ]] && continue
-					msg="recorded commit $b (line $a) is unreachable from any branch or remote"
+					# The verdict names its basis: a store-slice board judged
+					# against the consulted union (ground plus registry-named
+					# origins), a board outside the store against its own repo
+					# alone.
+					if [[ "$tasks_dir" == "$TASKS_DEV_ROOT/tasks/"* ]]; then
+						msg="recorded commit $b (line $a) is unreachable from the board's repo and every registry-named origin repo"
+					else
+						msg="recorded commit $b (line $a) is unreachable from any branch or remote"
+					fi
 					lint_class_hard "$rel" && sev=hard ;;
 			esac
 			if [[ "$sev" == hard ]]; then printf 'HARD %s: %s\n' "$rel" "$msg"; else printf 'ADVISORY %s: %s\n' "$rel" "$msg"; fi
@@ -4410,6 +4505,13 @@ cmd_lint() {
 	done
 	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
+	# The registry consult under every resolution shape: a store-slice
+	# board loads the registry here in the main shell so registry drift
+	# dies loud, ahead of the process substitution that consumes the
+	# findings stream (a die inside that substitution would strand as a
+	# silently empty stream); lint_reach_repo's on-demand load is a
+	# guarded no-op after this.
+	[[ "$tasks_dir" == "$TASKS_DEV_ROOT/tasks/"* ]] && load_store_registry
 	# Same option-poisoning defusing as render_unlocked: the path is handed
 	# to git and re-parsed below.
 	[[ "$tasks_dir" == -* || "$tasks_dir" == ~* ]] && tasks_dir="./$tasks_dir"
