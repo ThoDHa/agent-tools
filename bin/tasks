@@ -1088,42 +1088,46 @@ usage() {
 Usage: tasks <command> [options]
 
 Commands:
-  init [--dir DIR]                     Scaffold the resolved board: the
+  init [--dir DIR] [--project NAME]    Scaffold the resolved board: the
                                        project's store slice for a dev-root
-                                       project, mapped or derived, a --dir
-                                       or TASKS_DIR pin elsewhere; lays out
-                                       dashboard.md, current/, and archive/
-                                       (see the board location paragraph).
-  render [--dir DIR]                   Rebuild dashboard.md from the task files (locked).
+                                       project, .tasksrc-pinned or derived,
+                                       a --dir, --project, or TASKS_DIR pin
+                                       elsewhere; lays out dashboard.md,
+                                       current/, and archive/ (see the board
+                                       location paragraph).
+  render [--dir DIR] [--project NAME]  Rebuild dashboard.md from the task files (locked).
   new --id ID --name NAME [opts]       Create a task file with canonical header fields.
                                        opts: --status S (Triage or Ready; a test board
                                        pinning the clock seam may set deeper states)
-                                       --priority P --dir DIR; --force admits a
-                                       deliberate task ID reuse (IDs are unique across
-                                       current/ and archive/)
-  set [--dir DIR] <taskfile> K=V...    Update header field(s), refresh Updated, render.
+                                       --priority P --dir DIR --project NAME;
+                                       --force admits a deliberate task ID
+                                       reuse (IDs are unique across current/
+                                       and archive/)
+  set [--dir DIR] [--project NAME] <taskfile> K=V...
+                                       Update header field(s), refresh Updated, render.
                                        CLI-owned timeline fields (Created, Updated,
                                        Completed, Duration, Latest Update) refuse
                                        direct writes; closure goes through close;
                                        Owner is claim-owned (claim/release only);
                                        Priority and Progress validate against the
                                        header contract
-  report [--dir DIR] <taskfile> --slug SLUG [--from WORKER] --digest TEXT [<file>|-]
+  report [--dir DIR] [--project NAME] <taskfile> --slug SLUG [--from WORKER] --digest TEXT [<file>|-]
                                        Deposit a report file under reports/ and
                                        link it from the Work Log (locked). A deposit
                                        by the claim's owning session refreshes the
                                        claim's created stamp (the expiry heartbeat),
                                        like a log checkpoint.
-  log [--dir DIR] <taskfile> [--from WORKER] MSG
+  log [--dir DIR] [--project NAME] <taskfile> [--from WORKER] MSG
                                        Append a Work Log entry attributed to
                                        WORKER (default Manager), render. A checkpoint
                                        by the claim's owning session refreshes the
                                        claim's created stamp (the expiry heartbeat).
-  edit [--dir DIR] <taskfile> --section HEADING [--append] [<file>|-]
+  edit [--dir DIR] [--project NAME] <taskfile> --section HEADING [--append] [<file>|-]
                                        Replace or append a section body from
                                        <file> or stdin, refresh Updated, render
                                        (locked).
-  show [--dir DIR] <taskfile> [--tail N] [--json] [--section HEADING] [--raw]
+  show [--dir DIR] [--project NAME] [--project] <taskfile> [--tail N]
+                                       [--json] [--section HEADING] [--raw]
                                        Print header fields, Latest Update, and
                                        the last N Work Log entries (default 10).
                                        --json prints the schema_version 1
@@ -1163,34 +1167,37 @@ Commands:
                                        --json emits the same converged content
                                        as a schema_version 1 record. Strictly
                                        read-only.
-  list [--dir DIR] [--json] [--lane NAME] [--limit N] [--offset N]
+  list [--dir DIR] [--project NAME] [--json] [--lane NAME] [--limit N] [--offset N]
                                        Read-only board listing in dashboard lane
                                        order. --json emits the schema_version 1
                                        payload (logical fields, owner and claim
                                        restrictions included); --lane filters one
                                        lane; --limit/--offset page the sorted set.
-  reports [--dir DIR] <taskfile> [--json] [--include-body] [--limit N] [--offset N]
+  reports [--dir DIR] [--project NAME] <taskfile> [--json] [--include-body] [--limit N] [--offset N]
                                        Read-only report index for one task with
                                        Work Log provenance (stamp, from, digest).
                                        --include-body adds report bodies (--json
                                        only); --limit/--offset page by sequence.
-  export [--dir DIR] [--format jsonl] [--include-reports]
+  export [--dir DIR] [--project NAME] [--format jsonl] [--include-reports]
                                        Lossless JSONL export of the board's task
                                        files (reports added by --include-reports):
                                        raw content plus a final_newline flag
                                        reconstruct every file byte-exactly.
-  lint [--dir DIR] [--verbose]         Read-only board lint (sections, header shape, reason
+  lint [--dir DIR] [--project NAME] [--verbose]
+                                       Read-only board lint (sections, header shape, reason
                                        coupling, dead report links, checkbox drift, claim/archive
                                        hygiene, commit reachability); exits 1 on hard
                                        findings. --verbose lists every advisory.
-  doctor [--dir DIR] [--json] [--all]  Read-only diagnostics for the eight stable problem-code
+  doctor [--dir DIR] [--project NAME] [--json] [--all]
+                                       Read-only diagnostics for the eight stable problem-code
                                        classes (DUPLICATE_ID, FILE_NAMING, STATUS_REASON,
                                        STALE_CLAIM, MISSING_DEP, DEP_CYCLE, DEAD_REPORT_LINK,
                                        DASHBOARD_DIVERGENCE), grandfathered to fire only on
                                        the live working set; --all also lists the findings
                                        grandfathered away under a GRANDFATHERED marker with
                                        their own count; always exits 0 (lint enforces).
-  frontier [--dir DIR] [--json]        Read-only dependency-ready frontier and graph over the
+  frontier [--dir DIR] [--project NAME] [--json]
+                                       Read-only dependency-ready frontier and graph over the
                                        shared dependency-token scan: a live Ready task whose
                                        resolvable dependencies are all terminal is Runnable
                                        (derived, reported beside the declared status).
@@ -1204,7 +1211,7 @@ Commands:
                                        repair arm). The human view lists the runnable and
                                        open rows; --json emits the schema_version 1 payload
                                        (tasks plus the from->to dep edges).
-  stuck [--dir DIR] [--logged-events N] [--stall-minutes N]
+  stuck [--dir DIR] [--project NAME] [--logged-events N] [--stall-minutes N]
         [--repeat-identical N] [--unchanged-failure N]
         [--h3-horizon-minutes N] [--token-budget N]
         [--metrics-ledger PATH]
@@ -1286,11 +1293,12 @@ Commands:
                                        a failed or errored attempt (fail|error only; a
                                        plain release stays not-run), so a failed fix
                                        round reads outcome=fail in the events reader.
-  claims [--dir DIR] [--json]          Read-only claim sweep for recovery: every sidecar with
+  claims [--dir DIR] [--project NAME] [--json]
+                                       Read-only claim sweep for recovery: every sidecar with
                                        owner, generation, created stamp, and state (fresh,
                                        expired, legacy, orphan, terminal) plus a summary;
                                        the manager's staleness report.
-  events [--dir DIR] [--json] [--class recovery|audit|cost]
+  events [--dir DIR] [--project NAME] [--json] [--class recovery|audit|cost]
                                        [--type T] [--task REL] [--limit N]
                                        Read-only typed event ledger: the append-only
                                        record of the claim lifecycle (claim.acquired,
@@ -1306,16 +1314,18 @@ Commands:
                                        releasing session). cost.sample is the telemetry reservation,
                                        validated on read. Invalid records fail the read
                                        with EVENT_CORRUPT.
-  reclaim [--dir DIR] <taskfile> [--owner ID]
+  reclaim [--dir DIR] [--project NAME] <taskfile> [--owner ID]
                                        Explicit manager-owned recovery: reissue a claim's
                                        generation and set the new owner under the board
                                        lock. Idempotent (no claim is a no-op); uncertain
                                        liveness is the manager's decision, the CLI never
                                        breaks a claim on its own.
-  archive [--dir DIR] <taskfile>       Move a terminal (Completed or Cancelled) task
+  archive [--dir DIR] [--project NAME] <taskfile>
+                                       Move a terminal (Completed or Cancelled) task
                                        from current/ into archive/, dropping any
                                        claim sidecar; render.
-  close [--dir DIR] <taskfile>         Stamp and transition to Completed: Status, Completed
+  close [--dir DIR] [--project NAME] <taskfile>
+                                       Stamp and transition to Completed: Status, Completed
                                        (CLI clock), elapsed Duration (first-to-last Work
                                        Log anchors), Updated; drops Status Reason and
                                        any claim (a claim owned by another session
@@ -1337,7 +1347,8 @@ Commands:
                                        Duration, Updated (no Completed stamp); keeps the
                                        Status Reason already on file (refused without one),
                                        drops any claim; render.
-  stamp [--dir DIR] <taskfile>         Re-stamp Completed and the elapsed Duration (first
+  stamp [--dir DIR] [--project NAME] <taskfile>
+                                       Re-stamp Completed and the elapsed Duration (first
                                        to last Work Log anchor) on an already Completed
                                        task from the CLI clock; render.
                                        --repair inspects each stamped timeline field
@@ -1350,27 +1361,29 @@ Commands:
 Options accept "--flag VALUE" or "--flag=VALUE"; only the = form can pass
 a value that itself begins with "--" (e.g. --name=--force).
 
-The board directory is located from --dir, then $TASKS_DIR, then the
-project's explicit store mapping (a .tasksrc config file in the project
-directory naming its namespace, else a reverse lookup of the derived
-project path in the store registry $TASKS_DEV_ROOT/tasks/mapping.yaml),
-then the project's derived central-store slice. A .tasksrc config is the
-project's machine-local tasks configuration in one strict flat
-key-value format: the 'namespace: <name>' line is required for board
-resolution, and unknown keys are tolerated forward with a warning,
-never fatal. The store maps a project under $TASKS_DEV_ROOT (default
+The board directory is located from --dir or --project (the two
+competing board selectors refuse together), then $TASKS_DIR, then the
+project's .tasksrc config naming its project, then the project's
+derived central-store slice. A .tasksrc config is the project's
+machine-local tasks configuration in one strict flat key-value format:
+the 'project: <name>' line is required for board resolution (the old
+'namespace:' key still binds as a deprecated alias and warns), and
+unknown keys are tolerated forward with a warning, never fatal.
+--project NAME resolves the named board from any cwd: the slice
+$TASKS_DEV_ROOT/tasks/<name> when it exists (a slice directory carrying
+current/), failing closed with the enumerated projects when it does
+not. The store maps a project under $TASKS_DEV_ROOT (default
 /home/khave/dev) to
 $TASKS_DEV_ROOT/tasks/<project> where <project> is the topmost directory
 under the dev root with any leading dot stripped (.dotfiles maps to
 tasks/dotfiles); a cwd outside the dev root falls back to the git
-repository root and its basename. A derived name that the registry binds
-to a different project refuses with a store namespace collision error
-instead of crossing boards. A board lives as a store slice under
-$TASKS_DEV_ROOT/tasks unless an explicit --dir or TASKS_DIR pin names
-another directory; local .tasks directories are never resolved, and a
-chain that ends with nothing dies with the no-board error. init
-additionally claims a not-yet-existing slice through the explicit
-mapping or, for an unmapped dev-root project, the derivation.
+repository root and its basename. A board lives as a store slice under
+$TASKS_DEV_ROOT/tasks unless an explicit --dir, --project, or TASKS_DIR
+pin names another directory; local .tasks directories are never
+resolved, and a chain that ends with nothing dies with the no-board
+error. init additionally claims a not-yet-existing slice through the
+explicit .tasksrc project pin or, for an unpinned dev-root project, the
+derivation; --project NAME names that slice directly.
 EOF
 }
 
@@ -1398,12 +1411,12 @@ TASKS_DEV_ROOT="${TASKS_DEV_ROOT%/}"
 # init's create mode claims a not-yet-existing derived slice only for a
 # dev-walk root, so an unmapped non-dev project gets no claim and every
 # verb there refuses with the no-board error; an explicitly mapped
-# project (marker or registry) claims its named namespace however the
+# project (a .tasksrc marker) claims its named project however the
 # root was derived.
 PROJECT_ROOT_VIA="none"
 # The derived project root itself (the dev-walk topmost directory or the
-# git repository root), empty when none is derivable: the store registry
-# reverse-lookups by this path. The derived slice path follows from it
+# git repository root), empty when none is derivable; the derived slice
+# path follows from it
 # under the same conditions. Both globals are assigned in the caller's
 # shell on every call, the same contract resolve_tasks_dir uses: a $()
 # command substitution runs the derivation in a subshell whose assignments
@@ -1449,22 +1462,24 @@ project_store_slice() {
 
 # The project-side half of the explicit mapping, generalized into the
 # project's machine-local tasks configuration (the GENERAL CONFIG
-# ruling): a gitignored .tasksrc file whose strict flat key-value format
-# matches the store registry's, so future tasks-tooling settings land
-# beside the mapping keys instead of in new files. The location stays
-# the CLI's own knowledge (the dev-root convention, TASKS_DIR, --dir),
-# so the one mapping key is "namespace: <name>", naming the store slice
-# and required for board resolution. Unknown keys are tolerated forward
-# with a warning, never fatal, so the file can grow without waiting on
-# the CLI. The config is read before every derivation because explicit
-# beats derived: a project whose layout would mislead the walk (nested
-# repos, renamed directories, symlinked entry paths) plants the config
-# and pins its namespace regardless of how the invocation cwd derives.
-# Searched upward from the cwd, nearest config winning, so one config
-# per project covers every cwd inside it and a nested project's own
-# config shadows the parent's. A namespace carries no path structure:
-# one flat store-slice name, so a hostile or typoed value cannot point
-# the slice outside the store root.
+# ruling): a gitignored .tasksrc file whose strict flat key-value
+# format future tasks-tooling settings can grow into beside the board
+# keys instead of in new files. The location stays the CLI's own
+# knowledge (the dev-root convention, TASKS_DIR, --dir, --project), so
+# the one mapping key is "project: <name>", naming the store slice and
+# required for board resolution; the retired registry's "namespace:"
+# key still binds as a deprecated alias that warns. Unknown keys are
+# tolerated forward with a warning, never fatal, so the file can grow
+# without waiting on the CLI. The config is read before every
+# derivation because explicit beats derived: a project whose layout
+# would mislead the walk (nested repos, renamed directories, symlinked
+# entry paths) plants the config and pins its project regardless of how
+# the invocation cwd derives. Searched upward from the cwd, nearest
+# config winning, so one config per project covers every cwd inside it
+# and a nested project's own config shadows the parent's. A project
+# name carries no path structure: one flat store-slice name, so a
+# hostile or typoed value cannot point the slice outside the store
+# root.
 TASKS_CONFIG_FILE=".tasksrc"
 MARKER_NAMESPACE=""
 MARKER_DIR=""
@@ -1474,11 +1489,11 @@ MARKER_DIR=""
 # contract as project_store_slice) and returns 0 when a config was
 # found; returns 1 with empty globals when none was. The file admits
 # blank lines and # comments around flat "key: value" lines; a line
-# outside that shape, a repeated namespace, or a name outside the flat
+# outside that shape, a repeated project, or a name outside the flat
 # charset is a named refusal rather than a silent guess, while an
-# unknown key warns and passes, and a config with no namespace key
+# unknown key warns and passes, and a config with no project key
 # warns, binds nothing, and returns 1: the chain falls through to the
-# registry leg instead of dying, the search stopping at the nearest
+# derivation instead of dying, the search stopping at the nearest
 # config so a parent project's config is never silently bound.
 project_tasks_config() {
 	local dir="$PWD" line key value ns
@@ -1497,21 +1512,25 @@ project_tasks_config() {
 					value="${BASH_REMATCH[2]}"
 					value="${value%"${value##*[![:space:]]}"}"
 					case "$key" in
-						namespace)
-							[[ -z "$ns" ]] || die "$TASKS_CONFIG_FILE at $dir names more than one namespace"
+						project)
+							[[ -z "$ns" ]] || die "$TASKS_CONFIG_FILE at $dir names more than one project"
 							ns="$value" ;;
-						*) warn "unknown key '$key' in $dir/$TASKS_CONFIG_FILE (ignored; known keys: namespace)" ;;
+						namespace)
+							warn "deprecated key 'namespace' in $dir/$TASKS_CONFIG_FILE (renamed to 'project'; migrate the pin)"
+							[[ -z "$ns" ]] || die "$TASKS_CONFIG_FILE at $dir names more than one project"
+							ns="$value" ;;
+						*) warn "unknown key '$key' in $dir/$TASKS_CONFIG_FILE (ignored; known keys: project)" ;;
 					esac
 				else
 					die "malformed $dir/$TASKS_CONFIG_FILE: the content is flat 'key: value' lines (blank lines and # comments allowed)"
 				fi
 			done < "$dir/$TASKS_CONFIG_FILE"
 			if [[ -z "$ns" ]]; then
-				warn "$TASKS_CONFIG_FILE at $dir names no namespace (a config without its namespace binds no board; resolution falls through to the registry)"
+				warn "$TASKS_CONFIG_FILE at $dir names no project (a config without its project binds no board; resolution falls through to the derivation)"
 				return 1
 			fi
 			if ! [[ "$ns" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-				die "$TASKS_CONFIG_FILE at $dir names '$ns': a namespace is one flat store-slice name (letters, digits, dots, dashes, underscores; no leading dot or slash)"
+				die "$TASKS_CONFIG_FILE at $dir names '$ns': a project name is one flat store-slice name (letters, digits, dots, dashes, underscores; no leading dot or slash)"
 			fi
 			MARKER_NAMESPACE="$ns"
 			MARKER_DIR="$dir"
@@ -1522,138 +1541,83 @@ project_tasks_config() {
 	return 1
 }
 
-# The store-side half of the explicit mapping: a flat registry at the
-# store root ($TASKS_DEV_ROOT/tasks/mapping.yaml) recording, one
-# "name: /local/path" entry per line, where each namespace is linked
-# locally. It is the where-is-it-linked view the seam reverse-lookups by
-# project path when no marker exists, and the ownership record the
-# collision refusal checks derived names against. The admitted subset is
-# deliberately shell-parseable: blank lines, # comments, and flat
-# "name: path" entries only, so the store registry stays a plain text
-# file instead of gaining a YAML dependency.
-STORE_REGISTRY_KEYS=()
-STORE_REGISTRY_PATHS=()
-store_registry_loaded=0
-
-# Normalize a registry local path for comparisons: expand a leading ~/
-# against $HOME and strip trailing slashes (the root / stays /). Pure:
-# prints the normalized path, changes nothing.
-normalize_store_path() {
-	local p="$1"
-	case "$p" in
-		"~") p="$HOME" ;;
-		"~"/*) p="$HOME/${p#"~/"}" ;;
-	esac
-	while [[ "$p" != "/" && "$p" == */ ]]; do p="${p%/}"; done
-	printf '%s\n' "$p"
+# The structural slice enumerator: one dev-root slice name per line for
+# every store slice whose directory carries current/, the shared
+# definition of "a slice exists structurally" consumed by --project's
+# unknown-project enumeration and the lint consult's per-slice walk, so
+# the refusal list and the consult set cannot drift when the definition
+# changes. A slice directory without current/ (staging) prints nothing.
+structural_slices() { # -> slice names on stdout
+	local entry
+	for entry in "$TASKS_DEV_ROOT/tasks/"*/; do
+		[[ -d "${entry}current" ]] || continue
+		entry="${entry%/}"
+		printf '%s\n' "${entry##*/}"
+	done
 }
 
-# Parse the store registry into parallel arrays (namespaces in
-# STORE_REGISTRY_KEYS, normalized local paths in STORE_REGISTRY_PATHS).
-# Runs once per invocation; a missing registry file loads nothing, so an
-# unmigrated store behaves exactly like the pre-registry seam. A
-# malformed entry, a relative path, or a duplicate namespace is refused
-# by name: the registry is machine-written and drift in it should stop
-# resolution loudly instead of quietly re-binding boards.
-load_store_registry() {
-	(( store_registry_loaded )) && return 0
-	store_registry_loaded=1
-	local reg="$TASKS_DEV_ROOT/tasks/mapping.yaml"
-	[[ -r "$reg" ]] || return 0
-	local line ns path norm i
-	while IFS= read -r line || [[ -n "$line" ]]; do
-		line="${line%$'\r'}"
-		line="${line%"${line##*[![:space:]]}"}"
-		line="${line#"${line%%[![:space:]]*}"}"
-		if [[ -z "$line" || "$line" == \#* ]]; then continue; fi
-		if [[ "$line" =~ ^([A-Za-z0-9][A-Za-z0-9._-]*):[[:space:]]*(.+)$ ]]; then
-			ns="${BASH_REMATCH[1]}"
-			path="${BASH_REMATCH[2]}"
-		else
-			die "malformed entry in $reg: expected one flat 'name: /local/path' line, got: $line"
-		fi
-		case "$path" in
-			/*|~|~/*) ;;
-			*) die "relative local path for '$ns' in $reg: registry paths are absolute or ~/-prefixed" ;;
-		esac
-		for i in "${!STORE_REGISTRY_KEYS[@]}"; do
-			if [[ "${STORE_REGISTRY_KEYS[i]}" == "$ns" ]]; then
-				die "duplicate registry entry for '$ns' in $reg: one namespace binds one local path"
+# The --project board selector: one command-line pin that names a store
+# slice directly, so a session files to another project's board from any
+# cwd. The value must match the .tasksrc reader's own grammar (one flat
+# store-slice name), so the refusal class is deterministic before any
+# filesystem work; the name must name a structurally existing slice (a
+# directory under $TASKS_DEV_ROOT/tasks carrying current/), refusing
+# unknown names by name with the structurally enumerated projects and
+# never falling back to cwd resolution; naming --project together with
+# --dir refuses as a usage error naming both flags, the two competing
+# command-line selectors the CLI never resolves silently. init's create
+# mode admits a not-yet-existing slice (the same explicit-location power
+# --dir already carries); every other verb's structural existence check
+# stays fail-closed. Resolves into PROJECT_PIN_DIR in the caller's shell
+# (empty when no --project was given), which the caller feeds to the
+# explicit slot of resolve_tasks_dir, inheriting the pin machinery
+# (canonicalization, TASKS_DIR precedence, fail-closed missing-directory
+# refusal) unchanged. A staging directory (a slice directory without
+# current/) enumerates as absent: a name is targetable exactly when its
+# board exists structurally.
+PROJECT_PIN_DIR=""
+project_board_pin() { # <project-name> <dir-value> <verb> [create]
+	local name="$1" dir="$2" verb="$3" create="${4:-}" slice list
+	PROJECT_PIN_DIR=""
+	[[ -n "$name" ]] || return 0
+	if [[ -n "$dir" ]]; then
+		diec "$CODE_USAGE" "$verb: --project and --dir are competing board selectors; pass one of them"
+	fi
+	if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+		diec "$CODE_USAGE" "$verb: --project '$name': a project name is one flat store-slice name (letters, digits, dots, dashes, underscores; no leading dot or slash)"
+	fi
+	slice="$TASKS_DEV_ROOT/tasks/$name"
+	if [[ "$create" != "create" ]]; then
+		if [[ ! -d "$slice/current" ]]; then
+			list=""
+			while IFS= read -r entry; do
+				list+="${list:+, }$entry"
+			done < <(structural_slices)
+			if [[ -n "$list" ]]; then
+				diec "$CODE_USAGE" "$verb: unknown project: '$name' (no board at $slice; the store's project boards are: $list)"
 			fi
-		done
-		norm="$(normalize_store_path "$path")"
-		STORE_REGISTRY_KEYS+=("$ns")
-		STORE_REGISTRY_PATHS+=("$norm")
-	done < "$reg"
-}
-
-# Registry forward lookup: the local path a namespace is bound to, into
-# REGISTRY_LOCAL_PATH in the caller's shell. Returns 0 on a hit; returns
-# 1 with an empty value when the namespace is unregistered.
-store_registry_path_for_namespace() {
-	local i
-	REGISTRY_LOCAL_PATH=""
-	for i in "${!STORE_REGISTRY_KEYS[@]}"; do
-		if [[ "${STORE_REGISTRY_KEYS[i]}" == "$1" ]]; then
-			REGISTRY_LOCAL_PATH="${STORE_REGISTRY_PATHS[i]}"
-			return 0
-		fi
-	done
-	return 1
-}
-
-# Registry reverse lookup: the namespace a local project path is bound
-# to, into REGISTRY_NAMESPACE in the caller's shell. Returns 0 on a hit;
-# returns 1 with an empty value when the path is unregistered.
-store_registry_namespace_for_path() {
-	local i norm
-	norm="$(normalize_store_path "$1")"
-	REGISTRY_NAMESPACE=""
-	for i in "${!STORE_REGISTRY_KEYS[@]}"; do
-		if [[ "${STORE_REGISTRY_PATHS[i]}" == "$norm" ]]; then
-			REGISTRY_NAMESPACE="${STORE_REGISTRY_KEYS[i]}"
-			return 0
-		fi
-	done
-	return 1
-}
-
-# Collision refusal (the seam review's routed finding): a namespace the
-# registry binds to a different project refuses by name instead of
-# silently crossing boards. <origin> describes the claim for the error
-# message, <namespace> is the contested name, <root> is the claiming
-# project's local path. Unregistered namespaces pass; an exact bind
-# match passes.
-refuse_registry_namespace_conflict() {
-	local origin="$1" ns="$2" root="$3" bound
-	if store_registry_path_for_namespace "$ns"; then
-		bound="$REGISTRY_LOCAL_PATH"
-		if [[ "$bound" != "$(normalize_store_path "$root")" ]]; then
-			die "store namespace collision: $origin claims namespace '$ns' but $TASKS_DEV_ROOT/tasks/mapping.yaml binds '$ns' to $bound; fix the claim or the registry entry rather than crossing into another project's board"
+			diec "$CODE_USAGE" "$verb: unknown project: '$name' (no project boards exist under $TASKS_DEV_ROOT/tasks yet; run 'tasks init' inside a project to scaffold one)"
 		fi
 	fi
+	PROJECT_PIN_DIR="$slice"
 }
 
-# Resolve the board directory: explicit --dir wins, then the TASKS_DIR
-# pin, then the project's explicit store mapping (the nearest .tasksrc
-# config naming the namespace, else the registry's reverse lookup of the
-# derived project path), then the derived central-store slice. An
-# explicit mapping whose slice does not exist yet suppresses the derived
-# guesses below it, so planting a config or a registry entry never
-# silently re-homes a project onto a neighboring namespace while its
-# slice is still staging. The optional second argument (create mode,
-# passed by init) additionally claims a not-yet-existing slice: the
-# config's namespace first, then the registry's, then a dev-walk
-# derivation, so unpinned init scaffolds the explicit target when one
-# exists and the store location for unmapped dev-root projects; every
-# other verb resolves
-# through the same precedence with no create mode. Local .tasks
-# directories are never resolved: the chain stands alone, and a chain
-# that ends with nothing dies with the named no-board error (the legacy
-# local-board search is retired; a local directory stays reachable only
-# through an explicit --dir or TASKS_DIR pin). A derived name the
-# registry binds to a different project refuses with a store namespace
-# collision error instead of resolving.
+# Resolve the board directory: the --project board pin (fed through the
+# caller's explicit slot), an explicit --dir, then the TASKS_DIR pin,
+# then the project's .tasksrc config naming its project, then the
+# derived central-store slice. A config whose named slice does not exist
+# yet suppresses the derived guess below it, so planting a config never
+# silently re-homes a project onto a neighboring slice while its board
+# is still staging. The optional second argument (create mode, passed by
+# init) additionally claims a not-yet-existing slice: the config's
+# project first, then a dev-walk derivation, so unpinned init scaffolds
+# the explicit target when one exists and the store location for
+# unpinned dev-root projects; every other verb resolves through the
+# same precedence with no create mode. Local .tasks directories are
+# never resolved: the chain stands alone, and a chain that ends with
+# nothing dies with the named no-board error (the legacy local-board
+# search is retired; a local directory stays reachable only through an
+# explicit --dir, --project, or TASKS_DIR pin).
 #
 # An explicit --dir or TASKS_DIR pin canonicalizes to the absolute
 # physical path (canonicalize_board_pin) before it resolves, so a
@@ -1664,26 +1628,19 @@ refuse_registry_namespace_conflict() {
 # resolve and keeps its disarmed verbatim value until the scaffold
 # exists.
 resolve_tasks_dir() {
-	local explicit="${1:-}" create="${2:-}" slice reg_ns=""
+	local explicit="${1:-}" create="${2:-}" slice
 	if [[ -n "$explicit" ]]; then RESOLVED_TASKS_DIR="$(canonicalize_board_pin "$explicit")"; return; fi
 	if [[ -n "${TASKS_DIR:-}" ]]; then RESOLVED_TASKS_DIR="$(canonicalize_board_pin "$TASKS_DIR")"; return; fi
 	# The empty-slice return is the no-project outcome the no-board die
 	# below consumes, so it is consumed here: a bare call returning
 	# non-zero would trip set -e and kill the verb silently.
 	project_tasks_config || true
-	load_store_registry
 	project_store_slice || true
 	if [[ -n "$MARKER_NAMESPACE" ]]; then
-		refuse_registry_namespace_conflict "$TASKS_CONFIG_FILE at $MARKER_DIR" "$MARKER_NAMESPACE" "$MARKER_DIR"
 		slice="$TASKS_DEV_ROOT/tasks/$MARKER_NAMESPACE"
-		if [[ -d "$slice" ]]; then RESOLVED_TASKS_DIR="$slice"; return; fi
-	elif store_registry_namespace_for_path "$PROJECT_ROOT"; then
-		reg_ns="$REGISTRY_NAMESPACE"
-		slice="$TASKS_DEV_ROOT/tasks/$reg_ns"
 		if [[ -d "$slice" ]]; then RESOLVED_TASKS_DIR="$slice"; return; fi
 	else
 		if [[ -n "$PROJECT_STORE_SLICE" && -d "$PROJECT_STORE_SLICE" ]]; then
-			refuse_registry_namespace_conflict "the derived namespace of this project (root $PROJECT_ROOT)" "${PROJECT_STORE_SLICE##*/}" "$PROJECT_ROOT"
 			RESOLVED_TASKS_DIR="$PROJECT_STORE_SLICE"; return
 		fi
 	fi
@@ -1691,15 +1648,11 @@ resolve_tasks_dir() {
 		if [[ -n "$MARKER_NAMESPACE" ]]; then
 			RESOLVED_TASKS_DIR="$TASKS_DEV_ROOT/tasks/$MARKER_NAMESPACE"; return
 		fi
-		if [[ -n "$reg_ns" ]]; then
-			RESOLVED_TASKS_DIR="$TASKS_DEV_ROOT/tasks/$reg_ns"; return
-		fi
 		if [[ "$PROJECT_ROOT_VIA" == "dev-walk" ]]; then
-			refuse_registry_namespace_conflict "the derived namespace of this project (root $PROJECT_ROOT)" "${PROJECT_STORE_SLICE##*/}" "$PROJECT_ROOT"
 			RESOLVED_TASKS_DIR="$PROJECT_STORE_SLICE"; return
 		fi
 	fi
-	diec "$CODE_NO_BOARD" "no task board found from $PWD (no --dir, no TASKS_DIR, no .tasksrc config, no registry entry, and no derived slice under $TASKS_DEV_ROOT/tasks); plant a .tasksrc config with a namespace line, pass --dir, or run 'tasks init' inside a project under $TASKS_DEV_ROOT"
+	diec "$CODE_NO_BOARD" "no task board found from $PWD (no --dir, no TASKS_DIR, no .tasksrc config, and no derived slice under $TASKS_DEV_ROOT/tasks); plant a .tasksrc config with a project line, pass --dir, or run 'tasks init' inside a project under $TASKS_DEV_ROOT"
 }
 
 # Canonicalize an explicit board pin (an --dir value or a TASKS_DIR
@@ -2379,35 +2332,39 @@ replace_section_body() {
 # as values, so a name like "--force" is only spellable --name=--force.
 
 cmd_init() {
-	local dir=""
+	local dir="" project=""
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "init: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "init: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			*) die "init: unknown argument: $1" ;;
 		esac
 	done
-	local tasks_dir; resolve_tasks_dir "$dir" create; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" init create; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}" create; tasks_dir="$RESOLVED_TASKS_DIR"
 	mkdir -p "$tasks_dir/$CURRENT_DIR" "$tasks_dir/$ARCHIVE_DIR"
 	render "$tasks_dir"
 	printf '%s\n' "$tasks_dir"
 }
 
 cmd_render() {
-	local dir=""
+	local dir="" project=""
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "render: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "render: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			*) die "render: unknown argument: $1" ;;
 		esac
 	done
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" render; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	render "$tasks_dir"
 }
 
 cmd_new() {
-	local id="" name="" status="$DEFAULT_STATUS" priority="$DEFAULT_PRIORITY" dir="" force=0
+	local id="" name="" status="$DEFAULT_STATUS" priority="$DEFAULT_PRIORITY" dir="" project="" force=0
 	while (($#)); do
 		case "$1" in
 			--id) [[ $# -ge 2 && "$2" != --* ]] || die "new: --id requires a value"; id="$2"; shift 2 ;;
@@ -2421,6 +2378,8 @@ cmd_new() {
 			--force) force=1; shift ;;
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "new: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "new: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			*) die "new: unknown option: $1" ;;
 		esac
 	done
@@ -2446,7 +2405,7 @@ cmd_new() {
 	fi
 	valid_priority "$priority" || die "new: unknown priority: $priority (valid: $PRIORITY_VALUES)"
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" new; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 	acquire_board_lock "$tasks_dir"
 
@@ -2524,11 +2483,13 @@ EOF
 }
 
 cmd_set() {
-	local dir="" generation="" args=()
+	local dir="" project="" generation="" args=()
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "set: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "set: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			--generation) [[ $# -ge 2 && "$2" != --* ]] || die "set: --generation requires a value"; generation="$2"; shift 2 ;;
 			--generation=*) generation="${1#*=}"; shift ;;
 			*) args+=("$1"); shift ;;
@@ -2602,7 +2563,7 @@ cmd_set() {
 		fi
 	done
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" set; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 	acquire_board_lock "$tasks_dir"
 	local file; file="$(resolve_task_file "$tasks_dir" "${args[0]}")"
@@ -2729,13 +2690,15 @@ cmd_set() {
 }
 
 cmd_claim() {
-	local owner="" dir="" target=""
+	local owner="" dir="" project="" target=""
 	while (($#)); do
 		case "$1" in
 			--owner) [[ $# -ge 2 && "$2" != --* ]] || die "claim: --owner requires a value"; owner="$2"; shift 2 ;;
 			--owner=*) owner="${1#*=}"; shift ;;
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "claim: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "claim: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			*) target="$1"; shift ;;
 		esac
 	done
@@ -2750,7 +2713,7 @@ cmd_claim() {
 	fi
 	[[ -n "$owner" ]] || owner="$(session_id)"
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" claim; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 	acquire_board_lock "$tasks_dir"
 	local file; file="$(resolve_task_file "$tasks_dir" "$target")"
@@ -2798,11 +2761,13 @@ cmd_claim() {
 }
 
 cmd_release() {
-	local dir="" target="" generation="" outcome="$OUTCOME_NOT_RUN"
+	local dir="" project="" target="" generation="" outcome="$OUTCOME_NOT_RUN"
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "release: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "release: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			--generation) [[ $# -ge 2 && "$2" != --* ]] || die "release: --generation requires a value"; generation="$2"; shift 2 ;;
 			--generation=*) generation="${1#*=}"; shift ;;
 			--outcome)
@@ -2817,7 +2782,7 @@ cmd_release() {
 	done
 	[[ -n "$target" ]] || die "release: usage: tasks release <taskfile> [--generation TOKEN] [--outcome fail|error]"
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" release; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 	acquire_board_lock "$tasks_dir"
 	local file; file="$(resolve_task_file "$tasks_dir" "$target")"
@@ -2862,16 +2827,18 @@ cmd_release() {
 # doctor's contract: no lock, no render, no sidecar rewrite, exit 0
 # always (lint stays the enforcement arm).
 cmd_claims() {
-	local dir="" json=0
+	local dir="" project="" json=0
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "claims: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "claims: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			--json) json=1; shift ;;
 			*) diec "$CODE_USAGE" "claims: unknown argument: $1" ;;
 		esac
 	done
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" claims; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 
 	local -a claims=()
@@ -2930,11 +2897,13 @@ cmd_claims() {
 # converges to the same owner, and reclaiming an unclaimed task is a
 # no-op success.
 cmd_reclaim() {
-	local dir="" owner="" target=""
+	local dir="" project="" owner="" target=""
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "reclaim: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "reclaim: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			--owner) [[ $# -ge 2 && "$2" != --* ]] || die "reclaim: --owner requires a value"; owner="$2"; shift 2 ;;
 			--owner=*) owner="${1#*=}"; shift ;;
 			*) target="$1"; shift ;;
@@ -2942,7 +2911,7 @@ cmd_reclaim() {
 	done
 	[[ -n "$target" ]] || die "reclaim: usage: tasks reclaim <taskfile> [--owner ID]"
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" reclaim; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 	acquire_board_lock "$tasks_dir"
 	local file; file="$(resolve_task_file "$tasks_dir" "$target")"
@@ -3195,18 +3164,20 @@ derive_duration() {
 # for legacy hand-stamps and re-closure bumps; closing a task that is not
 # Completed belongs to `tasks close`.
 cmd_stamp() {
-	local dir="" repair=0 args=()
+	local dir="" project="" repair=0 args=()
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "stamp: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "stamp: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			--repair) repair=1; shift ;;
 			*) args+=("$1"); shift ;;
 		esac
 	done
 	((${#args[@]} == 1)) || die "stamp: usage: tasks stamp <taskfile> [--repair]"
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" stamp; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 	acquire_board_lock "$tasks_dir"
 	local file; file="$(resolve_task_file "$tasks_dir" "${args[0]}")"
@@ -3285,17 +3256,19 @@ cmd_stamp() {
 # move preserves, so every ../reports/ link keeps resolving from the new
 # directory.
 cmd_archive() {
-	local dir="" target=""
+	local dir="" project="" target=""
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "archive: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "archive: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			*) target="$1"; shift ;;
 		esac
 	done
 	[[ -n "$target" ]] || die "archive: usage: tasks archive <taskfile>"
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" archive; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 	acquire_board_lock "$tasks_dir"
 	local file; file="$(resolve_task_file "$tasks_dir" "$target")"
@@ -3545,11 +3518,13 @@ closure_gate_findings() { # <findings-array> <superseded-array> <tasks_dir> <fil
 # assembler and dashboard formats are the locked write path's own, so
 # closure rows render byte-compatibly.
 cmd_close() {
-	local dir="" cancelled=0 force=0 generation="" args=()
+	local dir="" project="" cancelled=0 force=0 generation="" args=()
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "close: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "close: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			--cancelled) cancelled=1; shift ;;
 			--force) force=1; shift ;;
 			--generation) [[ $# -ge 2 && "$2" != --* ]] || die "close: --generation requires a value"; generation="$2"; shift 2 ;;
@@ -3561,7 +3536,7 @@ cmd_close() {
 	((cancelled == 1 && force == 1)) \
 		&& die "close: --force gates the completion path only; --cancelled closure already requires a deliberate Status Reason"
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" close; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 	acquire_board_lock "$tasks_dir"
 	local file; file="$(resolve_task_file "$tasks_dir" "${args[0]}")"
@@ -3670,12 +3645,14 @@ next_report_seq() {
 }
 
 cmd_report() {
-	local dir="" slug="" from="" digest=""
+	local dir="" project="" slug="" from="" digest=""
 	local args=()
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "report: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "report: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			--slug) [[ $# -ge 2 && "$2" != --* ]] || die "report: --slug requires a value"; slug="$2"; shift 2 ;;
 			--slug=*) slug="${1#*=}"; shift ;;
 			--from) [[ $# -ge 2 && "$2" != --* ]] || die "report: --from requires a value"; from="$2"; shift 2 ;;
@@ -3699,7 +3676,7 @@ cmd_report() {
 	[[ -n "${from//[[:space:]]/}" ]] || from="$DEFAULT_FROM"
 	[[ "$from" != *$'\n'* && "$from" != *$'\r'* ]] || die "report: --from must be a single line"
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" report; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 
 	# Read the report content before taking the board lock: content is not
@@ -3757,11 +3734,13 @@ cmd_report() {
 }
 
 cmd_log() {
-	local dir="" from="" args=()
+	local dir="" project="" from="" args=()
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "log: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "log: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			--from) [[ $# -ge 2 && "$2" != --* ]] || die "log: --from requires a value"; from="$2"; shift 2 ;;
 			--from=*) from="${1#*=}"; shift ;;
 			*) args+=("$1"); shift ;;
@@ -3786,7 +3765,7 @@ cmd_log() {
 		[[ "$line" =~ $heading_re ]] && die "log: message lines must not begin with a markdown heading"
 	done <<<"$message"
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" log; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 	acquire_board_lock "$tasks_dir"
 	local file; file="$(resolve_task_file "$tasks_dir" "$target_arg")"
@@ -3811,12 +3790,14 @@ cmd_log() {
 }
 
 cmd_edit() {
-	local dir="" section="" append=0
+	local dir="" project="" section="" append=0
 	local args=()
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "edit: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "edit: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			--section) [[ $# -ge 2 && "$2" != --* ]] || die "edit: --section requires a value"; section="$2"; shift 2 ;;
 			--section=*) section="${1#*=}"; shift ;;
 			--append) append=1; shift ;;
@@ -3832,7 +3813,7 @@ cmd_edit() {
 	# can never leave a half-applied body behind.
 	[[ -n "$section" ]] || die "edit: --section is required"
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" edit; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 
 	# Read the new body before taking the board lock: content is not board
@@ -4203,40 +4184,44 @@ lint_scan_files() { # tasks_dir files...
 }
 
 # Resolve the repository the reachability pass consults as a board's
-# ground. A store-slice board ($TASKS_DEV_ROOT/tasks/<namespace>) resolves
-# its project repo through the mapping chain, every shape grounded: the
-# store registry's forward lookup (namespace to local path) first, then
-# the invocation's own resolution state, so a slice claimed through the
-# nearest .tasksrc config grounds at the config's directory and a
-# derived slice grounds at the project root even with no registry
-# entry. The registry loads on demand here (the loader is idempotent),
-# so a canonicalized --dir or TASKS_DIR pin that bypassed the resolution
-# chain still consults it. The store repo's own history is board
-# bookkeeping and must never serve as the reachability ground, where
-# every project commit would report unreachable (the migration geometry
-# class). A board outside the store (a pin naming a non-slice path) has
-# no mapping chain, and the history around the board itself serves as
-# the ground. Prints the repo directory, or nothing when no ground
-# exists (the caller skips the pass with a note): a slice whose
-# namespace no mapping shape grounds into a project, or a ground that is
-# not a git work tree.
+# ground. A store-slice board ($TASKS_DEV_ROOT/tasks/<project>) resolves
+# its project repo through the structural chain, every shape grounded:
+# the invocation's own resolution state first (the nearest .tasksrc
+# config's directory, then the derived project root), then the
+# dev-root correspondence (the slice name resolved against
+# $TASKS_DEV_ROOT/<project> and $TASKS_DEV_ROOT/.<project>, the
+# dot-strip inverse of the derivation), so a config-pinned slice grounds
+# at the config's directory, a derived slice grounds at the project
+# root, and a slice named by a --project or a canonicalized --dir pin
+# grounds by its name alone. The store repo's own history is board
+# bookkeeping for the store's slice only, where its commits are the
+# recorded work; as another slice's ground it would report every
+# project commit unreachable (the migration geometry class). A board
+# outside the store (a pin naming a non-slice path) has no structural
+# chain, and the history around the board itself serves as the ground.
+# Prints the repo directory, or nothing when no ground exists (the
+# caller skips the pass with a note): a slice whose every grounding
+# shape misses, or a ground that is not a git work tree.
 lint_reach_repo() { # <tasks_dir>
-	local tasks_dir="$1" ns bound
+	local tasks_dir="$1" ground cand
 	[[ "$tasks_dir" == "$TASKS_DEV_ROOT/tasks/"* ]] || { printf '%s\n' "$tasks_dir"; return; }
-	ns="${tasks_dir#"$TASKS_DEV_ROOT/tasks/"}"
-	if [[ -z "$ns" || "$ns" == */* ]]; then return 0; fi
-	load_store_registry
-	if store_registry_path_for_namespace "$ns"; then
-		bound="$REGISTRY_LOCAL_PATH"
-	elif [[ "$ns" == "$MARKER_NAMESPACE" && -n "$MARKER_DIR" ]]; then
-		bound="$MARKER_DIR"
+	ground="${tasks_dir#"$TASKS_DEV_ROOT/tasks/"}"
+	if [[ -z "$ground" || "$ground" == */* ]]; then return 0; fi
+	if [[ "$ground" == "$MARKER_NAMESPACE" && -n "$MARKER_DIR" ]]; then
+		ground="$MARKER_DIR"
 	elif [[ -n "$PROJECT_ROOT" && "$PROJECT_STORE_SLICE" == "$tasks_dir" ]]; then
-		bound="$PROJECT_ROOT"
+		ground="$PROJECT_ROOT"
 	else
+		for cand in "$TASKS_DEV_ROOT/$ground" "$TASKS_DEV_ROOT/.$ground"; do
+			if [[ -n "$(git -C "$cand" rev-parse --git-dir 2>/dev/null)" ]]; then
+				printf '%s\n' "$cand"
+				return 0
+			fi
+		done
 		return 0
 	fi
-	[[ -n "$(git -C "$bound" rev-parse --git-dir 2>/dev/null)" ]] || return 0
-	printf '%s\n' "$bound"
+	[[ -n "$(git -C "$ground" rev-parse --git-dir 2>/dev/null)" ]] || return 0
+	printf '%s\n' "$ground"
 }
 
 # Classified lint findings for a file set: the lint pipeline's scan,
@@ -4291,12 +4276,13 @@ lint_classified_findings() { # <tasks_dir> <rel>...
 	# ---- pass 2: closure push-reconcile ------------------------------------
 	# Every recorded hash must be reachable from some ref of a consulted
 	# repository. For a store-slice board the consulted set is the resolved
-	# ground (lint_reach_repo, resolved through the mapping chain) plus
-	# every local repository the store registry names, normalized and
-	# deduplicated (the ground of a registry-grounded board is already one
-	# registry entry, so a cross-repo citation resolves against the board's
-	# origin repo instead of failing); a board outside the store consults
-	# the board directory itself alone and never loads the registry, which
+	# ground (lint_reach_repo, resolved through the structural chain) plus
+	# every structurally existing slice's ground (the dev-root
+	# correspondence over every slice carrying current/, deduplicated by
+	# physical path, so a symlinked project and its real path consult
+	# once), and a cross-repo citation resolves against some consulted
+	# repo instead of failing; a board outside the store consults
+	# the board directory itself alone, which
 	# keeps the suite's scratch boards hermetic. Each consulted repo
 	# contributes one rev-list --all stream merged against the sorted
 	# candidate list (cands collected while consuming the scan records),
@@ -4319,16 +4305,22 @@ lint_classified_findings() { # <tasks_dir> <rel>...
 		reach_repo="$(lint_reach_repo "$tasks_dir")"
 		local -a consult_repos=()
 		local -A consult_seen=()
-		local repo_path
+		local repo_path slice_name slice_ground
 		if [[ -n "$reach_repo" ]]; then
-			repo_path="$(normalize_store_path "$reach_repo")"
+			repo_path="$(readlink -f "$reach_repo")"
 			consult_seen["$repo_path"]=1
 			consult_repos+=("$repo_path")
 		fi
 		if [[ "$tasks_dir" == "$TASKS_DEV_ROOT/tasks/"* ]]; then
-			local ri
-			for ri in "${!STORE_REGISTRY_PATHS[@]}"; do
-				repo_path="${STORE_REGISTRY_PATHS[ri]}"
+			while IFS= read -r slice_name; do
+				slice_ground=""
+				if [[ -e "$TASKS_DEV_ROOT/$slice_name" || -L "$TASKS_DEV_ROOT/$slice_name" ]]; then
+					slice_ground="$TASKS_DEV_ROOT/$slice_name"
+				elif [[ -e "$TASKS_DEV_ROOT/.$slice_name" || -L "$TASKS_DEV_ROOT/.$slice_name" ]]; then
+					slice_ground="$TASKS_DEV_ROOT/.$slice_name"
+				fi
+				[[ -n "$slice_ground" ]] || continue
+				repo_path="$(readlink -f "$slice_ground" 2>/dev/null)" || repo_path="$slice_ground"
 				[[ -n "${consult_seen[$repo_path]+x}" ]] && continue
 				consult_seen["$repo_path"]=1
 				if [[ ! -e "$repo_path" ]]; then
@@ -4340,10 +4332,10 @@ lint_classified_findings() { # <tasks_dir> <rel>...
 					continue
 				fi
 				consult_repos+=("$repo_path")
-			done
+			done < <(structural_slices)
 		fi
 		if ((${#consult_repos[@]} == 0)); then
-			printf 'SKIP\t%s\n' "no project repository resolved for $tasks_dir (the registry, the .tasksrc config, and the derivation name no git work tree for this slice; reachability has no ground)"
+			printf 'SKIP\t%s\n' "no project repository resolved for $tasks_dir (the .tasksrc config, the derivation, and the dev-root correspondence name no git work tree for this slice; reachability has no ground)"
 		else
 			local -a uniq_cands=() empty_repos=()
 			mapfile -t uniq_cands < <(printf '%s\n' "${cands[@]}" | LC_ALL=C sort -u)
@@ -4464,11 +4456,11 @@ lint_classified_findings() { # <tasks_dir> <rel>...
 				T) ((have_history)) || continue
 					[[ -n "${cand_reach[$b]+x}" ]] && continue
 					# The verdict names its basis: a store-slice board judged
-					# against the consulted union (ground plus registry-named
-					# origins), a board outside the store against its own repo
-					# alone.
+					# against the structural consult (the board's ground plus
+					# every structurally grounded project repo), a board
+					# outside the store against its own repo alone.
 					if [[ "$tasks_dir" == "$TASKS_DEV_ROOT/tasks/"* ]]; then
-						msg="recorded commit $b (line $a) is unreachable from the board's repo and every registry-named origin repo"
+						msg="recorded commit $b (line $a) is unreachable from the board's repo and every structurally grounded project repo"
 					else
 						msg="recorded commit $b (line $a) is unreachable from any branch or remote"
 					fi
@@ -4531,24 +4523,19 @@ lint_classified_findings() { # <tasks_dir> <rel>...
 }
 
 cmd_lint() {
-	local dir="" verbose=""
+	local dir="" project="" verbose=""
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "lint: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "lint: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			--verbose) verbose=1; shift ;;
 			*) die "lint: unknown argument: $1" ;;
 		esac
 	done
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" lint; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
-	# The registry consult under every resolution shape: a store-slice
-	# board loads the registry here in the main shell so registry drift
-	# dies loud, ahead of the process substitution that consumes the
-	# findings stream (a die inside that substitution would strand as a
-	# silently empty stream); lint_reach_repo's on-demand load is a
-	# guarded no-op after this.
-	[[ "$tasks_dir" == "$TASKS_DEV_ROOT/tasks/"* ]] && load_store_registry
 
 	local -a files=()
 	local subdir file
@@ -4752,17 +4739,19 @@ doctor_dependency_cycles() { # <succ-array-name>
 # drift from the surfaces it diagnoses. Strictly read-only: no lock, no
 # render, no header bump.
 cmd_doctor() {
-	local dir="" json=0 all=0
+	local dir="" project="" json=0 all=0
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "doctor: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "doctor: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			--json) json=1; shift ;;
 			--all) all=1; shift ;;
 			*) diec "$CODE_USAGE" "doctor: unknown argument: $1" ;;
 		esac
 	done
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" doctor; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 
 	local -a problems=() # "code\tfile\tdetail" records, sorted before emission
@@ -5046,17 +5035,19 @@ cmd_doctor() {
 # reads without scanning the board. Strictly read-only: no lock, no
 # render, no header bump.
 cmd_frontier() {
-	local dir="" json=0
+	local dir="" project="" json=0
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "frontier: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "frontier: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			--json) json=1; shift ;;
 			*) diec "$CODE_USAGE" "frontier: unknown argument: $1" ;;
 		esac
 	done
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" frontier; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 
 	local -a files=()
@@ -5247,11 +5238,13 @@ ledger_read_source() { # <ledger-file> <outvar> <note-label>
 # any other invalid record fails the read with EVENT_CORRUPT. No lock, no
 # render, no write (the doctor's read-only contract).
 cmd_events() {
-	local dir="" json=0 class="" type="" task="" limit=""
+	local dir="" project="" json=0 class="" type="" task="" limit=""
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "events: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "events: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			--json) json=1; shift ;;
 			--class) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "events: --class requires a value"; class="$2"; shift 2 ;;
 			--class=*) class="${1#*=}"; shift ;;
@@ -5274,7 +5267,7 @@ cmd_events() {
 		|| diec "$CODE_USAGE" "events: --type $type does not belong to class $class"
 	[[ -z "$limit" || "$limit" =~ ^[1-9][0-9]*$ ]] || diec "$CODE_USAGE" "events: --limit must be a positive integer, got: $limit"
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" events; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 	local ledger="$tasks_dir/$EVENT_LOG_NAME"
 	if [[ ! -f "$ledger" ]]; then
@@ -5718,11 +5711,13 @@ stuck_metrics_scan() { # ledger-file
 #      the failure class); the recorded deviation keeps the measured
 #      healthy surface identical while closing that gap.
 cmd_stuck() {
-	local dir="" f_logged="" f_stall="" f_repeat="" f_unchanged="" f_horizon="" f_budget="" f_metrics=""
+	local dir="" project="" f_logged="" f_stall="" f_repeat="" f_unchanged="" f_horizon="" f_budget="" f_metrics=""
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "stuck: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "stuck: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			--logged-events) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "stuck: --logged-events requires a value"; f_logged="$2"; shift 2 ;;
 			--logged-events=*) f_logged="${1#*=}"; shift ;;
 			--stall-minutes) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "stuck: --stall-minutes requires a value"; f_stall="$2"; shift 2 ;;
@@ -5749,7 +5744,7 @@ cmd_stuck() {
 	token_budget="$(stuck_threshold "$STUCK_TOKEN_BUDGET_VAR" "$STUCK_TOKEN_BUDGET_DEFAULT" "$f_budget" "--token-budget")"
 	metrics_ledger="${f_metrics:-${!STUCK_METRICS_LEDGER_VAR:-}}"
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" stuck; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 	local now now_epoch
 	now="$(now)"
@@ -7079,18 +7074,20 @@ show_projection_json() { # <rel> <role> <role_entries> <role_reports> <ceiling> 
 
 cmd_show() {
 	local dir="" tail="$DEFAULT_TAIL" tail_given=0 json=0 raw=0 section="" args=()
-	local project=0 proj_entries="" proj_bytes="" proj_role=""
+	local project=0 project_name="" proj_entries="" proj_bytes="" proj_role=""
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "show: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project)
+				if [[ $# -ge 2 && "$2" != --* ]]; then project_name="$2"; shift 2; else project=1; shift; fi ;;
+			--project=*) project_name="${1#*=}"; shift ;;
 			--tail) [[ $# -ge 2 && "$2" != --* ]] || die "show: --tail requires a value"; tail="$2"; tail_given=1; shift 2 ;;
 			--tail=*) tail="${1#*=}"; tail_given=1; shift ;;
 			--json) json=1; shift ;;
 			--raw) raw=1; shift ;;
 			--section) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "show: --section requires a value"; section="$2"; shift 2 ;;
 			--section=*) section="${1#*=}"; shift ;;
-			--project) project=1; shift ;;
 			--entries) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "show: --entries requires a value"; proj_entries="$2"; shift 2 ;;
 			--entries=*) proj_entries="${1#*=}"; shift ;;
 			--bytes) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "show: --bytes requires a value"; proj_bytes="$2"; shift 2 ;;
@@ -7144,7 +7141,7 @@ cmd_show() {
 		proj_role="worker"
 	fi
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project_name" "$dir" show; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 	local file; file="$(resolve_task_file "$tasks_dir" "${args[0]}")"
 	local rel file_r board_r
@@ -7197,11 +7194,13 @@ cmd_show() {
 # one dashboard lane, --limit/--offset page the filtered set in sort order
 # (limit 0 and offset 0 mean unbounded). Strictly read-only.
 cmd_list() {
-	local dir="" json=0 lane="" limit=0 offset=0 args=()
+	local dir="" project="" json=0 lane="" limit=0 offset=0 args=()
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "list: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "list: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			--json) json=1; shift ;;
 			--lane) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "list: --lane requires a value"; lane="$2"; shift 2 ;;
 			--lane=*) lane="${1#*=}"; shift ;;
@@ -7219,7 +7218,7 @@ cmd_list() {
 	[[ -z "$lane" || -n "${lane_ord[$lane]+x}" ]] \
 		|| diec "$CODE_USAGE" "list: unknown lane: $lane (valid: Triage, Ready, In Progress, Blocked/Cancelled, Completed, Archive)"
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" list; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 
 	local -a files=()
@@ -7351,11 +7350,13 @@ cmd_list() {
 # report's complete content (--json only). --limit/--offset page the
 # sequence-ordered set. Strictly read-only.
 cmd_reports() {
-	local dir="" json=0 incbody=0 limit=0 offset=0 args=()
+	local dir="" project="" json=0 incbody=0 limit=0 offset=0 args=()
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "reports: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "reports: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			--json) json=1; shift ;;
 			--include-body) incbody=1; shift ;;
 			--limit) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "reports: --limit requires a value"; limit="$2"; shift 2 ;;
@@ -7371,7 +7372,7 @@ cmd_reports() {
 	[[ "$limit" =~ ^[0-9]+$ ]] || diec "$CODE_USAGE" "reports: --limit expects a non-negative integer, got: $limit"
 	[[ "$offset" =~ ^[0-9]+$ ]] || diec "$CODE_USAGE" "reports: --offset expects a non-negative integer, got: $offset"
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" reports; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 	local file; file="$(resolve_task_file "$tasks_dir" "${args[0]}")"
 
@@ -7548,11 +7549,13 @@ jqstr_bash() {
 # sidecars are not board content and never export. --format jsonl is the
 # only format today and the default. Strictly read-only.
 cmd_export() {
-	local dir="" format="jsonl" include_reports=0 args=()
+	local dir="" project="" format="jsonl" include_reports=0 args=()
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "export: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "export: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
 			--format) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "export: --format requires a value"; format="$2"; shift 2 ;;
 			--format=*) format="${1#*=}"; shift ;;
 			--include-reports) include_reports=1; shift ;;
@@ -7562,7 +7565,7 @@ cmd_export() {
 	((${#args[@]} == 0)) || diec "$CODE_USAGE" "export: usage: tasks export [--format jsonl] [--include-reports]"
 	[[ "$format" == "jsonl" ]] || diec "$CODE_USAGE" "export: unsupported format: $format (supported: jsonl)"
 
-	local tasks_dir; resolve_tasks_dir "$dir"; tasks_dir="$RESOLVED_TASKS_DIR"
+	local tasks_dir; project_board_pin "$project" "$dir" export; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
 
 	local -a files=() all_rels=() all_paths=()

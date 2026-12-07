@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1461
+EXPECTED_ASSERTIONS=1502
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -3411,7 +3411,7 @@ assert_not_contains "usage does not place --append before --section" "$usage_out
 
 section "no-board refusal: the chain stands alone, a local .tasks is never found"
 # The retirement fixture (STORE-1 slice B): resolution is the chain
-# (flag, env, marker, registry, derived slice) and nothing else. The
+# (flag, env, marker, derived slice) and nothing else. The
 # guard fixture sits OUTSIDE the battery root's chain: its ancestors
 # carry no board and no marker, and the derived chain has no slice for
 # it. The fixture plants a local .tasks explicitly, a directory the
@@ -3430,8 +3430,8 @@ trap 'rm -rf "$ROOT" "$guard_root"' EXIT
 mkdir -p "$guard_board/current"
 refuse_err="$( cd "$guard_root" && unset TASKS_DIR TASKS_TEST_CLOCK && t new --id GRD-1 --name "No Board Refusal Probe" </dev/null 2>&1 >/dev/null || true )"
 assert_contains "new refuses when only a local .tasks exists" "$refuse_err" "no task board found from"
-assert_contains "the refusal enumerates the chain that resolved nothing" "$refuse_err" "no .tasksrc config, no registry entry"
-assert_contains "the refusal leads with the universal remediations, init conditioned on dev-root derivability" "$refuse_err" "plant a .tasksrc config with a namespace line, pass --dir, or run 'tasks init' inside a project under"
+assert_contains "the refusal enumerates the chain that resolved nothing" "$refuse_err" "no .tasksrc config, and no derived slice"
+assert_contains "the refusal leads with the universal remediations, init conditioned on dev-root derivability" "$refuse_err" "plant a .tasksrc config with a project line, pass --dir, or run 'tasks init' inside a project under"
 assert_contains "the no-board refusal carries the coded exit contract" "$refuse_err" "(code: NO_BOARD)"
 set_err="$( cd "$guard_root" && unset TASKS_DIR TASKS_TEST_CLOCK && t set nosuchfile.md Progress=5% </dev/null 2>&1 >/dev/null || true )"
 assert_contains "set refuses the unresolving root" "$set_err" "no task board found from"
@@ -6721,16 +6721,214 @@ else
 	bad "the scaffold lands at the normalized slice, never a dotted one"
 fi
 
+
+section "store seam: project board pin"
+# The --project board selector: a command-line pin naming a store slice,
+# resolved through structural slice existence from any cwd, overriding
+# the cwd chain, beating the ambient TASKS_DIR, failing closed on
+# unknown names with the structural enumeration, and refusing together
+# with --dir. Dedicated dev root: TASKS_DEV_ROOT must scope the
+# enumeration and the slice construction to the scratch store, never
+# the real one.
+pin_root="$(mktemp -d)"
+pin_devroot="$pin_root/dev"
+pin_store="$pin_devroot/tasks"
+pin_t() { # <cwd> <args...>: run the CLI from <cwd> under the dedicated dev root
+	local cwd="$1"; shift
+	(cd "$cwd" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$pin_devroot" "$TASKS_BIN" "$@")
+}
+mkdir -p "$pin_devroot/alpha/nested" "$pin_devroot/beta" "$pin_root/foreign" "$pin_store/alpha/current" "$pin_store/beta/current"
+pin_alpha="$(pin_t "$pin_devroot/alpha" new --id PIN-1 --name "Alpha Resident" --status Triage --project alpha)"
+assert_contains "new --project resolves the named slice" "$pin_alpha" "$pin_store/alpha/current/"
+pin_alpha_base="$(basename "$pin_alpha")"
+pin_t "$pin_devroot/beta" new --id PIN-2 --name "Beta Resident" --status Triage --project beta >/dev/null
+
+# A foreign cwd with no derivable board: the flag alone resolves the
+# named slice, for reads and writes alike.
+pin_out="$(pin_t "$pin_root/foreign" list --project alpha)"
+assert_contains "list --project resolves the named board from a foreign cwd" "$pin_out" "PIN-1"
+assert_not_contains "the foreign-cwd listing carries no other board's rows" "$pin_out" "PIN-2"
+pin_task="$(pin_t "$pin_root/foreign" new --id PIN-3 --name "Foreign Cwd Filing" --status Triage --project alpha)"
+assert_contains "new --project files into the named slice from a foreign cwd" "$pin_task" "$pin_store/alpha/current/"
+pin_t "$pin_root/foreign" log "$pin_alpha_base" --from worker --project alpha "flag checkpoint" >/dev/null
+assert_contains "log --project lands in the named board's task file" "$(cat "$pin_alpha")" "flag checkpoint"
+printf '%s\n' 'flag-edit body' | pin_t "$pin_root/foreign" edit "$pin_alpha_base" --section Objective --project alpha >/dev/null
+assert_contains "edit --project lands in the named board's task file" "$(cat "$pin_alpha")" "flag-edit body"
+pin_deposit="$(printf 'flag report body\n' | pin_t "$pin_root/foreign" report "$pin_alpha_base" --slug flag-probe --from worker --digest "flag digest" --project alpha)"
+assert_contains "report --project deposits into the named board's reports tree" "$pin_deposit" "$pin_store/alpha/reports/"
+assert_contains "the report deposit links from the named board's task file" "$(cat "$pin_alpha")" "flag digest"
+
+# The flag overrides a cwd that resolves a board of its own: the alpha
+# project cwd carries a project:-keyed .tasksrc naming alpha, and the
+# call names beta.
+printf 'project: alpha\n' > "$pin_devroot/alpha/.tasksrc"
+pin_out="$(pin_t "$pin_devroot/alpha" list --project beta)"
+assert_contains "the flag overrides a board-bearing cwd's own marker" "$pin_out" "PIN-2"
+assert_not_contains "the overriding call leaks no marker-board rows" "$pin_out" "PIN-1"
+
+# The command-line pin beats the ambient TASKS_DIR exactly as --dir does:
+# the precedence variant exports TASKS_DIR to beta and names alpha.
+pin_env_out="$(cd "$pin_root/foreign" && env -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$pin_devroot" TASKS_DIR="$pin_store/beta" "$TASKS_BIN" list --project alpha)"
+assert_contains "the flag beats an exported TASKS_DIR" "$pin_env_out" "PIN-1"
+assert_not_contains "the TASKS_DIR board's rows stay hidden behind the flag" "$pin_env_out" "PIN-2"
+
+# The inline = form behaves as the spaced form.
+pin_out="$(pin_t "$pin_root/foreign" list --project=alpha)"
+assert_contains "the inline --project= form selects the same board" "$pin_out" "PIN-1"
+
+# Fail-closed refusals: unknown names, the grammar, the mutual
+# selectors, bare flags, and degraded slices. Nothing is created or
+# written by any of them.
+pin_rc=0
+pin_err="$(pin_t "$pin_root/foreign" list --project nosuch </dev/null 2>&1 >/dev/null)" || pin_rc=$?
+if ((pin_rc != 0)); then
+	ok "an unknown project refuses"
+else
+	bad "an unknown project refuses"
+fi
+assert_contains "the unknown-project refusal names the passed name" "$pin_err" "unknown project: 'nosuch'"
+assert_contains "the refusal enumerates the structurally existing projects" "$pin_err" "alpha, beta"
+assert_contains "the unknown-project refusal carries the USAGE code" "$pin_err" "(code: USAGE)"
+if [[ ! -e "$pin_store/nosuch" ]]; then
+	ok "the refused unknown project created nothing"
+else
+	bad "the refused unknown project created nothing"
+fi
+
+# An empty store refuses gracefully: a no-project-boards message, not an
+# empty enumeration.
+pin_empty_root="$(mktemp -d)"
+mkdir -p "$pin_empty_root/dev/projects/one" "$pin_empty_root/foreign"
+pin_rc=0
+pin_err="$(cd "$pin_empty_root/foreign" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$pin_empty_root/dev" "$TASKS_BIN" list --project alpha </dev/null 2>&1 >/dev/null)" || pin_rc=$?
+if ((pin_rc != 0)); then
+	ok "a store with no project boards refuses"
+else
+	bad "a store with no project boards refuses"
+fi
+assert_contains "the empty-store refusal names the empty store, not an empty list" "$pin_err" "no project boards exist under"
+rm -rf "$pin_empty_root"
+
+# A staging directory (a slice directory without current/) enumerates as
+# absent: absent from the refusal's list and refused as an unknown
+# project.
+mkdir -p "$pin_store/staging"
+pin_rc=0
+pin_err="$(pin_t "$pin_root/foreign" list --project staging </dev/null 2>&1 >/dev/null)" || pin_rc=$?
+if ((pin_rc != 0)); then
+	ok "a slice directory without current/ refuses as an unknown project"
+else
+	bad "a slice directory without current/ refuses as an unknown project"
+fi
+assert_contains "the staging directory stays absent from the enumerated projects" "$pin_err" "the store's project boards are: alpha, beta)"
+
+# The mutual --project/--dir selectors refuse loudly, naming both flags.
+pin_rc=0
+pin_err="$(pin_t "$pin_root/foreign" list --project alpha --dir "$pin_store/beta" </dev/null 2>&1 >/dev/null)" || pin_rc=$?
+if ((pin_rc != 0)); then
+	ok "the two competing board selectors refuse together"
+else
+	bad "the two competing board selectors refuse together"
+fi
+assert_contains "the mutual refusal names both flags" "$pin_err" "--project and --dir are competing board selectors"
+
+# The grammar refuses before any filesystem work, a refusal shape
+# distinct from the unknown-project one.
+pin_rc=0
+pin_err="$(pin_t "$pin_root/foreign" list --project=-dashy </dev/null 2>&1 >/dev/null)" || pin_rc=$?
+if ((pin_rc != 0)); then
+	ok "a grammar-invalid project name refuses"
+else
+	bad "a grammar-invalid project name refuses"
+fi
+assert_contains "the grammar refusal names the flat-name rule" "$pin_err" "a project name is one flat store-slice name"
+assert_not_contains "the grammar refusal enumerates no projects" "$pin_err" "the store's project boards are"
+pin_rc=0
+pin_err="$(pin_t "$pin_root/foreign" list --project=a/b </dev/null 2>&1 >/dev/null)" || pin_rc=$?
+assert_contains "a slash-carrying project name refuses as a grammar error" "$pin_err" "a project name is one flat store-slice name"
+pin_rc=0
+pin_err="$(pin_t "$pin_root/foreign" list --project=.alpha </dev/null 2>&1 >/dev/null)" || pin_rc=$?
+assert_contains "a leading-dot project name refuses as a grammar error" "$pin_err" "a project name is one flat store-slice name"
+
+# A bare --project on a non-show verb requires a value.
+pin_rc=0
+pin_err="$(pin_t "$pin_root/foreign" list --project </dev/null 2>&1 >/dev/null)" || pin_rc=$?
+assert_contains "a bare --project on a non-show verb dies on the missing value" "$pin_err" "list: --project requires a value"
+
+# show's collision ruling: a valued or inline token selects the board, a
+# bare token keeps the bounded projection, and both compose.
+pin_out="$(pin_t "$pin_devroot/alpha" show "$pin_alpha_base" --project)"
+assert_contains "the bare --project keeps the bounded projection" "$pin_out" "## Objective (digest)"
+pin_out="$(pin_t "$pin_root/foreign" show "$pin_alpha_base" --section Objective --project alpha)"
+assert_contains "a valued --project reads the named board's file" "$pin_out" "flag-edit body"
+pin_out="$(pin_t "$pin_root/foreign" show "$pin_alpha_base" --section Objective --project=alpha)"
+assert_contains "the inline selector reads the named board's file" "$pin_out" "flag-edit body"
+pin_out="$(pin_t "$pin_root/foreign" show "$pin_alpha_base" --project alpha --project)"
+assert_contains "the composed idiom reads the foreign board's bounded projection" "$pin_out" "## Objective (digest)"
+pin_rc=0
+pin_err="$(pin_t "$pin_root/foreign" show --project "$pin_alpha_base" </dev/null 2>&1 >/dev/null)" || pin_rc=$?
+if ((pin_rc != 0)); then
+	ok "the flags-first show shape dies loudly"
+else
+	bad "the flags-first show shape dies loudly"
+fi
+assert_contains "the flags-first break names the missing taskfile" "$pin_err" "show: usage: tasks show <taskfile>"
+pin_rc=0
+pin_err="$(pin_t "$pin_root/foreign" show "$pin_alpha_base" --project nosuch </dev/null 2>&1 >/dev/null)" || pin_rc=$?
+assert_contains "the show selector fails closed on an unknown project" "$pin_err" "unknown project: 'nosuch'"
+
+# init reaches the pin through its create mode: a grammar-valid name
+# scaffolds the named slice from any cwd.
+pin_out="$(pin_t "$pin_root/foreign" init --project gamma)"
+assert_contains "init --project scaffolds the named slice from a foreign cwd" "$pin_out" "$pin_store/gamma"
+if [[ -f "$pin_store/gamma/dashboard.md" ]]; then
+	ok "the scaffolded project board lays out its dashboard"
+else
+	bad "the scaffolded project board lays out its dashboard"
+fi
+
+# The usage text: the selector rides every verb line beside --dir,
+# show's line carries both spellings, and the board-location paragraph
+# describes the structural chain with no registry sentence.
+pin_usage="$(pin_t "$pin_root/foreign" help)"
+assert_contains "the list verb line carries the selector" "$pin_usage" "list [--dir DIR] [--project NAME]"
+assert_contains "the init verb line carries the selector" "$pin_usage" "init [--dir DIR] [--project NAME]"
+assert_contains "show's line carries both spellings" "$pin_usage" "show [--dir DIR] [--project NAME] [--project]"
+assert_contains "the board-location paragraph names the structural chain" "$pin_usage" "project's .tasksrc config naming its project, then the project's"
+assert_contains "the paragraph documents the deprecated alias" "$pin_usage" "'namespace:' key still binds as a deprecated alias"
+assert_not_contains "the paragraph carries no registry sentence" "$pin_usage" "registry"
+rm -rf "$pin_root"
+
+# The deprecated namespace: alias warns and still binds, so an unmigrated
+# pin never silently unbinds; a project:-keyed pin binds silently.
+alias_root="$(mktemp -d)"
+alias_devroot="$alias_root/dev"
+alias_store="$alias_devroot/tasks"
+alias_t() { # <cwd> <args...>: run the CLI from <cwd> under the dedicated dev root
+	local cwd="$1"; shift
+	(cd "$cwd" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$alias_devroot" "$TASKS_BIN" "$@")
+}
+mkdir -p "$alias_devroot/legacyproj/nested" "$alias_devroot/modernproj" "$alias_store/legacy" "$alias_store/modern"
+printf 'namespace: legacy\n' > "$alias_devroot/legacyproj/.tasksrc"
+alias_err="$(alias_t "$alias_devroot/legacyproj/nested" list </dev/null 2>&1 >/dev/null || true)"
+assert_contains "the deprecated namespace: key warns" "$alias_err" "deprecated key 'namespace'"
+alias_out="$(alias_t "$alias_devroot/legacyproj" init)"
+assert_contains "the deprecated key still binds the board" "$alias_out" "$alias_store/legacy"
+printf 'project: modern\n' > "$alias_devroot/modernproj/.tasksrc"
+alias_err="$(alias_t "$alias_devroot/modernproj" list </dev/null 2>&1 >/dev/null || true)"
+assert_not_contains "the canonical project: key warns nothing" "$alias_err" "deprecated"
+alias_out="$(alias_t "$alias_devroot/modernproj" init)"
+assert_contains "the project: key binds silently" "$alias_out" "$alias_store/modern"
+rm -rf "$alias_root"
+
 section "store seam: marker-resolved board"
-# The explicit mapping layer (STORE-1 marker-registry): a .tasksrc config
-# in the project directory names the store namespace and outranks both
-# the derived slice name and the legacy walk. This section runs before
-# any mapping.yaml exists, pinning that the config layer alone carries
-# resolution and that a missing registry is no error.
+# The explicit mapping layer (STORE-1 marker): a .tasksrc config
+# in the project directory names the store slice and outranks both
+# the derived slice name and the legacy walk.
 mkdir -p "$seam_devroot/mapproj/nested" "$seam_store/mapmark"
-printf 'namespace: mapmark\n' > "$seam_devroot/mapproj/.tasksrc"
+printf 'project: mapmark\n' > "$seam_devroot/mapproj/.tasksrc"
 seam_out="$(seam_t "$seam_devroot/mapproj/nested" init)"
-assert_contains "a marker names the namespace every cwd inside the project resolves" "$seam_out" "$seam_store/mapmark"
+assert_contains "a marker names the project every cwd inside the project resolves" "$seam_out" "$seam_store/mapmark"
 seam_task="$(seam_t "$seam_devroot/mapproj" new --id SEAM-6 --name "Marker Resolved Board" --status Triage)"
 assert_contains "new writes into the marker-named slice" "$seam_task" "$seam_store/mapmark/current/"
 if [[ ! -e "$seam_store/mapproj" && ! -e "$seam_devroot/mapproj/.tasks" ]]; then
@@ -6756,19 +6954,19 @@ tsrc_t() { # <cwd> <args...>: run the CLI from <cwd> under the dedicated dev roo
 	(cd "$cwd" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$tsrc_devroot" "$TASKS_BIN" "$@")
 }
 mkdir -p "$tsrc_devroot/ovrproj" "$tsrc_devroot/plainproj"
-printf 'namespace: ovrns\n' > "$tsrc_devroot/ovrproj/.tasksrc"
+printf 'project: ovrns\n' > "$tsrc_devroot/ovrproj/.tasksrc"
 tsrc_out="$(tsrc_t "$tsrc_devroot/ovrproj" init)"
 assert_contains "a config namespace claims the slice at the dev-root store" "$tsrc_out" "$tsrc_devroot/tasks/ovrns"
 tsrc_task="$(tsrc_t "$tsrc_devroot/ovrproj" new --id TSRC-1 --name "Config Resolved Board" --status Triage)"
 assert_contains "new writes into the config-resolved store slice" "$tsrc_task" "$tsrc_devroot/tasks/ovrns/current/"
-printf 'namespace: ovrns\nfuture-setting: on\n' > "$tsrc_devroot/ovrproj/.tasksrc"
+printf 'project: ovrns\nfuture-setting: on\n' > "$tsrc_devroot/ovrproj/.tasksrc"
 tsrc_err="$(tsrc_t "$tsrc_devroot/ovrproj" list 2>&1 >/dev/null || true)"
 assert_contains "an unknown key warns on stderr without naming an error" "$tsrc_err" "warning: unknown key 'future-setting'"
 tsrc_rc=0
 tsrc_out="$(tsrc_t "$tsrc_devroot/ovrproj" list)" || tsrc_rc=$?
 assert_eq "an unknown key leaves the verb green" "0" "$tsrc_rc"
 assert_contains "the config still resolves the board beside an unknown key" "$tsrc_out" "TSRC-1"
-printf 'namespace: plainns\n' > "$tsrc_devroot/plainproj/.tasksrc"
+printf 'project: plainns\n' > "$tsrc_devroot/plainproj/.tasksrc"
 tsrc_out="$(tsrc_t "$tsrc_devroot/plainproj" init)"
 assert_contains "a plain namespace config keeps the dev-root store" "$tsrc_out" "$tsrc_devroot/tasks/plainns"
 printf 'namespace: plainns\nnot a key value line\n' > "$tsrc_devroot/plainproj/.tasksrc"
@@ -6780,75 +6978,23 @@ else
 	bad "a line outside the flat key-value shape refuses"
 fi
 assert_contains "the malformed refusal names the file and the format" "$tsrc_err" "malformed $tsrc_devroot/plainproj/.tasksrc"
-# A config without its namespace key binds no board but does not kill
-# the chain: it warns and the registry leg carries, so a half-written
+# A config without its project key binds no board but does not kill
+# the chain: it warns and the derivation carries, so a half-written
 # config degrades loudly without losing resolution.
 printf 'future-setting: on\n' > "$tsrc_devroot/plainproj/.tasksrc"
-printf '# store registry: one "name: /local/path" entry per line\nregns: %s\n' "$tsrc_devroot/plainproj" > "$tsrc_devroot/tasks/mapping.yaml"
+mkdir -p "$tsrc_devroot/tasks/plainproj"
 tsrc_t "$tsrc_devroot/plainproj" init >/dev/null
-tsrc_t "$tsrc_devroot/plainproj" new --id REG-1 --name "Registry Fall-Through" --status Triage >/dev/null
+tsrc_t "$tsrc_devroot/plainproj" new --id REG-1 --name "Derivation Fall-Through" --status Triage >/dev/null
 tsrc_rc=0
 tsrc_out="$(tsrc_t "$tsrc_devroot/plainproj" list </dev/null 2>&1)" || tsrc_rc=$?
-assert_eq "a namespace-less config keeps the verb green" "0" "$tsrc_rc"
-assert_contains "the namespace-less fall-through warns with the named note" "$tsrc_out" "names no namespace"
-assert_contains "a config of only unknown keys still resolves via the registry leg" "$tsrc_out" "REG-1"
+assert_eq "a project-less config keeps the verb green" "0" "$tsrc_rc"
+assert_contains "the project-less fall-through warns with the named note" "$tsrc_out" "names no project"
+assert_contains "a config of only unknown keys still resolves via the derivation" "$tsrc_out" "REG-1"
 rm -rf "$tsrc_root"
-
-section "store seam: registry-resolved board"
-# The store-side registry (mapping.yaml at the store root) binds a
-# namespace to a local path; the seam reverse-lookups the derived project
-# root when no marker exists, so a project can carry a namespace its
-# directory name does not suggest.
-mkdir -p "$seam_devroot/mapreg" "$seam_store/regname"
-printf '# store registry: one "name: /local/path" entry per line\nregname: %s\n' "$seam_devroot/mapreg" > "$seam_store/mapping.yaml"
-seam_out="$(seam_t "$seam_devroot/mapreg" init)"
-assert_contains "a registry entry binds the derived project root to its namespace" "$seam_out" "$seam_store/regname"
-seam_task="$(seam_t "$seam_devroot/mapreg" new --id SEAM-7 --name "Registry Resolved Board" --status Triage)"
-assert_contains "new writes into the registry-named slice" "$seam_task" "$seam_store/regname/current/"
-if [[ ! -e "$seam_store/mapreg" ]]; then
-	ok "the registry binding suppresses the derived-name slice"
-else
-	bad "the registry binding suppresses the derived-name slice"
-fi
-
-section "store seam: collision refusal"
-# A namespace the registry binds to a different project refuses by name
-# instead of silently crossing boards (the seam review's routed finding):
-# an unrelated checkout's derived git-basename fallback refuses writes,
-# a marker contradicting the registry refuses even reads, and the
-# registered owner keeps working throughout.
-mkdir -p "$seam_devroot/clashproj" "$seam_store/clashname"
-printf 'clashname: %s\n' "$seam_devroot/clashproj" >> "$seam_store/mapping.yaml"
-seam_t "$seam_devroot/clashproj" init >/dev/null
-seam_task="$(seam_t "$seam_devroot/clashproj" new --id CLASH-1 --name "Collision Owner" --status Triage)"
-assert_contains "the registered owner resolves and writes its bound namespace" "$seam_task" "$seam_store/clashname/current/"
-seam_clash_repo="$(mktemp -d)"
-mkdir -p "$seam_clash_repo/clashname"
-git -C "$seam_clash_repo/clashname" init -q
-seam_rc=0
-seam_err="$(seam_t "$seam_clash_repo/clashname" log nowhere.md --from probe "cross-board write attempt" </dev/null 2>&1 >/dev/null)" || seam_rc=$?
-if ((seam_rc != 0)); then
-	ok "an unrelated repo whose basename collides with a bound namespace refuses to write"
-else
-	bad "an unrelated repo whose basename collides with a bound namespace refuses to write"
-fi
-assert_contains "the refusal names the collision" "$seam_err" "store namespace collision"
-assert_eq "the refused write crossed nothing into the bound slice" "1" "$(ls "$seam_store/clashname/current/" | wc -l)"
-mkdir -p "$seam_devroot/badmarker"
-printf 'namespace: clashname\n' > "$seam_devroot/badmarker/.tasksrc"
-seam_rc=0
-seam_err="$(seam_t "$seam_devroot/badmarker" show nowhere.md </dev/null 2>&1 >/dev/null)" || seam_rc=$?
-if ((seam_rc != 0)); then
-	ok "a marker contradicting the registry refuses reads too"
-else
-	bad "a marker contradicting the registry refuses reads too"
-fi
-assert_contains "the marker contradiction names the collision" "$seam_err" "store namespace collision"
-rm -rf "$seam_clash_repo"
 
 section "store seam: marker wins over the derived slice with a local board inert"
 mkdir -p "$seam_devroot/dualproj" "$seam_store/dualproj" "$seam_store/markwin"
-printf 'namespace: markwin\n' > "$seam_devroot/dualproj/.tasksrc"
+printf 'project: markwin\n' > "$seam_devroot/dualproj/.tasksrc"
 seam_t "$seam_devroot/dualproj" init --dir "$seam_devroot/dualproj/.tasks" >/dev/null
 seam_out="$(seam_t "$seam_devroot/dualproj" init)"
 assert_contains "the marker resolves the slice with a local .tasks sitting inert" "$seam_out" "$seam_store/markwin"
@@ -6865,23 +7011,19 @@ else
 	bad "the derived-name slice stays untouched beside a marker"
 fi
 
-section "store seam: init claims the explicit namespace when no slice exists"
-# Create mode stays init-only; its claim now follows the explicit mapping
-# first (marker, then registry) before the dev-walk derivation, and the
-# derived claim is collision-checked against the registry, so a project
-# mapped before its slice is staged scaffolds the named namespace and an
-# unmapped-but-bound name is never minted. Dedicated dev root:
-# TASKS_DEV_ROOT must scope the derivation and the registry lookup to
-# the scratch store, not the real one.
+section "store seam: init claims the explicit project pin when no slice exists"
+# Create mode stays init-only; its claim now follows the explicit project
+# pin first (the .tasksrc marker) before the dev-walk derivation, so a project
+# mapped before its slice is staged scaffolds the named slice, and the
+# --project pin scaffolds its named slice from any cwd (pinned in the
+# project board pin section). Dedicated dev root: TASKS_DEV_ROOT must
+# scope the derivation to the scratch store, not the real one.
 seam_map_root="$(mktemp -d)"
-mkdir -p "$seam_map_root/mkinproj" "$seam_map_root/reginit" "$seam_map_root/noinproj" "$seam_map_root/tasks"
-printf 'namespace: mkinmark\n' > "$seam_map_root/mkinproj/.tasksrc"
-printf 'namespace: nomark\n' > "$seam_map_root/noinproj/.tasksrc"
-printf 'regmark: %s\n' "$seam_map_root/reginit" > "$seam_map_root/tasks/mapping.yaml"
+mkdir -p "$seam_map_root/mkinproj" "$seam_map_root/noinproj" "$seam_map_root/tasks"
+printf 'project: mkinmark\n' > "$seam_map_root/mkinproj/.tasksrc"
+printf 'project: nomark\n' > "$seam_map_root/noinproj/.tasksrc"
 seam_out="$(cd "$seam_map_root/mkinproj" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$seam_map_root" "$TASKS_BIN" init)"
-assert_contains "init claims the marker namespace for a mapped project with no slice" "$seam_out" "$seam_map_root/tasks/mkinmark"
-seam_out="$(cd "$seam_map_root/reginit" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$seam_map_root" "$TASKS_BIN" init)"
-assert_contains "init claims the registry namespace for a declared project with no slice" "$seam_out" "$seam_map_root/tasks/regmark"
+assert_contains "init claims the marker project for a mapped project with no slice" "$seam_out" "$seam_map_root/tasks/mkinmark"
 seam_rc=0
 seam_err="$(cd "$seam_map_root/noinproj" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$seam_map_root" "$TASKS_BIN" log nowhere.md --from probe "claim attempt" </dev/null 2>&1 >/dev/null)" || seam_rc=$?
 if ((seam_rc != 0)) && [[ ! -e "$seam_map_root/tasks/nomark" && ! -e "$seam_map_root/tasks/noinproj" && ! -e "$seam_map_root/noinproj/.tasks" ]]; then
@@ -6891,12 +7033,12 @@ else
 fi
 rm -rf "$seam_map_root"
 
-section "store seam: lint reachability resolves the project repo through the mapping"
+section "store seam: lint reachability resolves the project repo through the structural chain"
 # STORE-1 Half A.1, completed by the routed MEDIUM: recorded project
 # hashes are judged against the project's own history, resolved through
-# the mapping chain's every shape (registry entry, .tasksrc marker,
-# derivation). Dedicated dev root: TASKS_DEV_ROOT must scope the
-# derivation and the registry lookup to the scratch store, not the real
+# the structural chain's every shape (dev-root correspondence, .tasksrc
+# marker, derivation). Dedicated dev root: TASKS_DEV_ROOT must scope the
+# derivation and the correspondence to the scratch store, not the real
 # one. The scratch store is itself a
 # repository with an unrelated commit, so a lint that consulted the store
 # repo would report every recorded hash unreachable — the migration
@@ -6923,7 +7065,6 @@ git -C "$reach_devroot/reachproj" add one.txt
 git -C "$reach_devroot/reachproj" commit -qm "one"
 reach_reach="$(git -C "$reach_devroot/reachproj" rev-parse HEAD)"
 reach_t "$reach_devroot/reachproj" init >/dev/null
-printf '# store registry: one "name: /local/path" entry per line\nreachproj: %s\n' "$reach_devroot/reachproj" > "$reach_store/mapping.yaml"
 f_reach="$reach_store/reachproj/current/20260602-0900-reach-probe.md"
 printf '%s\n' '# Task: Reach Probe' '' '**Created:** 2026-06-02 09:00' '**Status:** Triage' '**Priority:** Low' '**Progress:** 0%' '**Owner:**' '**Updated:** 2026-06-02 09:30' '' '## Table of Contents' '' '## Objective' '' '## Success Criteria' '' '## Work Log' '' '- landed commit '"$reach_reach"' on the branch' '' '## Execution Log' >"$f_reach"
 printf '%s\n' 'commit deadbee97 pushed to origin' >>"$f_reach"
@@ -6932,22 +7073,16 @@ assert_not_contains "a project-reachable hash reports no unreachable finding" "$
 assert_contains "an unreachable hash still reports as hard" "$lint_out" "recorded commit deadbee97"
 assert_not_contains "the store repo's own history never serves as the ground" "$lint_out" "push-reconcile skipped"
 
-# The registry leg grounds from a nested cwd too: the git walk finds the
-# project root the registry binds from any directory inside the project.
+# The structural ground holds from a nested cwd too: the git walk finds
+# the project root the dev-root correspondence names from any directory
+# inside the project.
 mkdir -p "$reach_devroot/reachproj/nested"
 lint_out="$(reach_t "$reach_devroot/reachproj/nested" lint 2>&1 || true)"
-assert_not_contains "the registry ground holds from a nested cwd" "$lint_out" "$reach_reach"
-assert_contains "the registry nested cwd still reports the unreachable hash as hard" "$lint_out" "recorded commit deadbee97"
+assert_not_contains "the structural ground holds from a nested cwd" "$lint_out" "$reach_reach"
+assert_contains "the nested cwd still reports the unreachable hash as hard" "$lint_out" "recorded commit deadbee97"
 
-grep -v '^reachproj:' "$reach_store/mapping.yaml" > "$reach_store/mapping.yaml.tmp" && mv "$reach_store/mapping.yaml.tmp" "$reach_store/mapping.yaml"
-lint_out="$(reach_t "$reach_devroot/reachproj" lint 2>&1 || true)"
-assert_not_contains "a derived-only slice's reachable hash stays silent without a registry entry" "$lint_out" "$reach_reach"
-assert_contains "a derived-only slice still reports the unreachable hash as hard" "$lint_out" "recorded commit deadbee97"
-assert_not_contains "the derived ground needs no registry entry" "$lint_out" "push-reconcile skipped"
-
-# The marker shape grounds too: a .tasksrc config naming the namespace
-# carries the reach ground even with no registry entry, from every cwd
-# inside the project.
+# The marker shape grounds too: a .tasksrc config naming the project
+# carries the reach ground from every cwd inside the project.
 mkdir -p "$reach_devroot/markproj/nested"
 git -C "$reach_devroot/markproj" init -q
 git -C "$reach_devroot/markproj" config user.email seam@invalid
@@ -6956,52 +7091,48 @@ echo one >"$reach_devroot/markproj/one.txt"
 git -C "$reach_devroot/markproj" add one.txt
 git -C "$reach_devroot/markproj" commit -qm "one"
 mark_reach="$(git -C "$reach_devroot/markproj" rev-parse HEAD)"
-printf 'namespace: markproj\n' > "$reach_devroot/markproj/.tasksrc"
+printf 'project: markproj\n' > "$reach_devroot/markproj/.tasksrc"
 reach_t "$reach_devroot/markproj" init >/dev/null
 f_mark="$reach_store/markproj/current/20260603-0900-mark-probe.md"
 printf '%s\n' '# Task: Mark Probe' '' '**Created:** 2026-06-03 09:00' '**Status:** Triage' '**Priority:** Low' '**Progress:** 0%' '**Owner:**' '**Updated:** 2026-06-03 09:30' '' '## Table of Contents' '' '## Objective' '' '## Success Criteria' '' '## Work Log' '' '- landed commit '"$mark_reach"' on the branch' '' '## Execution Log' >"$f_mark"
 printf '%s\n' 'commit deadbee97 pushed to origin' >>"$f_mark"
 lint_out="$(reach_t "$reach_devroot/markproj" lint 2>&1 || true)"
-assert_not_contains "a marker-only slice's reachable hash stays silent without a registry entry" "$lint_out" "$mark_reach"
+assert_not_contains "a marker-only slice's reachable hash stays silent" "$lint_out" "$mark_reach"
 assert_contains "a marker-only slice still reports the unreachable hash as hard" "$lint_out" "recorded commit deadbee97"
-assert_not_contains "the marker ground needs no registry entry" "$lint_out" "push-reconcile skipped"
+assert_not_contains "the marker ground stands alone" "$lint_out" "push-reconcile skipped"
 lint_out="$(reach_t "$reach_devroot/markproj/nested" lint 2>&1 || true)"
 assert_not_contains "the marker ground holds from a nested cwd" "$lint_out" "$mark_reach"
 assert_contains "the marker nested cwd still reports the unreachable hash as hard" "$lint_out" "recorded commit deadbee97"
 
-# A ground that resolves but is not a git work tree skips the pass with
-# the named note, and a pinned slice outside the resolution chain has no
-# ground at all: both degrade honestly.
+# A ground that resolves but is not a git work tree names itself and is
+# dropped from the consulted set; the pass proceeds on the resolvable
+# remainder, so the recorded hash is judged against the repos that did
+# resolve.
 mkdir -p "$reach_devroot/nogitproj"
-printf 'namespace: nogitproj\n' > "$reach_devroot/nogitproj/.tasksrc"
+printf 'project: nogitproj\n' > "$reach_devroot/nogitproj/.tasksrc"
 reach_t "$reach_devroot/nogitproj" init >/dev/null
 f_nogit="$reach_store/nogitproj/current/20260604-0900-nogit-probe.md"
 printf '%s\n' '# Task: NoGit Probe' '' '**Created:** 2026-06-04 09:00' '**Status:** Triage' '**Priority:** Low' '**Progress:** 0%' '**Owner:**' '**Updated:** 2026-06-04 09:30' '' '## Table of Contents' '' '## Objective' '' '## Success Criteria' '' '## Work Log' '' '- commit deadbee97 pushed to origin' '' '## Execution Log' >"$f_nogit"
 lint_out="$(reach_t "$reach_devroot/nogitproj" lint 2>&1 || true)"
-assert_contains "a non-repository ground skips the pass with the named note" "$lint_out" "no project repository resolved"
-assert_not_contains "the groundless pass reports no reachability finding" "$lint_out" "unreachable from any"
+assert_contains "a non-repository ground is named and dropped from the consulted set" "$lint_out" "unresolvable origin $reach_devroot/nogitproj (not a git work tree)"
+assert_contains "the pass proceeds on the resolvable remainder: the recorded hash reports hard" "$lint_out" "recorded commit deadbee97"
+assert_not_contains "a resolvable remainder emits no no-ground note" "$lint_out" "no project repository resolved"
+# A pinned absolute --dir resolves the structural ground the same way:
+# the slice name grounds through the dev-root correspondence regardless
+# of how the invocation cwd resolved, so the recorded hashes are judged
+# under every resolution shape.
 lint_out="$(reach_t "$reach_devroot/reachproj" lint --dir "$reach_store/reachproj" 2>&1 || true)"
-assert_contains "a pinned slice outside the chain resolves no ground" "$lint_out" "no project repository resolved"
-assert_not_contains "the pinned groundless pass reports no reachability finding" "$lint_out" "unreachable from any"
-
-# The pinned absolute --dir no longer bypasses the consult: with the
-# registry naming the slice, the same pinned invocation grounds through
-# the registry's forward lookup (loaded on demand inside the
-# reachability resolution) and judges the recorded hashes, where the
-# stripped registry above resolved no ground at all.
-printf 'reachproj: %s\n' "$reach_devroot/reachproj" >> "$reach_store/mapping.yaml"
-lint_out="$(reach_t "$reach_devroot/reachproj" lint --dir "$reach_store/reachproj" 2>&1 || true)"
-assert_not_contains "a pinned absolute --dir consults the registry: the project-reachable hash stays silent" "$lint_out" "$reach_reach"
-assert_contains "a pinned absolute --dir consults the registry: the unreachable hash reports hard on the consulted set" "$lint_out" "recorded commit deadbee97"
-assert_contains "a pinned absolute --dir consults the registry: the verdict names the consulted set" "$lint_out" "unreachable from the board's repo and every registry-named origin repo"
-assert_not_contains "a pinned absolute --dir consults the registry: no no-ground note fires" "$lint_out" "no project repository resolved"
+assert_not_contains "a pinned absolute --dir consults the structural set: the project-reachable hash stays silent" "$lint_out" "$reach_reach"
+assert_contains "a pinned absolute --dir consults the structural set: the unreachable hash reports hard" "$lint_out" "recorded commit deadbee97"
+assert_contains "a pinned absolute --dir consults the structural set: the verdict names the structural consult" "$lint_out" "unreachable from the board's repo and every structurally grounded project repo"
+assert_not_contains "a pinned absolute --dir consults the structural set: no no-ground note fires" "$lint_out" "no project repository resolved"
 rm -rf "$reach_root"
 
-section "store seam: the canonicalized board pin reaches the registry-grounded resolution"
+section "store seam: the canonicalized board pin reaches the structural consult"
 # A relative --dir or TASKS_DIR pin (the make lint-boards invocation
 # shape) canonicalizes to the absolute physical slice inside
 # resolve_tasks_dir, so the reachability consult sees a store slice and
-# grounds the registry exactly as a chain-resolved invocation does;
+# grounds the board exactly as a chain-resolved invocation does;
 # an absolute pin and a symlinked pin carry the same physical shape.
 # Dedicated dev root: TASKS_DEV_ROOT must scope the consult to the
 # scratch store, not the real one.
@@ -7026,7 +7157,6 @@ echo one >"$canon_devroot/proj/one.txt"
 git -C "$canon_devroot/proj" add one.txt
 git -C "$canon_devroot/proj" commit -qm "one"
 canon_reach="$(git -C "$canon_devroot/proj" rev-parse HEAD)"
-printf 'proj: %s\n' "$canon_devroot/proj" > "$canon_store/mapping.yaml"
 canon_t "$canon_devroot/proj" init >/dev/null
 f_canon="$canon_store/proj/current/20260605-0900-canon-probe.md"
 printf '%s\n' '# Task: Canon Probe' '' '**Created:** 2026-06-05 09:00' '**Status:** Triage' '**Priority:** Low' '**Progress:** 0%' '**Owner:**' '**Updated:** 2026-06-05 09:30' '' '## Table of Contents' '' '## Objective' '' '## Success Criteria' '' '## Work Log' '' '- landed commit '"$canon_reach"' on the branch' '' '## Execution Log' >"$f_canon"
@@ -7037,15 +7167,15 @@ printf '%s\n' 'commit deadbee96 pushed to origin' >>"$f_canon"
 # verbatim relative pin resolved a non-store board-dir ground and
 # consulted the store repo's own unrelated history instead.
 lint_out="$(canon_t "$canon_devroot" lint --dir tasks/proj 2>&1 || true)"
-assert_not_contains "a relative --dir consults the registry: the project-reachable hash stays silent" "$lint_out" "$canon_reach"
-assert_contains "a relative --dir consults the registry: the unreachable hash reports hard on the consulted set" "$lint_out" "recorded commit deadbee96"
-assert_contains "a relative --dir consults the registry: the verdict names the consulted set" "$lint_out" "unreachable from the board's repo and every registry-named origin repo"
-assert_not_contains "a relative --dir consults the registry: no no-ground note fires" "$lint_out" "no project repository resolved"
+assert_not_contains "a relative --dir consults the structural set: the project-reachable hash stays silent" "$lint_out" "$canon_reach"
+assert_contains "a relative --dir consults the structural set: the unreachable hash reports hard on the consulted set" "$lint_out" "recorded commit deadbee96"
+assert_contains "a relative --dir consults the structural set: the verdict names the structural consult" "$lint_out" "unreachable from the board's repo and every structurally grounded project repo"
+assert_not_contains "a relative --dir consults the structural set: no no-ground note fires" "$lint_out" "no project repository resolved"
 
 # The relative TASKS_DIR pin shape consults identically.
 lint_out="$(cd "$canon_devroot" && env -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$canon_devroot" TASKS_DIR=tasks/proj "$TASKS_BIN" lint 2>&1 || true)"
-assert_not_contains "a relative TASKS_DIR pin consults the registry: the project-reachable hash stays silent" "$lint_out" "$canon_reach"
-assert_contains "a relative TASKS_DIR pin consults the registry: the verdict names the consulted set" "$lint_out" "unreachable from the board's repo and every registry-named origin repo"
+assert_not_contains "a relative TASKS_DIR pin consults the structural set: the project-reachable hash stays silent" "$lint_out" "$canon_reach"
+assert_contains "a relative TASKS_DIR pin consults the structural set: the verdict names the structural consult" "$lint_out" "unreachable from the board's repo and every structurally grounded project repo"
 
 # Canonicalization shapes every verb's resolved directory: existing
 # relative pins report the absolute physical slice, symlinks resolve to
@@ -7086,15 +7216,16 @@ canon_out="$(canon_t "$canon_devroot" init --dir fresh/deep/board)"
 assert_eq "a scaffolded deep --dir pin reports its absolute physical path on re-init" "$canon_devroot/fresh/deep/board" "$canon_out"
 rm -rf "$canon_root"
 
-section "store seam: lint consults every registry-named origin repo"
-# The origin union: a store-slice board's consulted set is its resolved
-# ground plus every local repository the registry names, deduplicated,
-# one rev-list stream per repo. A hash reachable from any consulted
-# repo is silent (the cross-repo citation class the migration carried),
-# an unresolvable origin emits a named note while the pass proceeds on
-# the resolvable remainder, and a wholly unresolvable set keeps the
-# existing no-ground note. Dedicated dev root and scratch registry:
-# nothing here may consult the real store.
+section "store seam: lint consults every structurally grounded project repo"
+# The structural consult: a store-slice board's consulted set is its
+# resolved ground plus every structurally existing slice's ground (the
+# dev-root correspondence over every slice carrying current/),
+# deduplicated by physical path, one rev-list stream per repo. A hash
+# reachable from any consulted repo is silent (the cross-repo citation
+# class the migration carried), an unresolvable ground emits a named
+# note while the pass proceeds on the resolvable remainder, and a
+# wholly unresolvable set keeps the existing no-ground note. Dedicated
+# dev root: nothing here may consult the real store.
 origin_root="$(mktemp -d)"
 origin_devroot="$origin_root/dev"
 origin_store="$origin_devroot/tasks"
@@ -7117,36 +7248,88 @@ echo two >"$origin_devroot/projB/two.txt"
 git -C "$origin_devroot/projB" add two.txt
 git -C "$origin_devroot/projB" commit -qm "two"
 origin_b_hash="$(git -C "$origin_devroot/projB" rev-parse HEAD)"
-printf 'projA: %s\nprojB: %s\n' "$origin_devroot/projA" "$origin_devroot/projB" > "$origin_store/mapping.yaml"
 origin_t "$origin_devroot/projA" init >/dev/null
+origin_t "$origin_devroot/projB" init >/dev/null
 f_origin="$origin_store/projA/current/20260606-0900-origin-probe.md"
 printf '%s\n' '# Task: Origin Probe' '' '**Created:** 2026-06-06 09:00' '**Status:** Triage' '**Priority:** Low' '**Progress:** 0%' '**Owner:**' '**Updated:** 2026-06-06 09:30' '' '## Table of Contents' '' '## Objective' '' '## Success Criteria' '' '## Work Log' '' '- landed commit '"$origin_a_hash"' on the branch' '- landed commit '"$origin_b_hash"' in the sibling repo' '' '## Execution Log' >"$f_origin"
 printf '%s\n' 'commit deadbee95 pushed to origin' >>"$f_origin"
 
 # The union resolves the cross-repo citation: the hash living only in
-# projB's history is reachable through the registry-named origin, and
-# only the genuinely unreachable hash reports.
+# projB's history is reachable through the sibling project's consulted
+# ground, and only the genuinely unreachable hash reports.
 lint_out="$(origin_t "$origin_devroot/projA" lint 2>&1 || true)"
 assert_not_contains "a ground-reachable hash stays silent under the origin union" "$lint_out" "$origin_a_hash"
-assert_not_contains "a hash reachable from a registry-named origin stays silent" "$lint_out" "$origin_b_hash"
+assert_not_contains "a hash reachable from the sibling project's ground stays silent" "$lint_out" "$origin_b_hash"
 assert_contains "a hash unreachable from every consulted repo reports hard" "$lint_out" "recorded commit deadbee95"
-assert_contains "the unreachable verdict names the consulted set" "$lint_out" "unreachable from the board's repo and every registry-named origin repo"
+assert_contains "the unreachable verdict names the structural consult" "$lint_out" "unreachable from the board's repo and every structurally grounded project repo"
 assert_not_contains "a fully resolvable consulted set emits no note" "$lint_out" "push-reconcile skipped"
 
-# An origin absent on disk is named and dropped; the pass proceeds on
-# the resolvable ground, so the origin-resident hash falls back to a
-# hard finding rather than vanishing with the repo.
-mv "$origin_devroot/projB" "$origin_devroot/projB.away"
+# The planted-symlink geometry, hermetic: a scratch repository OUTSIDE
+# the dev root, named into it by a dev-root symlink as a slice's ground
+# spelling, its recorded commit cited on the scratch board resolving
+# through the consult; a second spelling of the same physical repo (its
+# real path, beside the symlink) proves the physical-path dedup, the
+# consult admitting the project once.
+outside_root="$(mktemp -d)"
+outside_repo="$outside_root/extrepo"
+mkdir -p "$outside_repo"
+git -C "$outside_repo" init -q
+git -C "$outside_repo" config user.email origin@invalid
+git -C "$outside_repo" config user.name "Origin Probe"
+echo ext >"$outside_repo/ext.txt"
+git -C "$outside_repo" add ext.txt
+git -C "$outside_repo" commit -qm "ext"
+outside_hash="$(git -C "$outside_repo" rev-parse HEAD)"
+mkdir -p "$origin_store/ext/current" "$origin_store/twin/current"
+ln -s "$outside_repo" "$origin_devroot/ext"
+ln -s "$outside_repo" "$origin_devroot/twin"
+f_ext="$origin_store/projA/current/20260606-0910-ext-probe.md"
+printf '%s\n' '# Task: Ext Probe' '' '**Created:** 2026-06-06 09:00' '**Status:** Triage' '**Priority:** Low' '**Progress:** 0%' '**Owner:**' '**Updated:** 2026-06-06 09:30' '' '## Table of Contents' '' '## Objective' '' '## Success Criteria' '' '## Work Log' '' '- landed commit '"$outside_hash"' in the external repo' '' '## Execution Log' >"$f_ext"
 lint_out="$(origin_t "$origin_devroot/projA" lint 2>&1 || true)"
-assert_contains "an absent registry origin emits the named note" "$lint_out" "unresolvable origin $origin_devroot/projB (absent on disk)"
-assert_contains "the origin-resident hash reports hard while its origin is unresolvable" "$lint_out" "recorded commit $origin_b_hash"
-mv "$origin_devroot/projB.away" "$origin_devroot/projB"
+assert_not_contains "a hash reachable only through a dev-root symlink's target stays silent" "$lint_out" "$outside_hash"
+# The dedup observable: with the physical target degraded to a
+# non-repository directory, the not-a-work-tree note names the physical
+# path exactly once though two dev-root spellings name it; the second
+# spelling is dropped by the consult_seen key before it can emit its
+# own note.
+mv "$outside_repo" "$outside_repo.saved"
+mkdir "$outside_repo"
+lint_out="$(origin_t "$origin_devroot/projA" lint 2>&1 || true)"
+outside_notes="$(grep -Fc "unresolvable origin $outside_repo (not a git work tree)" <<<"$lint_out" || true)"
+assert_eq "two dev-root spellings of one physical repo consult once" 1 "$outside_notes"
+assert_contains "the symlinked citation reports hard while its physical target is no work tree" "$lint_out" "recorded commit $outside_hash"
+rm -rf "$outside_repo"
+mv "$outside_repo.saved" "$outside_repo"
+# Either spelling alone suffices: with the symlink removed, the
+# real-path spelling still grounds the consult and the citation
+# resolves.
+rm "$origin_devroot/ext"
+lint_out="$(origin_t "$origin_devroot/projA" lint 2>&1 || true)"
+assert_not_contains "the real-path spelling alone still resolves the citation" "$lint_out" "$outside_hash"
+rm "$origin_devroot/twin" "$f_ext"
+rm -rf "$origin_store/ext" "$origin_store/twin" "$outside_root"
+
+# A ground absent on disk drops its slice from the consult; the pass
+# proceeds on the resolvable remainder, so the origin-resident hash
+# falls back to a hard finding rather than vanishing with the repo.
+mv "$origin_devroot/projB" "$origin_devroot/projB.saved"
+lint_out="$(origin_t "$origin_devroot/projA" lint 2>&1 || true)"
+assert_not_contains "an absent ground consults no origin" "$lint_out" "unresolvable origin"
+assert_contains "the origin-resident hash reports hard while its ground is absent" "$lint_out" "recorded commit $origin_b_hash"
+# A dangling dev-root spelling (the planted-symlink geometry when its
+# target vanishes) names its absent target and is dropped the same way.
+ln -s projB.away "$origin_devroot/projB"
+lint_out="$(origin_t "$origin_devroot/projA" lint 2>&1 || true)"
+assert_contains "a dangling dev-root spelling emits the absent-on-disk note" "$lint_out" "unresolvable origin $origin_devroot/projB.away (absent on disk)"
+assert_contains "the origin-resident hash reports hard while its ground dangles" "$lint_out" "recorded commit $origin_b_hash"
+rm "$origin_devroot/projB"
+mv "$origin_devroot/projB.saved" "$origin_devroot/projB"
 
 # An origin that exists but is no work tree is named the same way.
 rm -rf "$origin_devroot/projB"
 mkdir "$origin_devroot/projB"
 lint_out="$(origin_t "$origin_devroot/projA" lint 2>&1 || true)"
-assert_contains "a non-repository registry origin emits the named note" "$lint_out" "unresolvable origin $origin_devroot/projB (not a git work tree)"
+assert_contains "a non-repository ground emits the named note" "$lint_out" "unresolvable origin $origin_devroot/projB (not a git work tree)"
 assert_contains "the origin-resident hash reports hard while its origin is no work tree" "$lint_out" "recorded commit $origin_b_hash"
 rm -rf "$origin_devroot/projB"
 mkdir "$origin_devroot/projB"
@@ -7156,7 +7339,7 @@ git -C "$origin_devroot/projB" init -q
 # names its emptiness, while the committing ground still carries the
 # verdict.
 lint_out="$(origin_t "$origin_devroot/projA" lint 2>&1 || true)"
-assert_contains "an empty registry origin emits the no-commits note" "$lint_out" "origin $origin_devroot/projB resolved but contributes no commits"
+assert_contains "an empty ground emits the no-commits note" "$lint_out" "origin $origin_devroot/projB resolved but contributes no commits"
 assert_not_contains "the committing ground still carries the verdict (no history skip)" "$lint_out" "no reachable git history found"
 assert_contains "the origin-resident hash reports hard while its origin has no commits" "$lint_out" "recorded commit $origin_b_hash"
 
@@ -7171,20 +7354,18 @@ assert_not_contains "a consulted set with no commits reports no reachability fin
 rm -rf "$origin_root"
 
 section "store seam: a wholly unresolvable consulted set keeps the no-ground note"
-# No ground (a non-repository marker project outside every registry
-# bind) and a registry naming only an absent path: every consulted
-# member is named and the existing no-ground skip note stands, with no
-# reachability verdict fabricated from the degraded set.
+# A sole non-repository ground with no other slice naming a work tree:
+# every consulted member is named and the no-ground skip note stands,
+# with no reachability verdict fabricated from the degraded set.
 ghost_root="$(mktemp -d)"
 ghost_devroot="$ghost_root/dev"
 mkdir -p "$ghost_devroot/projC" "$ghost_devroot/tasks"
-printf 'namespace: projC\n' > "$ghost_devroot/projC/.tasksrc"
+printf 'project: projC\n' > "$ghost_devroot/projC/.tasksrc"
 (cd "$ghost_devroot/projC" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$ghost_devroot" "$TASKS_BIN" init) >/dev/null
-printf 'ghost: %s\n' "$ghost_root/ghost" > "$ghost_devroot/tasks/mapping.yaml"
 f_ghost="$ghost_devroot/tasks/projC/current/20260607-0900-ghost-probe.md"
 printf '%s\n' '# Task: Ghost Probe' '' '**Created:** 2026-06-07 09:00' '**Status:** Triage' '**Priority:** Low' '**Progress:** 0%' '**Owner:**' '**Updated:** 2026-06-07 09:30' '' '## Table of Contents' '' '## Objective' '' '## Success Criteria' '' '## Work Log' '' '- commit deadbee94 pushed to origin' '' '## Execution Log' >"$f_ghost"
 lint_out="$(cd "$ghost_devroot/projC" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$ghost_devroot" "$TASKS_BIN" lint 2>&1 || true)"
-assert_contains "the absent sole origin emits the named note" "$lint_out" "unresolvable origin $ghost_root/ghost (absent on disk)"
+assert_contains "the non-repository sole ground emits the named note" "$lint_out" "unresolvable origin $ghost_devroot/projC (not a git work tree)"
 assert_contains "a wholly unresolvable set keeps the no-ground skip note" "$lint_out" "no project repository resolved"
 assert_not_contains "a wholly unresolvable set reports no reachability finding" "$lint_out" "unreachable from"
 rm -rf "$ghost_root"
@@ -7332,7 +7513,7 @@ assert_contains "self-pin undeclared control: failure names the absent-from-mani
 assert_contains "self-pin undeclared control: the pass total stays untouched" "$selfpin_out" "4 passed, 1 failed"
 
 # A derivation that cannot read SUITE_FILE must end the run loud, not
-# vacuously pass with an empty manifest while the registry proves the
+# vacuously pass with an empty manifest while the manifest proves the
 # suite adopted the mechanism.
 selfpin_fixture "$ROOT/selfpin-derive.sh" 4 "fixture alpha" "fixture beta"
 sed -i "s|^print_result$|SUITE_FILE=$ROOT/selfpin-gone-manifest.sh\\nprint_result|" "$ROOT/selfpin-derive.sh"
