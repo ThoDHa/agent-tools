@@ -1381,7 +1381,12 @@ repository root and its basename. A board lives as a store slice under
 $TASKS_DEV_ROOT/tasks unless an explicit --dir, --project, or TASKS_DIR
 pin names another directory; local .tasks directories are never
 resolved, and a chain that ends with nothing dies with the no-board
-error. init additionally claims a not-yet-existing slice through the
+error. The store root itself is a reserved board name and never
+resolves as a board: every resolution shape (an explicit --dir or
+--project, an exported TASKS_DIR, and init's create mode alike)
+refuses $TASKS_DEV_ROOT/tasks by name and points at the store-wide
+views, 'tasks render --global' and 'tasks dashboard --global'. init
+additionally claims a not-yet-existing slice through the
 explicit .tasksrc project pin or, for an unpinned dev-root project, the
 derivation; --project NAME names that slice directly.
 EOF
@@ -1404,6 +1409,11 @@ RESOLVED_TASKS_DIR=""
 TASKS_DEV_ROOT="${TASKS_DEV_ROOT:-/home/khave/dev}"
 TASKS_DEV_ROOT="${TASKS_DEV_ROOT%/}"
 [[ -n "$TASKS_DEV_ROOT" ]] || die "TASKS_DEV_ROOT must name the dev root the central store hangs off; got an empty value"
+
+# The store root in the reserved-name guard's canonicalize-missing form,
+# memoized once per process (the guard compares against this constant
+# instead of re-resolving the root per verb).
+RESERVED_STORE_ROOT_CANON="$(readlink -m "$TASKS_DEV_ROOT/tasks" 2>/dev/null)" || RESERVED_STORE_ROOT_CANON="$TASKS_DEV_ROOT/tasks"
 
 # How the last project_store_slice call derived its project root: none (no
 # derivable root), dev-walk (the topmost directory under the dev root), or
@@ -1627,32 +1637,68 @@ project_board_pin() { # <project-name> <dir-value> <verb> [create]
 # (init's create contract scaffolds such paths) has no physical path to
 # resolve and keeps its disarmed verbatim value until the scaffold
 # exists.
+#
+# Every exit funnels through the reserved-name guard at the tail: the
+# store root itself ($TASKS_DEV_ROOT/tasks) holds the board slices and
+# is never a board, so a resolution landing on it refuses by name, both
+# sides of the comparison canonicalized so a symlinked path to the root
+# cannot slip past a literal one.
 resolve_tasks_dir() {
-	local explicit="${1:-}" create="${2:-}" slice
-	if [[ -n "$explicit" ]]; then RESOLVED_TASKS_DIR="$(canonicalize_board_pin "$explicit")"; return; fi
-	if [[ -n "${TASKS_DIR:-}" ]]; then RESOLVED_TASKS_DIR="$(canonicalize_board_pin "$TASKS_DIR")"; return; fi
-	# The empty-slice return is the no-project outcome the no-board die
-	# below consumes, so it is consumed here: a bare call returning
-	# non-zero would trip set -e and kill the verb silently.
-	project_tasks_config || true
-	project_store_slice || true
-	if [[ -n "$MARKER_NAMESPACE" ]]; then
-		slice="$TASKS_DEV_ROOT/tasks/$MARKER_NAMESPACE"
-		if [[ -d "$slice" ]]; then RESOLVED_TASKS_DIR="$slice"; return; fi
+	local explicit="${1:-}" create="${2:-}" slice resolved=""
+	if [[ -n "$explicit" ]]; then
+		resolved="$(canonicalize_board_pin "$explicit")"
+	elif [[ -n "${TASKS_DIR:-}" ]]; then
+		resolved="$(canonicalize_board_pin "$TASKS_DIR")"
 	else
-		if [[ -n "$PROJECT_STORE_SLICE" && -d "$PROJECT_STORE_SLICE" ]]; then
-			RESOLVED_TASKS_DIR="$PROJECT_STORE_SLICE"; return
-		fi
-	fi
-	if [[ "$create" == "create" ]]; then
+		# The empty-slice return is the no-project outcome the no-board die
+		# below consumes, so it is consumed here: a bare call returning
+		# non-zero would trip set -e and kill the verb silently.
+		project_tasks_config || true
+		project_store_slice || true
 		if [[ -n "$MARKER_NAMESPACE" ]]; then
-			RESOLVED_TASKS_DIR="$TASKS_DEV_ROOT/tasks/$MARKER_NAMESPACE"; return
+			slice="$TASKS_DEV_ROOT/tasks/$MARKER_NAMESPACE"
+			if [[ -d "$slice" ]]; then resolved="$slice"; fi
+		elif [[ -n "$PROJECT_STORE_SLICE" && -d "$PROJECT_STORE_SLICE" ]]; then
+			resolved="$PROJECT_STORE_SLICE"
 		fi
-		if [[ "$PROJECT_ROOT_VIA" == "dev-walk" ]]; then
-			RESOLVED_TASKS_DIR="$PROJECT_STORE_SLICE"; return
+		if [[ -z "$resolved" && "$create" == "create" ]]; then
+			if [[ -n "$MARKER_NAMESPACE" ]]; then
+				resolved="$TASKS_DEV_ROOT/tasks/$MARKER_NAMESPACE"
+			elif [[ "$PROJECT_ROOT_VIA" == "dev-walk" ]]; then
+				resolved="$PROJECT_STORE_SLICE"
+			fi
 		fi
 	fi
-	diec "$CODE_NO_BOARD" "no task board found from $PWD (no --dir, no TASKS_DIR, no .tasksrc config, and no derived slice under $TASKS_DEV_ROOT/tasks); plant a .tasksrc config with a project line, pass --dir, or run 'tasks init' inside a project under $TASKS_DEV_ROOT"
+	if [[ -z "$resolved" ]]; then
+		diec "$CODE_NO_BOARD" "no task board found from $PWD (no --dir, no TASKS_DIR, no .tasksrc config, and no derived slice under $TASKS_DEV_ROOT/tasks); plant a .tasksrc config with a project line, pass --dir, or run 'tasks init' inside a project under $TASKS_DEV_ROOT"
+	fi
+	RESOLVED_TASKS_DIR="$resolved"
+	refuse_reserved_store_root_board
+}
+
+# The reserved-name guard at the store root: the directory that holds
+# every board slice is itself never a board, so a resolution landing on
+# it refuses by name and points at the two global verbs that serve the
+# store-wide views. Both sides of the comparison run through readlink -m
+# (canonicalize-missing) rather than the pins' -f-or-verbatim
+# canonicalization: m resolves every existing component, symlinks
+# included, and completes a missing tail lexically, so a symlinked path
+# to the store root refuses exactly like a literal one and a traversal
+# spelling over a missing intermediate (which has no -f resolution and
+# would stay verbatim, slipping past the comparison into init's
+# scaffold) completes to the root and refuses with it, while a
+# legitimate deep-scaffold pin still compares unequal and keeps
+# scaffolding; the refusal covers every resolution shape alike (an
+# explicit --dir or --project pin, an exported TASKS_DIR, and init's
+# create mode), and it fires inside resolve_tasks_dir ahead of every
+# caller, so a prior dashboard.md at the root survives and no current/
+# is ever scaffolded there.
+refuse_reserved_store_root_board() {
+	local canon_dir
+	canon_dir="$(readlink -m "$RESOLVED_TASKS_DIR" 2>/dev/null)" || canon_dir="$RESOLVED_TASKS_DIR"
+	if [[ "$canon_dir" == "$RESERVED_STORE_ROOT_CANON" ]]; then
+		diec "$CODE_USAGE" "the store root itself is a reserved board name: $canon_dir holds the board slices, not a board; the store-wide views are 'tasks render --global' and 'tasks dashboard --global', so pin a slice under the store root with --dir, --project, or TASKS_DIR instead"
+	fi
 }
 
 # Canonicalize an explicit board pin (an --dir value or a TASKS_DIR

@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1502
+EXPECTED_ASSERTIONS=1532
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -7215,6 +7215,129 @@ canon_t "$canon_devroot" init --dir fresh/deep/board >/dev/null
 canon_out="$(canon_t "$canon_devroot" init --dir fresh/deep/board)"
 assert_eq "a scaffolded deep --dir pin reports its absolute physical path on re-init" "$canon_devroot/fresh/deep/board" "$canon_out"
 rm -rf "$canon_root"
+
+section "store seam: the reserved store-root board name refuses"
+# The store root itself ($TASKS_DEV_ROOT/tasks) is a reserved board
+# name: it holds the board slices and the store-wide views live at the
+# global verbs, so every resolution shape landing on it refuses by
+# name. The equality canonicalizes both sides, so a symlinked path to
+# the root refuses like a literal one; the refusal fires inside
+# resolution, before any scaffold or write, so a prior dashboard.md at
+# the root survives untouched and no current/ is scaffolded there.
+# Dedicated dev root: TASKS_DEV_ROOT must scope the reservation to the
+# scratch store, never the real one.
+resv_root="$(mktemp -d)"
+resv_devroot="$resv_root/dev"
+resv_store="$resv_devroot/tasks"
+resv_t() { # <cwd> <args...>: run the CLI from <cwd> under the dedicated dev root
+	local cwd="$1"; shift
+	(cd "$cwd" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$resv_devroot" "$TASKS_BIN" "$@")
+}
+mkdir -p "$resv_store"
+resv_t "$resv_devroot" init --dir tasks/proj >/dev/null
+printf '%s\n' '# Reserved Root Marker' >"$resv_store/dashboard.md"
+resv_dash_before="$(cat "$resv_store/dashboard.md")"
+
+# The explicit --dir pin: the named refusal, naming both global verbs.
+resv_rc=0
+resv_err="$(resv_t "$resv_devroot" render --dir "$resv_store" 2>&1 >/dev/null)" || resv_rc=$?
+if ((resv_rc != 0)); then ok "render --dir at the store root refuses"; else bad "render --dir at the store root refuses"; fi
+assert_contains "the render --dir refusal names the store-wide render verb" "$resv_err" "tasks render --global"
+assert_contains "the render --dir refusal names the store-wide dashboard verb" "$resv_err" "tasks dashboard --global"
+assert_contains "the render --dir refusal is the reserved-name guard, not the no-board fallback" "$resv_err" "reserved board name"
+
+# init's create mode: the refusal precedes the scaffold.
+resv_rc=0
+resv_err="$(resv_t "$resv_devroot" init --dir "$resv_store" 2>&1 >/dev/null)" || resv_rc=$?
+if ((resv_rc != 0)); then ok "init --dir at the store root refuses"; else bad "init --dir at the store root refuses"; fi
+
+# An exported TASKS_DIR naming the store root.
+resv_rc=0
+resv_err="$(cd "$resv_devroot" && env -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$resv_devroot" TASKS_DIR="$resv_store" "$TASKS_BIN" list 2>&1 >/dev/null)" || resv_rc=$?
+if ((resv_rc != 0)); then ok "an exported TASKS_DIR naming the store root refuses"; else bad "an exported TASKS_DIR naming the store root refuses"; fi
+assert_contains "the TASKS_DIR refusal is the reserved-name guard" "$resv_err" "reserved board name"
+
+# A write verb through the same pin: the guard decides before the task
+# file lookup, so the refusal is the reserved-name error, not the
+# task-not-found error the root-as-board resolution would produce.
+resv_rc=0
+resv_err="$(resv_t "$resv_devroot" set nowhere.md Status=Ready --dir "$resv_store" 2>&1 >/dev/null)" || resv_rc=$?
+if ((resv_rc != 0)); then ok "set --dir at the store root refuses"; else bad "set --dir at the store root refuses"; fi
+assert_contains "the set --dir refusal is the reserved-name guard, not the task-not-found error" "$resv_err" "reserved board name"
+
+# Canonicalization parity: a symlinked path to the store root refuses
+# like a literal one (a literal comparison would render the root).
+ln -s "$resv_store" "$resv_devroot/rootlink"
+resv_rc=0
+resv_err="$(resv_t "$resv_devroot" render --dir "$resv_devroot/rootlink" 2>&1 >/dev/null)" || resv_rc=$?
+if ((resv_rc != 0)); then ok "a symlinked --dir path to the store root refuses"; else bad "a symlinked --dir path to the store root refuses"; fi
+assert_contains "the symlinked --dir refusal is the reserved-name guard" "$resv_err" "reserved board name"
+
+# The --project pin landing on the store root: a slice-named symlink to
+# the root passes init's create mode (no structural check) and must
+# still refuse at the guard.
+ln -s "$resv_store" "$resv_store/rootalias"
+resv_rc=0
+resv_err="$(resv_t "$resv_devroot" init --project rootalias 2>&1 >/dev/null)" || resv_rc=$?
+if ((resv_rc != 0)); then ok "init --project naming a slice symlinked to the store root refuses"; else bad "init --project naming a slice symlinked to the store root refuses"; fi
+assert_contains "the init --project refusal is the reserved-name guard" "$resv_err" "reserved board name"
+
+# Non-clobber and no-scaffold: the refusal leaves the prior root
+# dashboard byte-identical and scaffolds no board layout at the root.
+assert_eq "the prior root dashboard.md survives the attempts byte-identical" "$resv_dash_before" "$(cat "$resv_store/dashboard.md")"
+[[ ! -d "$resv_store/current" ]] && ok "no current/ is scaffolded at the store root" || bad "no current/ is scaffolded at the store root"
+[[ ! -d "$resv_store/archive" ]] && ok "no archive/ is scaffolded at the store root" || bad "no archive/ is scaffolded at the store root"
+
+# The m-mode comparison battery: the guard compares canonicalize-missing
+# (readlink -m), so a traversal spelling over a missing intermediate
+# completes lexically to the reserved root and refuses in every window
+# (read verb, env pin, create window), while the neighboring
+# deep-scaffold pin still compares unequal and keeps scaffolding.
+resv_rc=0
+resv_err="$(resv_t "$resv_devroot" render --dir "$resv_devroot/zz/../tasks" 2>&1 >/dev/null)" || resv_rc=$?
+if ((resv_rc != 0)); then ok "render --dir through a missing-intermediate traversal refuses"; else bad "render --dir through a missing-intermediate traversal refuses"; fi
+assert_contains "the render traversal refusal is the reserved-name guard" "$resv_err" "reserved board name"
+resv_rc=0
+resv_err="$(cd "$resv_devroot" && env -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$resv_devroot" TASKS_DIR="$resv_devroot/zz/../tasks" "$TASKS_BIN" list 2>&1 >/dev/null)" || resv_rc=$?
+if ((resv_rc != 0)); then ok "a TASKS_DIR traversal pin over a missing intermediate refuses"; else bad "a TASKS_DIR traversal pin over a missing intermediate refuses"; fi
+assert_contains "the TASKS_DIR traversal refusal is the reserved-name guard" "$resv_err" "reserved board name"
+resv_rc=0
+resv_err="$(resv_t "$resv_devroot" init --dir "$resv_store/." 2>&1 >/dev/null)" || resv_rc=$?
+if ((resv_rc != 0)); then ok "init --dir with a /. store-root spelling refuses"; else bad "init --dir with a /. store-root spelling refuses"; fi
+assert_contains "the /. refusal is the reserved-name guard" "$resv_err" "reserved board name"
+resv_t "$resv_devroot" init --dir fresh/deep/board >/dev/null
+[[ -d "$resv_devroot/fresh/deep/board/current" ]] \
+	&& ok "the deep-scaffold neighbor still scaffolds beside the traversal refusals (m compares it unequal)" \
+	|| bad "the deep-scaffold neighbor still scaffolds beside the traversal refusals (m compares it unequal)"
+
+# The red-first traversal pin, on a dedicated root so its marker and
+# no-scaffold checks read the traversal spelling's own damage: zz is
+# absent, and init's mkdir -p would materialize it and scaffold the
+# store root through the completed traversal.
+resv2_root="$(mktemp -d)"
+resv2_devroot="$resv2_root/dev"
+mkdir -p "$resv2_devroot/tasks"
+printf '%s\n' '# Traversal Marker' >"$resv2_devroot/tasks/dashboard.md"
+resv2_before="$(cat "$resv2_devroot/tasks/dashboard.md")"
+resv_rc=0
+resv_err="$(cd "$resv2_devroot" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$resv2_devroot" "$TASKS_BIN" init --dir "$resv2_devroot/zz/../tasks" 2>&1 >/dev/null)" || resv_rc=$?
+if ((resv_rc != 0)); then ok "init --dir through a missing-intermediate traversal refuses"; else bad "init --dir through a missing-intermediate traversal refuses"; fi
+assert_contains "the init traversal refusal is the reserved-name guard" "$resv_err" "reserved board name"
+assert_eq "the traversal pin leaves the root marker byte-identical" "$resv2_before" "$(cat "$resv2_devroot/tasks/dashboard.md")"
+[[ ! -d "$resv2_devroot/tasks/current" ]] && ok "the traversal pin scaffolds no current/ at the root" || bad "the traversal pin scaffolds no current/ at the root"
+[[ ! -d "$resv2_devroot/zz" ]] && ok "the refused traversal materializes no zz intermediate" || bad "the refused traversal materializes no zz intermediate"
+rm -rf "$resv2_root"
+
+# The boundary slice: the nearest legitimate neighbor of the reserved
+# name is the store-root-named slice itself, and exact equality must
+# never swallow it (a future prefix- or component-match drift would).
+resv_t "$resv_devroot" init --dir tasks/tasks >/dev/null \
+	&& ok "the boundary slice tasks/tasks scaffolds fine (exact equality, not prefix)" \
+	|| bad "the boundary slice tasks/tasks scaffolds fine (exact equality, not prefix)"
+resv_t "$resv_devroot" list --dir tasks/tasks >/dev/null \
+	&& ok "the boundary slice tasks/tasks lists fine after scaffolding" \
+	|| bad "the boundary slice tasks/tasks lists fine after scaffolding"
+rm -rf "$resv_root"
 
 section "store seam: lint consults every structurally grounded project repo"
 # The structural consult: a store-slice board's consulted set is its
