@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1532
+EXPECTED_ASSERTIONS=1570
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -7512,6 +7512,146 @@ else
 	ok "a directory with no git repository refuses the unpinned write"
 fi
 rm -rf "$seam_bare" "$seam_nogit"
+
+section "global dashboard: render --global writes the store-root parent"
+# The store-root parent aggregates every slice carrying the structural
+# current/ layout and skips directories without it, registry-independent
+# (the scratch store carries no mapping.yaml at all, so every rendered
+# slice exercises the structural rule). Dedicated dev root: TASKS_DEV_ROOT
+# must scope the render to the scratch store, never the real one. All
+# fixtures are created under the sanctioned clock seam so every stamp,
+# filename, and row byte is deterministic.
+glob_root="$(mktemp -d)"
+glob_devroot="$glob_root/dev"
+glob_store="$glob_devroot/tasks"
+glob_t() { # <args...>: run the CLI against the scratch store under its dedicated dev root
+	env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$glob_devroot" "$TASKS_BIN" "$@"
+}
+glob_clock_t() { # <tasks_dir> <clock> <args...>: run the CLI clock-pinned on one scratch slice
+	local dir="$1" clock="$2"; shift 2
+	env TASKS_DIR="$dir" TASKS_TEST_CLOCK="$clock" TASKS_DEV_ROOT="$glob_devroot" "$TASKS_BIN" "$@"
+}
+glob_render_t() { # render --global with the clock pinned through the seam's global extension
+	env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$glob_devroot" "$TASKS_BIN" render --global
+}
+glob_needle='](./current/'
+glob_repl_alpha='](alpha/current/'
+glob_repl_beta='](beta/current/'
+mkdir -p "$glob_store/alpha" "$glob_store/beta" "$glob_store/gamma"
+glob_t init --dir "$glob_store/alpha" >/dev/null
+glob_t init --dir "$glob_store/beta" >/dev/null
+f_al1="$(glob_clock_t "$glob_store/alpha" "2026-06-14 10:00" new --id AL-1 --name "Alpha In Progress" --status "In Progress" --priority High)"
+glob_clock_t "$glob_store/alpha" "2026-06-14 10:00" set "$f_al1" Progress=40% >/dev/null
+f_al2="$(glob_clock_t "$glob_store/alpha" "2026-06-10 09:00" new --id AL-2 --name "Alpha Blocked Task")"
+glob_clock_t "$glob_store/alpha" "2026-06-10 09:00" set "$f_al2" Status=Blocked "Status Reason=waiting on the upstream contract" >/dev/null
+f_al3="$(glob_clock_t "$glob_store/alpha" "2026-06-13 08:00" new --id AL-3 --name "Alpha High Triage" --priority High)"
+f_al4="$(glob_clock_t "$glob_store/alpha" "2026-06-13 09:00" new --id AL-4 --name "Alpha Medium Triage")"
+f_al5="$(glob_clock_t "$glob_store/alpha" "2026-05-01 09:00" new --id AL-5 --name "Alpha Aged Task" --priority Low)"
+f_al6="$(glob_clock_t "$glob_store/alpha" "2026-06-11 08:00" new --id AL-6 --name "Alpha Cancelled Task")"
+glob_clock_t "$glob_store/alpha" "2026-06-11 08:00" set "$f_al6" Status=Cancelled "Status Reason=obsolete approach" >/dev/null
+f_be1="$(glob_clock_t "$glob_store/beta" "2026-06-12 10:00" new --id BE-1 --name "Beta High Ready" --status Ready --priority High)"
+f_be2="$(glob_clock_t "$glob_store/beta" "2026-06-14 11:00" new --id BE-2 --name "Beta In Progress" --status "In Progress")"
+glob_clock_t "$glob_store/beta" "2026-06-14 11:00" set "$f_be2" Progress=25% >/dev/null
+f_be3="$(glob_clock_t "$glob_store/beta" "2026-05-10 08:00" new --id BE-3 --name "Beta Old Blocked")"
+glob_clock_t "$glob_store/beta" "2026-05-10 08:00" set "$f_be3" Status=Blocked "Status Reason=stale upstream contract" >/dev/null
+glob_rc=0
+glob_render_t >/dev/null 2>&1 || glob_rc=$?
+if ((glob_rc == 0)); then ok "render --global exits 0 with a current/-less directory present"; else bad "render --global exits 0 with a current/-less directory present"; fi
+[[ -f "$glob_store/dashboard.md" ]] && ok "render --global writes the store-root parent" || bad "render --global writes the store-root parent"
+glob_parent="$(cat "$glob_store/dashboard.md")"
+assert_contains "the mapping-absent alpha slice renders" "$glob_parent" "## alpha"
+assert_contains "the mapping-absent beta slice renders" "$glob_parent" "## beta"
+assert_not_contains "the current/-less directory is skipped" "$glob_parent" "## gamma"
+assert_not_contains "the pending-link-set slot renders nothing until link sets exist" "$glob_parent" "Pending link sets"
+assert_contains "the parent footer carries the newest Updated stamp" "$glob_parent" "*Last updated:"
+
+section "global dashboard: subset semantic equivalence and link resolution"
+# Each subset row byte-matches the child dashboard's row for the same task
+# modulo the link fields (amendment 1: semantic equivalence), which
+# regenerate parent-relative and resolve from the store root.
+child_ip_row="$(awk '/^## In Progress$/{f=1;next} /^## /{f=0} f' "$glob_store/alpha/dashboard.md" | grep -F 'AL-1')"
+parent_ip_row="$(awk '/^## alpha$/{f=1;next} f && /^## /{exit} f && /^### In Progress$/{s=1;next} f && /^### /{s=0} s' "$glob_store/dashboard.md" | grep -F 'AL-1')"
+assert_eq "the parent In Progress row equals the child row with parent-relative links" "${child_ip_row//$glob_needle/$glob_repl_alpha}" "$parent_ip_row"
+child_blocked_row="$(awk '/^## Blocked\/Cancelled$/{f=1;next} /^## /{f=0} f' "$glob_store/alpha/dashboard.md" | grep -F 'AL-2')"
+parent_blocked_row="$(awk '/^## alpha$/{f=1;next} f && /^## /{exit} f && /^### Blocked$/{s=1;next} f && /^### /{s=0} s' "$glob_store/dashboard.md" | grep -F 'AL-2')"
+assert_eq "the parent Blocked row equals the child row with parent-relative links" "${child_blocked_row//$glob_needle/$glob_repl_alpha}" "$parent_blocked_row"
+child_ready_row="$(awk '/^## Ready$/{f=1;next} /^## /{f=0} f' "$glob_store/beta/dashboard.md" | grep -F 'BE-1')"
+parent_high_row="$(awk '/^## beta$/{f=1;next} f && /^## /{exit} f && /^### High-priority open$/{s=1;next} f && /^### /{s=0} s' "$glob_store/dashboard.md" | grep -F 'BE-1')"
+assert_eq "the parent high-priority row equals the child Ready row with parent-relative links" "${child_ready_row//$glob_needle/$glob_repl_beta}" "$parent_high_row"
+child_triage_row="$(awk '/^## Triage$/{f=1;next} /^## /{f=0} f' "$glob_store/alpha/dashboard.md" | grep -F 'AL-3')"
+view_high_row="$(awk '/^## High-priority not started$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md" | grep -F 'AL-3')"
+assert_eq "the high-priority view merges the Triage High row with parent-relative links" "${child_triage_row//$glob_needle/$glob_repl_alpha}" "$view_high_row"
+assert_not_contains "the Cancelled row is excluded from the parent" "$glob_parent" "AL-6"
+assert_not_contains "no board-relative link survives the regeneration" "$glob_parent" "]](./current/"
+assert_not_contains "no child-relative reports link survives" "$glob_parent" "]](../reports/"
+glob_dead_links=0
+while IFS= read -r glob_tgt; do
+	[[ "$glob_tgt" == "#"* ]] && continue
+	[[ -e "$glob_store/$glob_tgt" ]] || { glob_dead_links=1; break; }
+done < <(grep -oP '\]\(\K[^)]+' "$glob_store/dashboard.md" | LC_ALL=C sort -u)
+glob_link_count="$(grep -oP '\]\(\K[^)]+' "$glob_store/dashboard.md" | grep -vc '^#')"
+if ((glob_dead_links == 0)) && ((glob_link_count > 0)); then ok "every rendered link target resolves from the store root"; else bad "every rendered link target resolves from the store root"; fi
+
+section "global dashboard: blocked and aging signals with summary counts"
+glob_blocked_view="$(awk '/^## Blocked$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")"
+assert_contains "the blocked view carries the first fixture's Status Reason verbatim" "$glob_blocked_view" "waiting on the upstream contract"
+assert_contains "the blocked view carries the second fixture's Status Reason verbatim" "$glob_blocked_view" "stale upstream contract"
+glob_al2_line="$(grep -n 'AL-2' <<<"$glob_blocked_view" | head -1 | cut -d: -f1)"
+glob_be3_line="$(grep -n 'BE-3' <<<"$glob_blocked_view" | head -1 | cut -d: -f1)"
+if ((glob_be3_line < glob_al2_line)); then ok "the blocked view orders oldest Created first across slices"; else bad "the blocked view orders oldest Created first across slices"; fi
+glob_aging_view="$(awk '/^## Aging$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")"
+assert_contains "the aged Triage fixture lists under Aging" "$glob_aging_view" "AL-5"
+assert_contains "the aged Blocked fixture lists under Aging" "$glob_aging_view" "BE-3"
+glob_al5_line="$(grep -n 'AL-5' <<<"$glob_aging_view" | head -1 | cut -d: -f1)"
+glob_be3_line="$(grep -n 'BE-3' <<<"$glob_aging_view" | head -1 | cut -d: -f1)"
+if ((glob_al5_line < glob_be3_line)); then ok "the aging view orders oldest Updated first"; else bad "the aging view orders oldest Updated first"; fi
+assert_not_contains "fresh rows stay out of the aging view" "$glob_aging_view" "AL-1"
+assert_contains "the summary high-priority count matches the view" "$glob_parent" "| [High-priority not started](#high-priority-not-started) | 2 |"
+assert_contains "the summary blocked count matches the view" "$glob_parent" "| [Blocked](#blocked) | 2 |"
+assert_contains "the summary stalled count reads zero" "$glob_parent" "| [Stalled](#stalled) | 0 |"
+assert_contains "the summary aging count matches the view" "$glob_parent" "| [Aging](#aging) | 2 |"
+assert_contains "the summary debris count reads zero" "$glob_parent" "| [Unowned debris](#unowned-debris) | 0 |"
+
+section "global dashboard: idempotency under the pinned clock"
+# The seam's global extension (amendment 4): TASKS_TEST_CLOCK arms without
+# the TASKS_DIR co-gate on a --global invocation, so identical inputs,
+# configuration, and evaluation time produce byte-identical output — the
+# aging cutoff included.
+glob_rc=0
+glob_render_t >/dev/null 2>&1 || glob_rc=$?
+if ((glob_rc == 0)); then ok "a pinned clock arms on a --global invocation without TASKS_DIR"; else bad "a pinned clock arms on a --global invocation without TASKS_DIR"; fi
+glob_first="$(cat "$glob_store/dashboard.md")"
+glob_rc=0
+glob_render_t >/dev/null 2>&1 || glob_rc=$?
+if ((glob_rc == 0)); then ok "the second pinned render exits 0"; else bad "the second pinned render exits 0"; fi
+assert_eq "consecutive pinned renders are byte-identical" "$glob_first" "$(cat "$glob_store/dashboard.md")"
+
+section "global dashboard: flag conflicts and the make target"
+glob_rc=0
+glob_err="$(glob_t render --global --dir "$glob_store/alpha" 2>&1 >/dev/null)" || glob_rc=$?
+if ((glob_rc != 0)); then ok "render --global refuses --dir"; else bad "render --global refuses --dir"; fi
+assert_contains "the --global/--dir refusal is USAGE-coded" "$glob_err" "(code: USAGE)"
+glob_rc=0
+glob_err="$(glob_t render --global --project alpha 2>&1 >/dev/null)" || glob_rc=$?
+if ((glob_rc != 0)); then ok "render --global refuses --project"; else bad "render --global refuses --project"; fi
+assert_contains "the --global/--project refusal is USAGE-coded" "$glob_err" "(code: USAGE)"
+glob_rc=0
+(cd "$REPO_ROOT" && env TASKS_DEV_ROOT="$glob_devroot" make -s global-dashboard) >/dev/null 2>&1 || glob_rc=$?
+if ((glob_rc == 0)); then ok "make global-dashboard exits 0"; else bad "make global-dashboard exits 0"; fi
+assert_contains "the make target rendered the scratch store parent" "$(cat "$glob_store/dashboard.md")" "## beta"
+
+section "global dashboard: zero intermediate residue on success"
+# Every tasks-glob. intermediate the assembly stages (4 plus 2 per slice)
+# must be removed on the success path before the commit's trap - EXIT,
+# mirroring render_unlocked's rm-before-clear discipline; the delta form
+# keeps the pin independent of ambient TMPDIR residue from other suites.
+glob_glob_before="$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'tasks-glob.*' | wc -l)"
+glob_rc=0
+glob_render_t >/dev/null 2>&1 || glob_rc=$?
+if ((glob_rc == 0)); then ok "the residue-probe render exits 0"; else bad "the residue-probe render exits 0"; fi
+glob_glob_after="$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'tasks-glob.*' | wc -l)"
+assert_eq "a successful global render leaves zero tasks-glob residue" "0" "$((glob_glob_after - glob_glob_before))"
+rm -rf "$glob_root"
 
 section "harness self-pin controls"
 

@@ -688,6 +688,12 @@ readonly DEFAULT_STATUS="$STATUS_TRIAGE"
 readonly DEFAULT_FROM="Manager"
 readonly DEFAULT_TAIL="10"
 readonly NA="N/A"
+# The aging signal's conservative default threshold in days (the DASH-1
+# decision: one full healthy refresh-cycle margin past the observed
+# 7-day board cycle, calibrated at acceptance against the live
+# distribution). The env seam and the read verb's flag mirror land with
+# the signal-completion unit; the render path reads the constant today.
+readonly AGING_DAYS_DEFAULT=14
 
 # The bounded default projection's CLI-owned config (ORCH-4-8): the
 # projection's bounds live as versioned constants beside DEFAULT_TAIL,
@@ -738,6 +744,7 @@ readonly STATUS_VALUES="$STATUS_TRIAGE, $STATUS_READY, $STATUS_IN_PROGRESS, $STA
 # board's own corpus uses exactly these three values; the render's
 # missing-field default stays Medium.
 readonly PRIORITY_VALUES="Low, Medium, High"
+readonly PRIORITY_HIGH="High"
 # The header fields the task-file template defines, in the canonical order
 # the new-task scaffold lays them out in: valid_header_key checks membership
 # against this list, HEADER_FIELDS is derived from it for error messages,
@@ -779,14 +786,23 @@ diec() { local code="$1"; shift; err "$* (code: $code)"; exit 1; }
 # then follows that value, and `tasks set` accepts the CLI-owned header
 # fields so fixtures can backdate deterministically. The clock is honored
 # only on an explicitly pinned board (test boards always export both
-# variables); a clock without TASKS_DIR dies at startup, so exporting the
-# clock alone can never open the seam on an interactive board.
+# variables), or on a --global invocation: a global render scopes no
+# board, so the seam's global extension arms it without TASKS_DIR and the
+# idempotency contract (identical inputs, configuration, and evaluation
+# time producing identical output) stays pinnable there. A clock without
+# TASKS_DIR and without a --global invocation dies at startup, so
+# exporting the clock alone can never open the seam on an interactive
+# board.
 TEST_CLOCK=""
 if [[ -n "${TASKS_TEST_CLOCK:-}" ]]; then
 	if [[ ! "$TASKS_TEST_CLOCK" =~ ^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\ [0-9][0-9]:[0-9][0-9]$ ]]; then
 		die "TASKS_TEST_CLOCK must be CLI-shaped (YYYY-MM-DD HH:MM), got: $TASKS_TEST_CLOCK"
 	fi
-	[[ -n "${TASKS_DIR:-}" ]] || die "TASKS_TEST_CLOCK is honored only when TASKS_DIR is also exported (test boards set both)"
+	if [[ -z "${TASKS_DIR:-}" ]]; then
+		global_clock_args=0
+		for clock_arg in "$@"; do [[ "$clock_arg" == "--global" ]] && global_clock_args=1; done
+		[[ "$global_clock_args" == 1 ]] || die "TASKS_TEST_CLOCK is honored only when TASKS_DIR is also exported (test boards set both), or on a --global invocation"
+	fi
 	TEST_CLOCK="$TASKS_TEST_CLOCK"
 fi
 
@@ -2022,6 +2038,394 @@ render() {
 	render_unlocked "$tasks_dir"
 }
 
+# --- global dashboard -------------------------------------------------------
+
+# The store-root parent: a standing derived dashboard.md at
+# $TASKS_DEV_ROOT/tasks aggregating every slice carrying the structural
+# current/ layout (registry-independent, LC_ALL=C slice order), with the
+# five cross-cutting signal views and per-slice sections holding that
+# slice's In Progress, Blocked, and High-priority open subset tables.
+# Subset rows are semantically equivalent to the child dashboard rows
+# (amendment 1): byte-stable in every field except the link fields,
+# which regenerate parent-relative (slice/current/..., slice/archive/...,
+# slice/reports/...), so every rendered link resolves from the store
+# root. Locking: per-board shared-flock snapshots cover the enumeration
+# and reads (never taken while holding the parent lock, so the order is
+# strictly child-or-shared-to-parent and deadlock-free); the commit is a
+# single mv under the parent lock (fd 8). Idempotency: identical inputs,
+# configuration, and evaluation time produce byte-identical output; the
+# only time-derived value is the aging cutoff, which follows the CLI
+# clock (the TASKS_TEST_CLOCK global extension pins it).
+
+# The aging signal's conservative threshold: AGING_DAYS_DEFAULT days.
+
+# Acquire the parent (store-root) lock on fd 8 for this process. Never
+# fd 9: acquire_board_lock re-execs fd 9, which would silently drop a
+# caller's child board lock mid-span. Released when the process exits,
+# like the board lock.
+acquire_global_lock() { # <store_root>
+	exec 8>"$1/$LOCK_NAME"
+	flock 8
+}
+
+# Acquire a shared (snapshot) flock on one slice's .lock, assigning the
+# file descriptor into the caller's variable. The snapshot must be
+# taken WITHOUT the parent lock held (shared-to-parent ordering; taking
+# it parent-first would invert the order against the child write path).
+global_lock_slice() { # <tasks_dir> <fd-out-var-name>
+	# The nameref target is the CALLER's variable; the function's own fd
+	# variable must carry a different name and its own declaration (a
+	# single `local -n` statement marks every name in it a nameref, which
+	# would make the fd variable a circular reference of itself).
+	local -n out_fd="$2"
+	local snap_fd
+	exec {snap_fd}>"$1/$LOCK_NAME"
+	flock -s "$snap_fd"
+	out_fd="$snap_fd"
+}
+
+# Release every snapshot fd the caller collected from global_lock_slice.
+global_release_snapshots() {
+	local fd
+	for fd in "$@"; do exec {fd}>&-; done
+}
+
+# The lane table's two markdown header lines, derived from LANE_HEADERS
+# so the parent's subset tables can never drift from the child format.
+lane_table_header() { # <lane ordinal>
+	local h="${LANE_HEADERS[$1]}"
+	h="${h##*$'\n\n'}"
+	printf '%s' "$h"
+}
+
+# One enrichment pass over a board's task files (the same header-reader
+# fragment the assembler uses): one
+# "F<SORT_SEP><rel><SORT_SEP><status><SORT_SEP><arch><SORT_SEP><updated><SORT_SEP><created><SORT_SEP><priority><SORT_SEP><reason><SORT_SEP><name>"
+# record per file, feeding the Blocked signal (Status Reason verbatim)
+# and the Aging signal (Updated stamps), and carrying the newest-Updated
+# maximum the parent footer mirrors (the child render's LANE_LATEST
+# convention). The name is the assembler's Task-cell form ("ID: Title",
+# unescaped; the composer escapes it).
+global_enrich_scan() { # <tasks_dir> <files...>
+	local tasks_dir="$1"; shift
+	AWK_TASKS_DIR="$tasks_dir" AWK_ARCHIVE_DIR="$ARCHIVE_DIR" \
+		AWK_NA="$NA" AWK_DEFAULT_PRIORITY="$DEFAULT_PRIORITY" \
+		awk "$AWK_ROW_HELPERS$AWK_HEADER_FIELDS"'
+		BEGIN {
+			sep = "\034"
+			td = ENVIRON["AWK_TASKS_DIR"] "/"
+			na = ENVIRON["AWK_NA"]
+			dp = ENVIRON["AWK_DEFAULT_PRIORITY"]
+			ad = ENVIRON["AWK_ARCHIVE_DIR"]
+		}
+		function emit_record(    name, id, created, priority, reason) {
+			name = FLD["Title"]
+			created = FLD["Created"]
+			if (created == "") created = FLD["DecoCreated"]
+			priority = FLD["Priority"]
+			if (priority == "") priority = dp
+			reason = FLD["Status Reason"]
+			id = taskid(fb)
+			if (name == "") name = nb
+			if (id != "") name = id ": " name
+			sub(/[ \t\r]+$/, "", reason)
+			print "F" sep rel sep FLD["Status"] sep arch sep FLD["Updated"] sep created sep priority sep reason sep name
+		}
+		FNR == 1 {
+			if (curfile != "" && inhdr) emit_record()
+			curfile = FILENAME
+			rel = curfile
+			if (index(rel, td) == 1) rel = substr(rel, length(td) + 1)
+			arch = (index(rel, ad "/") == 1) ? 1 : 0
+			fb = rel
+			sub(/.*\//, "", fb)
+			nb = fb
+			sub(/\.md$/, "", nb)
+			hdr_reset()
+			inhdr = 1
+		}
+		{
+			if (!inhdr) next
+			if ($0 ~ /^## /) { emit_record(); inhdr = 0; next }
+			hdr_feed($0)
+		}
+		END { if (curfile != "" && inhdr) emit_record() }
+	' "${@/#/$tasks_dir/}"
+}
+
+# Walk one slice's sorted row records and emit the subset selection:
+# tagged "<kind><SORT_SEP><slice><SORT_SEP><row>" lines for the shared
+# subsets file (lane 3 verbatim; lane 4 filtered to Status=Blocked;
+# lanes 1-2 filtered to Priority=High), plus candidate records for the
+# cross-slice Blocked view (the lane sort key, so the merged view orders
+# oldest Created first, the undated sentinel last). Every emitted row is
+# relinked parent-relative first, so every link form the child render
+# embeds (the row link and the ../reports/ digest forms the row cells
+# could carry) resolves from the store root.
+global_select_rows() { # <slice> <sorted-rows-file> <subsets-file> <blocked-cand-file>
+	AWK_SLICE="$1" AWK_SUBSETS="$3" AWK_BLOCKED_CAND="$4" AWK_HIGH="$PRIORITY_HIGH" AWK_BLOCKED="$STATUS_BLOCKED" \
+		awk '
+		BEGIN {
+			sep = "\034"
+			sl = ENVIRON["AWK_SLICE"]
+		}
+		function relink_forms(text,    out, i) {
+			out = ""
+			while ((i = index(text, "](./current/")) > 0) { out = out substr(text, 1, i - 1) "](" sl "/current/"; text = substr(text, i + 12) }
+			while ((i = index(text, "](./archive/")) > 0) { out = out substr(text, 1, i - 1) "](" sl "/archive/"; text = substr(text, i + 12) }
+			while ((i = index(text, "](../reports/")) > 0) { out = out substr(text, 1, i - 1) "](" sl "/reports/"; text = substr(text, i + 13) }
+			while ((i = index(text, "(evidence: ../reports/")) > 0) { out = out substr(text, 1, i - 1) "(evidence: " sl "/reports/"; text = substr(text, i + 22) }
+			return out text
+		}
+		{
+			split($0, rf, sep)
+			ord = rf[1] + 0
+			if (ord == 7) next
+			row = relink_forms(rf[4], sl)
+			rel = ""
+			i = index(row, "](" sl "/")
+			if (i > 0) {
+				rel = substr(row, i + length(sl) + 3)
+				sub(/\).*/, "", rel)
+			}
+			r = row
+			sub(/^\| /, "", r)
+			sub(/\|$/, "", r)
+			split(r, cells, / \| /)
+			tag = ""
+			if (ord == 3) tag = "ip"
+			else if (ord == 4 && cells[2] == ENVIRON["AWK_BLOCKED"]) {
+				tag = "blocked"
+				print rf[2] sep sl sep rel >> ENVIRON["AWK_BLOCKED_CAND"]
+			}
+			else if ((ord == 1 || ord == 2) && cells[2] == ENVIRON["AWK_HIGH"]) tag = "high"
+			if (tag != "") print tag sep sl sep rel sep row >> ENVIRON["AWK_SUBSETS"]
+		}
+		' "$2"
+}
+
+# Filter one slice's enrichment records into the Aging signal's
+# candidates: open (non-terminal, non-archived) tasks whose Updated is
+# older than the cutoff stamp, emitted as
+# "<updated><SORT_SEP><slice><SORT_SEP><rel><SORT_SEP><name>" for the
+# cross-slice oldest-first sort. An absent Updated never fires
+# (unprovable staleness never fires, the claim-expiry philosophy).
+global_select_aging() { # <slice> <enrich-file> <cutoff> <aging-cand-file>
+	AWK_SLICE="$1" AWK_AGING_OUT="$4" \
+		AWK_COMPLETED="$STATUS_COMPLETED" AWK_CANCELLED="$STATUS_CANCELLED" AWK_CUTOFF="$3" \
+		awk '
+		BEGIN { sep = "\034" }
+		{
+			split($0, ef, sep)
+			if (ef[4] + 0 != 0) next
+			if (ef[3] == ENVIRON["AWK_COMPLETED"] || ef[3] == ENVIRON["AWK_CANCELLED"]) next
+			if (ef[5] == "" || ef[5] >= ENVIRON["AWK_CUTOFF"]) next
+			print ef[5] sep ENVIRON["AWK_SLICE"] sep ef[2] sep ef[9] >> ENVIRON["AWK_AGING_OUT"]
+		}
+		' "$2"
+}
+
+# Compose the parent document: the title and provenance note, the
+# summary header (the five signal counts, each linking its view anchor,
+# plus the per-slice links and the reserved pending-link-set slot that
+# renders nothing until link sets exist), the five signal views, one
+# section per slice with the three subset tables, and the LANE_LATEST
+# footer. Inputs: the spec file (one slice, rows-file, enrich-file line
+# per slice, tab-separated), the shared tagged-subsets file
+# (kind SORT_SEP slice SORT_SEP rel SORT_SEP row), and the sorted aging
+# and Blocked-view candidate files.
+global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> <outfile>
+	AWK_SPEC="$1" AWK_SUBSETS="$2" AWK_AGING_IN="$3" AWK_BLOCKED_IN="$4" \
+		AWK_OUT="$5" \
+		AWK_NA="$NA" \
+		AWK_TH_HIGH="$(lane_table_header 1)" \
+		AWK_TH_IP="$(lane_table_header 3)" \
+		AWK_TH_BLOCKED="$(lane_table_header 4)" \
+		awk "$AWK_ROW_HELPERS"'
+		BEGIN {
+			sep = "\034"
+			na = ENVIRON["AWK_NA"]
+			ns = 0
+			while ((getline line < ENVIRON["AWK_SPEC"]) > 0) {
+				ns++
+				split(line, sf, "\t")
+				sn[ns] = sf[1]
+				sen[ns] = sf[3]
+			}
+			close(ENVIRON["AWK_SPEC"])
+			newest = ""
+			pending_link_sets = 0
+		}
+		function slice_index(name,    i) {
+			for (i = 1; i <= ns; i++) if (sn[i] == name) return i
+			return 0
+		}
+		END {
+			for (i = 1; i <= ns; i++) {
+				while ((getline line < sen[i]) > 0) {
+					split(line, ef, sep)
+					ereason[sn[i] sep ef[2]] = ef[8]
+					if (ef[5] != "" && (newest == "" || ef[5] > newest)) newest = ef[5]
+				}
+				close(sen[i])
+			}
+			while ((getline line < ENVIRON["AWK_SUBSETS"]) > 0) {
+				split(line, tf, sep)
+				si = slice_index(tf[2])
+				row = tf[4]
+				if (tf[1] == "ip") { ip_rows[si] = ip_rows[si] row "\n"; ip_n++ }
+				else if (tf[1] == "blocked") {
+					blocked_rows[si] = blocked_rows[si] row "\n"
+					b_n++
+					blocked_row[tf[2] sep tf[3]] = row
+				}
+				else { high_rows[si] = high_rows[si] row "\n"; h_n++; high_all = high_all row "\n" }
+			}
+			close(ENVIRON["AWK_SUBSETS"])
+			while ((getline line < ENVIRON["AWK_AGING_IN"]) > 0) {
+				split(line, af, sep)
+				a_n++
+				aging_out = aging_out "| [" mdescape(af[4]) "](" af[2] "/" af[3] ") | " af[1] " |\n"
+			}
+			close(ENVIRON["AWK_AGING_IN"])
+			while ((getline line < ENVIRON["AWK_BLOCKED_IN"]) > 0) {
+				split(line, bf, sep)
+				key = bf[2] sep bf[3]
+				r = blocked_row[key]
+				sub(/^\| /, "", r)
+				sub(/\|$/, "", r)
+				sub(/[ \t\r]+$/, "", r)
+				split(r, cells, / \| /)
+				blocked_out = blocked_out "| " cells[1] " | " mdescape(ereason[key]) " | " cells[3] " | " cells[4] " |\n"
+			}
+			close(ENVIRON["AWK_BLOCKED_IN"])
+			out = ENVIRON["AWK_OUT"]
+			printf "%s", "# Global Task Dashboard\n\n" > out
+			printf "%s", "*Aggregated attention view over every project slice in this store. Auto-generated by `tasks render --global`; do not edit by hand.*\n\n" > out
+			printf "%s", "## Summary\n\n" > out
+			printf "%s", "| Signal | Count |\n|--------|-------|\n" > out
+			printf "| [High-priority not started](#high-priority-not-started) | %d |\n", h_n + 0 > out
+			printf "| [Blocked](#blocked) | %d |\n", b_n + 0 > out
+			printf "%s", "| [Stalled](#stalled) | 0 |\n" > out
+			printf "| [Aging](#aging) | %d |\n", a_n + 0 > out
+			printf "%s", "| [Unowned debris](#unowned-debris) | 0 |\n" > out
+			if (pending_link_sets > 0) printf "| [Pending link sets](#pending-link-sets) | %d |\n", pending_link_sets > out
+			printf "%s", "\nProjects:" > out
+			if (ns == 0) printf "%s", " (none)" > out
+			for (i = 1; i <= ns; i++) printf "%s[%s](#%s)", (i == 1 ? " " : " · "), sn[i], sn[i] > out
+			printf "%s", "\n\n" > out
+			printf "%s", "## High-priority not started\n\n" > out
+			printf "%s\n", ENVIRON["AWK_TH_HIGH"] > out
+			printf "%s", high_all > out
+			printf "%s", "\n## Blocked\n\n" > out
+			printf "%s", "| Task | Reason | Created | Updated |\n|------|--------|---------|---------|\n" > out
+			printf "%s", blocked_out > out
+			printf "%s", "\n## Stalled\n\n*Not yet aggregated: the cross-board churn scan lands with the signal-completion pass.*\n" > out
+			printf "%s", "\n## Aging\n\n| Task | Updated |\n|------|---------|\n" > out
+			printf "%s", aging_out > out
+			printf "%s", "\n## Unowned debris\n\n*Not yet aggregated: the claim-debris scan lands with the signal-completion pass.*\n" > out
+			for (i = 1; i <= ns; i++) {
+				printf "\n## %s\n\n", sn[i] > out
+				printf "%s", "### In Progress\n\n" > out
+				printf "%s\n", ENVIRON["AWK_TH_IP"] > out
+				printf "%s", ip_rows[i] > out
+				printf "%s", "\n### Blocked\n\n" > out
+				printf "%s\n", ENVIRON["AWK_TH_BLOCKED"] > out
+				printf "%s", blocked_rows[i] > out
+				printf "%s", "\n### High-priority open\n\n" > out
+				printf "%s\n", ENVIRON["AWK_TH_HIGH"] > out
+				printf "%s", high_rows[i] > out
+			}
+			printf "\n---\n\n*Last updated: %s*\n", (newest == "" ? na : newest) > out
+		}
+	' /dev/null
+}
+
+# Assemble the parent document for the store root into <outfile>: the
+# structural slice sweep, the per-board shared-flock snapshots covering
+# enumeration and reads, the per-board rows assembly (board_files +
+# assemble_rows + one LC_ALL=C sort), the enrichment scan, the subset
+# selection, and the composition. The snapshots release before the
+# commit so a writer never waits on the parent lock for assembly time.
+assemble_global_dashboard() { # <store_root> <outfile>
+	local store="$1" out="$2"
+	local slice i
+	local -a slices=()
+	while IFS= read -r slice; do slices+=("$slice"); done < <(structural_slices | LC_ALL=C sort)
+	local aging_cutoff
+	aging_cutoff="$(date -d "@$(( $(date -d "$(now)" +%s) - AGING_DAYS_DEFAULT * 86400 ))" '+%Y-%m-%d %H:%M')"
+	local -a rows_t=() enrich_t=()
+	local rows_file enrich_file
+	for slice in "${slices[@]+${slices[@]}}"; do
+		rows_file="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")"
+		enrich_file="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")"
+		rows_t+=("$rows_file")
+		enrich_t+=("$enrich_file")
+	done
+	local spec_t subsets_t aging_t blocked_t
+	spec_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")"
+	subsets_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")"
+	aging_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")"
+	blocked_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")"
+	local -a temps=("$out" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t")
+	temps+=("${rows_t[@]+${rows_t[@]}}" "${enrich_t[@]+${enrich_t[@]}}")
+	arm_tmp_cleanup_trap "${temps[@]}"
+	: >"$spec_t"
+	for ((i = 0; i < ${#slices[@]}; i++)); do
+		printf '%s\t%s\t%s\n' "${slices[i]}" "${rows_t[i]}" "${enrich_t[i]}" >>"$spec_t"
+	done
+	# The snapshot span: shared flock per board covers enumeration plus
+	# reads; the parent lock is never held inside it.
+	local -a snap_fds=()
+	local fd
+	for ((i = 0; i < ${#slices[@]}; i++)); do
+		slice="${slices[i]}"
+		global_lock_slice "$store/$slice" fd
+		snap_fds+=("$fd")
+		local -a files=()
+		board_files "$store/$slice" files
+		if ((${#files[@]} > 0)); then
+			# assemble_rows reads the caller's tasks_dir for its awk env; set
+			# it to the snapshotted slice for this loop's calls.
+			local tasks_dir="$store/$slice"
+			assemble_rows "${files[@]}" >"${rows_t[i]}"
+			LC_ALL=C sort -o "${rows_t[i]}" "${rows_t[i]}"
+			global_enrich_scan "$store/$slice" "${files[@]}" >"${enrich_t[i]}"
+		fi
+	done
+	global_release_snapshots "${snap_fds[@]+${snap_fds[@]}}"
+	: >"$subsets_t"; : >"$aging_t"; : >"$blocked_t"
+	for ((i = 0; i < ${#slices[@]}; i++)); do
+		[[ -s "${rows_t[i]}" ]] || continue
+		global_select_rows "${slices[i]}" "${rows_t[i]}" "$subsets_t" "$blocked_t"
+	done
+	for ((i = 0; i < ${#slices[@]}; i++)); do
+		[[ -s "${enrich_t[i]}" ]] || continue
+		global_select_aging "${slices[i]}" "${enrich_t[i]}" "$aging_cutoff" "$aging_t"
+	done
+	LC_ALL=C sort -o "$aging_t" "$aging_t"
+	LC_ALL=C sort -o "$blocked_t" "$blocked_t"
+	global_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$out"
+	rm -f -- "${rows_t[@]+${rows_t[@]}}" "${enrich_t[@]+${enrich_t[@]}}" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t"
+}
+
+# The write path behind `tasks render --global`: validate the store,
+# stage the parent next to its final path (same filesystem, atomic mv),
+# assemble, then commit under the parent lock. The explicit verb may
+# fail loudly (it is the repair path); staging keeps the last-good
+# parent standing through any assembly failure.
+cmd_render_global() {
+	local store="$TASKS_DEV_ROOT/tasks"
+	[[ -d "$store" ]] || diec "$CODE_NO_BOARD" "render: no task store at $store (no slices under it yet; run 'tasks init' inside a project under $TASKS_DEV_ROOT first)"
+	local out
+	out="$(mktemp "$store/$DASHBOARD_NAME.XXXXXX")"
+	arm_tmp_cleanup_trap "$out"
+	assemble_global_dashboard "$store" "$out"
+	acquire_global_lock "$store"
+	mv -f "$out" "$store/$DASHBOARD_NAME"
+	trap - EXIT
+}
+
 # --- header mutation -------------------------------------------------------
 
 # Rewrite the header region placing every "**Key:** ..." line given as
@@ -2395,9 +2799,10 @@ cmd_init() {
 }
 
 cmd_render() {
-	local dir="" project=""
+	local dir="" project="" global=0
 	while (($#)); do
 		case "$1" in
+			--global) global=1; shift ;;
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "render: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
 			--project) [[ $# -ge 2 && "$2" != --* ]] || die "render: --project requires a value"; project="$2"; shift 2 ;;
@@ -2405,6 +2810,11 @@ cmd_render() {
 			*) die "render: unknown argument: $1" ;;
 		esac
 	done
+	if ((global)); then
+		[[ -z "$dir" && -z "$project" ]] || diec "$CODE_USAGE" "render: --global refuses --dir and --project (the global render assembles every slice under the store root; pin nothing)"
+		cmd_render_global
+		return
+	fi
 	local tasks_dir; project_board_pin "$project" "$dir" render; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	render "$tasks_dir"
 }
