@@ -835,6 +835,24 @@ if [[ -n "${TASKS_TEST_CRASH_POINT:-}" ]]; then
 	CRASH_POINT_SECS="$TASKS_TEST_CRASH_POINT"
 fi
 
+# Test-only cadence-hook fault seam: with TASKS_TEST_GLOBAL_FAULT set to
+# assembly, sort, commit, or die (alongside TASKS_DIR, same co-gate as the
+# clock), the cadence hook's named stage fails on the next child write, so
+# the battery can pin every failure shape degrading to the warn boundary
+# with the last-good parent standing and the child exit honest. assembly
+# fails the hook's assembly stage before it runs; sort fails the
+# assembly's per-slice sort step; commit fails the staged commit under
+# the parent lock; die fires a diec exit inside the hook, pinning the
+# die-to-return boundary. Unset: no-op.
+GLOBAL_FAULT=""
+if [[ -n "${TASKS_TEST_GLOBAL_FAULT:-}" ]]; then
+	case "$TASKS_TEST_GLOBAL_FAULT" in
+		assembly|sort|commit|die) GLOBAL_FAULT="$TASKS_TEST_GLOBAL_FAULT" ;;
+		*) die "TASKS_TEST_GLOBAL_FAULT must be assembly, sort, commit, or die, got: $TASKS_TEST_GLOBAL_FAULT" ;;
+	esac
+	[[ -n "${TASKS_DIR:-}" ]] || die "TASKS_TEST_GLOBAL_FAULT is honored only when TASKS_DIR is also exported (test boards set both)"
+fi
+
 now() {
 	if [[ -n "$TEST_CLOCK" ]]; then printf '%s\n' "$TEST_CLOCK"; else date '+%Y-%m-%d %H:%M'; fi
 }
@@ -1781,7 +1799,9 @@ header_of() { awk '/^## /{exit} {print}'; }
 # normalization, lane selection, and the newest-Updated maximum, which is
 # emitted as the final line "7<SORT_SEP><newest>" (ordinal 7 is the
 # latest-updated tag, not a lane). Each file is read up to its first
-# "## " heading, an empty file yielding the bare defaults.
+# "## " heading; a file that is empty or cannot be opened (enumerated
+# but moved, removed, or made unreadable before the read) yields no
+# row, not a bare-defaults row.
 # Explicit character classes and capture-free matching throughout: mawk
 # lacks [[:space:]] and capture arrays, so the program stays inside the
 # gawk/mawk intersection.
@@ -1826,10 +1846,16 @@ assemble_rows() {
 					arch = 1
 				}
 				hdr_reset()
-				while ((getline line < (td file)) > 0) {
+				# Existence-checked read: a file enumerated but moved,
+				# removed, or made unreadable before the read (the
+				# cadence-hook unlocked busy-sibling path) is skipped whole,
+				# so a vanished file never yields a degenerate empty-header
+				# row.
+				if ((getline line < (td file)) <= 0) { close(td file); continue }
+				do {
 					if (line ~ /^## /) break
 					hdr_feed(line)
-				}
+				} while ((getline line < (td file)) > 0)
 				close(td file)
 				name = FLD["Title"]; status = FLD["Status"]; priority = FLD["Priority"]
 				progress = FLD["Progress"]; created = FLD["Created"]; deco = FLD["DecoCreated"]
@@ -1950,7 +1976,10 @@ board_files() { # <tasks_dir> <array-name>
 }
 
 # Rebuild dashboard.md from all task files under the board lock (callers
-# pre-lock via render; direct callers must hold the lock themselves).
+# pre-lock via render; direct callers must hold the lock themselves),
+# then fire the cadence hook (global_render_maybe), which rebuilds the
+# store-root parent when the board is a store slice. The hook never
+# aborts the write it follows.
 render_unlocked() {
 	local tasks_dir="$1"
 	local dash="$tasks_dir/$DASHBOARD_NAME"
@@ -1985,6 +2014,10 @@ render_unlocked() {
 
 	mv -f "$tmp" "$dash"
 	trap - EXIT
+	# The cadence hook runs after the clear, outside the render span: its
+	# staging trap lives inside its own subshell, so the span discipline
+	# above holds and the hook never nests inside or spans a render span.
+	global_render_maybe "$tasks_dir" || warn "the store-root parent rebuild after writing $dash failed (the standing parent is as-of its last good write; 'tasks render --global' repairs it)"
 }
 
 # Fail unless the resolved board directory exists. Unpinned resolution
@@ -2090,6 +2123,25 @@ global_release_snapshots() {
 	for fd in "$@"; do exec {fd}>&-; done
 }
 
+# Try a shared (snapshot) flock on one slice's .lock without blocking,
+# assigning the fd into the caller's variable on success. A busy lock
+# means a writer is mid-flight on that slice, so the cadence hook reads
+# it unlocked instead of waiting: blocking would deadlock hook-vs-hook
+# (two concurrent writers each hold their own board's exclusive lock
+# while their hooks want the sibling's shared lock), and an unlocked
+# read is tear-free under the CLI's own write discipline (task files
+# are mv-committed, an archive move is a single rename, and the
+# assembler's reads are existence-checked), so the missed in-flight
+# write converges on the busy writer's own hook trigger.
+global_try_lock_slice() { # <tasks_dir> <fd-out-var-name>
+	local -n out_fd="$2"
+	local snap_fd
+	exec {snap_fd}>"$1/$LOCK_NAME" || return 1
+	flock -n -s "$snap_fd" || { exec {snap_fd}>&-; return 1; }
+	out_fd="$snap_fd"
+	return 0
+}
+
 # The lane table's two markdown header lines, derived from LANE_HEADERS
 # so the parent's subset tables can never drift from the child format.
 lane_table_header() { # <lane ordinal>
@@ -2117,6 +2169,29 @@ global_enrich_scan() { # <tasks_dir> <files...>
 			na = ENVIRON["AWK_NA"]
 			dp = ENVIRON["AWK_DEFAULT_PRIORITY"]
 			ad = ENVIRON["AWK_ARCHIVE_DIR"]
+			for (argi = 1; argi < ARGC; argi++) {
+				file = ARGV[argi]
+				rel = file
+				if (index(rel, td) == 1) rel = substr(rel, length(td) + 1)
+				arch = (index(rel, ad "/") == 1) ? 1 : 0
+				fb = rel
+				sub(/.*\//, "", fb)
+				nb = fb
+				sub(/\.md$/, "", nb)
+				hdr_reset()
+				# The same existence-checked read assemble_rows runs: a
+				# file enumerated but moved, removed, or made unreadable
+				# before the read (the cadence-hook unlocked busy-sibling
+				# path) is skipped whole, so the pass never dies on the
+				# vanished ARGV entry.
+				if ((getline line < file) <= 0) { close(file); continue }
+				do {
+					if (line ~ /^## /) break
+					hdr_feed(line)
+				} while ((getline line < file) > 0)
+				close(file)
+				emit_record()
+			}
 		}
 		function emit_record(    name, id, created, priority, reason) {
 			name = FLD["Title"]
@@ -2131,25 +2206,6 @@ global_enrich_scan() { # <tasks_dir> <files...>
 			sub(/[ \t\r]+$/, "", reason)
 			print "F" sep rel sep FLD["Status"] sep arch sep FLD["Updated"] sep created sep priority sep reason sep name
 		}
-		FNR == 1 {
-			if (curfile != "" && inhdr) emit_record()
-			curfile = FILENAME
-			rel = curfile
-			if (index(rel, td) == 1) rel = substr(rel, length(td) + 1)
-			arch = (index(rel, ad "/") == 1) ? 1 : 0
-			fb = rel
-			sub(/.*\//, "", fb)
-			nb = fb
-			sub(/\.md$/, "", nb)
-			hdr_reset()
-			inhdr = 1
-		}
-		{
-			if (!inhdr) next
-			if ($0 ~ /^## /) { emit_record(); inhdr = 0; next }
-			hdr_feed($0)
-		}
-		END { if (curfile != "" && inhdr) emit_record() }
 	' "${@/#/$tasks_dir/}"
 }
 
@@ -2347,26 +2403,39 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 # assemble_rows + one LC_ALL=C sort), the enrichment scan, the subset
 # selection, and the composition. The snapshots release before the
 # commit so a writer never waits on the parent lock for assembly time.
-assemble_global_dashboard() { # <store_root> <outfile>
-	local store="$1" out="$2"
+# Every fallible step returns non-zero so the cadence hook's containment
+# boundary can degrade any internal failure to its warn.
+# <held-slice>, when given (the cadence hook's call), names the board
+# whose exclusive lock the CALLER already holds: its snapshot is skipped
+# (matched by lock-file identity, so a symlinked slice whose .lock
+# resolves to the caller's own is covered too) and the board is read
+# under the caller's serialization instead; its sibling snapshots are
+# then taken non-blocking, a busy sibling falling to the unlocked
+# existence-checked read (global_try_lock_slice).
+assemble_global_dashboard() { # <store_root> <outfile> [held-slice]
+	local store="$1" out="$2" held="${3:-}"
 	local slice i
 	local -a slices=()
 	while IFS= read -r slice; do slices+=("$slice"); done < <(structural_slices | LC_ALL=C sort)
 	local aging_cutoff
-	aging_cutoff="$(date -d "@$(( $(date -d "$(now)" +%s) - AGING_DAYS_DEFAULT * 86400 ))" '+%Y-%m-%d %H:%M')"
+	aging_cutoff="$(date -d "@$(( $(date -d "$(now)" +%s) - AGING_DAYS_DEFAULT * 86400 ))" '+%Y-%m-%d %H:%M')" || return 1
+	local held_lock_id=""
+	if [[ -n "$held" ]]; then
+		held_lock_id="$(stat -c '%d:%i' "$store/$held/$LOCK_NAME" 2>/dev/null)" || held_lock_id=""
+	fi
 	local -a rows_t=() enrich_t=()
 	local rows_file enrich_file
 	for slice in "${slices[@]+${slices[@]}}"; do
-		rows_file="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")"
-		enrich_file="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")"
+		rows_file="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
+		enrich_file="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 		rows_t+=("$rows_file")
 		enrich_t+=("$enrich_file")
 	done
 	local spec_t subsets_t aging_t blocked_t
-	spec_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")"
-	subsets_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")"
-	aging_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")"
-	blocked_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")"
+	spec_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
+	subsets_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
+	aging_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
+	blocked_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 	local -a temps=("$out" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t")
 	temps+=("${rows_t[@]+${rows_t[@]}}" "${enrich_t[@]+${enrich_t[@]}}")
 	arm_tmp_cleanup_trap "${temps[@]}"
@@ -2374,38 +2443,60 @@ assemble_global_dashboard() { # <store_root> <outfile>
 	for ((i = 0; i < ${#slices[@]}; i++)); do
 		printf '%s\t%s\t%s\n' "${slices[i]}" "${rows_t[i]}" "${enrich_t[i]}" >>"$spec_t"
 	done
+	# Outcome check, not guard-by-enumeration: the boundary suppresses
+	# errexit, so a failed spec append (ENOSPC) stays silent until here —
+	# a missing or short spec must degrade to the warn instead of letting
+	# compose commit a slice-less parent. The zero-slice store keeps its
+	# header-only parent (compose reads the empty spec as ns=0).
+	if ((${#slices[@]} > 0)); then
+		[[ -s "$spec_t" ]] || return 1
+		[[ "$(wc -l < "$spec_t")" -eq ${#slices[@]} ]] || return 1
+	fi
 	# The snapshot span: shared flock per board covers enumeration plus
-	# reads; the parent lock is never held inside it.
+	# reads; the parent lock is never held inside it. The hook's call
+	# skips its caller-held board (by lock-file identity) and takes the
+	# sibling snapshots non-blocking: a busy sibling is read unlocked
+	# under the existence-checked contract rather than blocked on, since
+	# blocking would deadlock hook-vs-hook (each writer holds its own
+	# exclusive while its hook wants the sibling's shared lock).
 	local -a snap_fds=()
-	local fd
+	local fd slice_lock_id
 	for ((i = 0; i < ${#slices[@]}; i++)); do
 		slice="${slices[i]}"
-		global_lock_slice "$store/$slice" fd
-		snap_fds+=("$fd")
+		slice_lock_id="$(stat -c '%d:%i' "$store/$slice/$LOCK_NAME" 2>/dev/null)" || slice_lock_id=""
+		if [[ -n "$held_lock_id" && "$slice_lock_id" == "$held_lock_id" ]]; then
+			:
+		elif [[ -n "$held" ]]; then
+			global_try_lock_slice "$store/$slice" fd && snap_fds+=("$fd")
+		else
+			global_lock_slice "$store/$slice" fd
+			snap_fds+=("$fd")
+		fi
 		local -a files=()
 		board_files "$store/$slice" files
 		if ((${#files[@]} > 0)); then
 			# assemble_rows reads the caller's tasks_dir for its awk env; set
 			# it to the snapshotted slice for this loop's calls.
 			local tasks_dir="$store/$slice"
-			assemble_rows "${files[@]}" >"${rows_t[i]}"
-			LC_ALL=C sort -o "${rows_t[i]}" "${rows_t[i]}"
-			global_enrich_scan "$store/$slice" "${files[@]}" >"${enrich_t[i]}"
+			assemble_rows "${files[@]}" >"${rows_t[i]}" || return 1
+			if [[ -n "$held" && "$GLOBAL_FAULT" == "sort" ]]; then return 1; fi
+			LC_ALL=C sort -o "${rows_t[i]}" "${rows_t[i]}" || return 1
+			global_enrich_scan "$store/$slice" "${files[@]}" >"${enrich_t[i]}" || return 1
 		fi
 	done
 	global_release_snapshots "${snap_fds[@]+${snap_fds[@]}}"
 	: >"$subsets_t"; : >"$aging_t"; : >"$blocked_t"
 	for ((i = 0; i < ${#slices[@]}; i++)); do
 		[[ -s "${rows_t[i]}" ]] || continue
-		global_select_rows "${slices[i]}" "${rows_t[i]}" "$subsets_t" "$blocked_t"
+		global_select_rows "${slices[i]}" "${rows_t[i]}" "$subsets_t" "$blocked_t" || return 1
 	done
 	for ((i = 0; i < ${#slices[@]}; i++)); do
 		[[ -s "${enrich_t[i]}" ]] || continue
-		global_select_aging "${slices[i]}" "${enrich_t[i]}" "$aging_cutoff" "$aging_t"
+		global_select_aging "${slices[i]}" "${enrich_t[i]}" "$aging_cutoff" "$aging_t" || return 1
 	done
-	LC_ALL=C sort -o "$aging_t" "$aging_t"
-	LC_ALL=C sort -o "$blocked_t" "$blocked_t"
-	global_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$out"
+	LC_ALL=C sort -o "$aging_t" "$aging_t" || return 1
+	LC_ALL=C sort -o "$blocked_t" "$blocked_t" || return 1
+	global_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$out" || return 1
 	rm -f -- "${rows_t[@]+${rows_t[@]}}" "${enrich_t[@]+${enrich_t[@]}}" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t"
 }
 
@@ -2424,6 +2515,69 @@ cmd_render_global() {
 	acquire_global_lock "$store"
 	mv -f "$out" "$store/$DASHBOARD_NAME"
 	trap - EXIT
+}
+
+# The cadence hook: fired once at the end of render_unlocked, after the
+# board commit's trap - EXIT, so every child dashboard write rebuilds
+# the store-root parent within the same invocation. The slice guard
+# canonicalizes both sides (readlink -m, the reserved-name guard's
+# discipline) and fires only when the rendered board's canonical
+# directory is an immediate child of the canonical store root, matching
+# the enumerator's depth rule: boards outside the store stay inert
+# (scratch TASKS_DIR boards never touch the real store root), a depth-2
+# pin inside the store stays inert, and a symlinked slice canonicalizes
+# to its target and fires exactly when that target is an immediate
+# child.
+#
+# Lock ordering invariant: the caller holds the written board's
+# exclusive lock (fd 9) across this hook; the hook takes every other
+# board's shared snapshot WITHOUT the parent lock, then takes the
+# parent lock (fd 8) only for the commit, and no path ever holds the
+# parent lock while reaching for a board lock, so the order is strictly
+# child-or-shared-then-parent and no AB-BA deadlock exists. The written
+# board itself is never re-locked (the caller's exclusive already
+# serializes it; a second flock on the same .lock through another
+# open-file description would deadlock against it), and sibling
+# snapshots are taken non-blocking for the hook-vs-hook twin of that
+# hazard (assemble_global_dashboard's held-slice discipline).
+#
+# Failure containment (warn-and-continue): the child board is already
+# committed when the hook runs, so the assembly and commit run inside a
+# subshell boundary that turns every internal failure and die exit into
+# a non-zero status feeding the caller's || warn — the child verb's
+# exit stays 0 and the staged-temp-plus-single-mv discipline leaves the
+# last-good parent standing. The validate-before-lock writability probe
+# warns without attempting the rebuild. The explicit
+# `tasks render --global` is the repair path and may fail loudly; this
+# hook never fails the write it follows. No recursion: the hook's
+# assembly never re-enters render_unlocked, and `render --global`
+# never routes through render_unlocked, so the hook never re-enters
+# itself.
+global_render_maybe() { # <tasks_dir>: the board render_unlocked just committed
+	local tasks_dir="$1" canon_board
+	canon_board="$(readlink -m "$tasks_dir" 2>/dev/null)" || return 0
+	[[ "$(dirname "$canon_board")" == "$RESERVED_STORE_ROOT_CANON" ]] || return 0
+	local slice="${canon_board##*/}" store_root="$TASKS_DEV_ROOT/tasks"
+	if [[ ! -w "$store_root" ]]; then
+		warn "the store-root parent rebuild after writing $tasks_dir failed (the store root is not writable; the standing parent is as-of its last good write and 'tasks render --global' repairs it)"
+		return 0
+	fi
+	(
+		out="$(mktemp "$store_root/$DASHBOARD_NAME.XXXXXX")" || exit 1
+		arm_tmp_cleanup_trap "$out"
+		if [[ "$GLOBAL_FAULT" == "assembly" ]]; then
+			exit 1
+		elif [[ "$GLOBAL_FAULT" == "die" ]]; then
+			diec "$CODE_NO_BOARD" "the store-root parent rebuild after writing $tasks_dir failed (injected by TASKS_TEST_GLOBAL_FAULT=die)"
+		fi
+		assemble_global_dashboard "$store_root" "$out" "$slice" || exit 1
+		acquire_global_lock "$store_root" || exit 1
+		if [[ "$GLOBAL_FAULT" == "commit" ]]; then
+			exit 1
+		fi
+		mv -f "$out" "$store_root/$DASHBOARD_NAME" || exit 1
+		trap - EXIT
+	) || warn "the store-root parent rebuild after writing $tasks_dir failed (the standing parent is as-of its last good write; 'tasks render --global' repairs it)"
 }
 
 # --- header mutation -------------------------------------------------------

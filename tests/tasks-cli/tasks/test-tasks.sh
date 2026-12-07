@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1570
+EXPECTED_ASSERTIONS=1601
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -7652,6 +7652,169 @@ if ((glob_rc == 0)); then ok "the residue-probe render exits 0"; else bad "the r
 glob_glob_after="$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'tasks-glob.*' | wc -l)"
 assert_eq "a successful global render leaves zero tasks-glob residue" "0" "$((glob_glob_after - glob_glob_before))"
 rm -rf "$glob_root"
+
+section "global dashboard: the cadence hook fires on every child write"
+# Every child write rebuilds the store-root parent within the same
+# invocation, stays inert for boards outside the store and for depth-2
+# pins inside it, degrades every failure shape to the warn with the
+# child exit honest and the last-good parent standing, and never hangs
+# against a concurrently held sibling lock (the hook takes sibling
+# snapshots non-blocking, so a busy sibling is read under the
+# existence-checked contract instead of deadlocking hook-vs-hook).
+# Dedicated dev root and the sanctioned clock seam throughout.
+hook_root="$(mktemp -d)"
+hook_devroot="$hook_root/dev"
+hook_store="$hook_devroot/tasks"
+hook_parent="$hook_store/dashboard.md"
+hook_t() {
+	env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$hook_devroot" "$TASKS_BIN" "$@"
+}
+hook_clock_t() { # <tasks_dir> <clock> <args...>: the CLI clock-pinned on one scratch slice
+	local dir="$1" clock="$2"; shift 2
+	env TASKS_DIR="$dir" TASKS_TEST_CLOCK="$clock" TASKS_DEV_ROOT="$hook_devroot" "$TASKS_BIN" "$@"
+}
+hook_fault_t() { # <tasks_dir> <clock> <fault> <args...>: one faulted child write via the hook seam
+	local dir="$1" clock="$2" fault="$3"; shift 3
+	env TASKS_DIR="$dir" TASKS_TEST_CLOCK="$clock" TASKS_TEST_GLOBAL_FAULT="$fault" TASKS_DEV_ROOT="$hook_devroot" "$TASKS_BIN" "$@"
+}
+hook_timeout_t() { # <tasks_dir> <clock> <args...>: the no-hang form, 20s ceiling
+	local dir="$1" clock="$2"; shift 2
+	timeout 20 env TASKS_DIR="$dir" TASKS_TEST_CLOCK="$clock" TASKS_DEV_ROOT="$hook_devroot" "$TASKS_BIN" "$@"
+}
+hook_render_t() { # render --global with the clock pinned through the seam's global extension
+	env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$hook_devroot" "$TASKS_BIN" render --global
+}
+mkdir -p "$hook_store/alpha" "$hook_store/beta"
+hook_t init --dir "$hook_store/alpha" >/dev/null
+hook_t init --dir "$hook_store/beta" >/dev/null
+hook_f_a1="$(hook_clock_t "$hook_store/alpha" "2026-06-14 10:00" new --id HA-1 --name "Hook Alpha Seed" --priority High)"
+hook_f_b1="$(hook_clock_t "$hook_store/beta" "2026-06-14 11:00" new --id HB-1 --name "Hook Beta Seed")"
+hook_render_t >/dev/null
+
+hook_rc=0
+hook_f_a2="$(hook_clock_t "$hook_store/alpha" "2026-06-14 12:00" new --id HA-2 --name "Hook Alpha Cadence Probe" --priority High)" || hook_rc=$?
+if ((hook_rc == 0)); then ok "a child write on slice alpha exits 0"; else bad "a child write on slice alpha exits 0"; fi
+assert_contains "a write on slice alpha rebuilds the parent with the change visible" "$(cat "$hook_parent")" "HA-2"
+
+hook_rc=0
+hook_f_b2="$(hook_clock_t "$hook_store/beta" "2026-06-14 13:00" new --id HB-2 --name "Hook Beta Cadence Probe" --priority High)" || hook_rc=$?
+if ((hook_rc == 0)); then ok "a child write on slice beta exits 0"; else bad "a child write on slice beta exits 0"; fi
+assert_contains "a write on slice beta rebuilds the parent with the change visible" "$(cat "$hook_parent")" "HB-2"
+
+hook_outside="$hook_root/outside-board"
+mkdir -p "$hook_outside/current"
+hook_before="$(cat "$hook_parent")"
+hook_rc=0
+hook_clock_t "$hook_outside" "2026-06-14 14:00" render >/dev/null 2>&1 || hook_rc=$?
+if ((hook_rc == 0)); then ok "a render on a scratch board outside the store exits 0"; else bad "a render on a scratch board outside the store exits 0"; fi
+assert_eq "a render on a board outside the store triggers no parent write" "$hook_before" "$(cat "$hook_parent")"
+
+mkdir -p "$hook_store/nested/deeper/current"
+hook_before="$(cat "$hook_parent")"
+hook_rc=0
+hook_clock_t "$hook_store/nested/deeper" "2026-06-14 15:00" render >/dev/null 2>&1 || hook_rc=$?
+if ((hook_rc == 0)); then ok "a render on a depth-2 nested pin exits 0"; else bad "a render on a depth-2 nested pin exits 0"; fi
+assert_eq "a depth-2 nested pin inside the store stays inert" "$hook_before" "$(cat "$hook_parent")"
+
+hook_store_mode="$(stat -c %a "$hook_store")"
+hook_before="$(cat "$hook_parent")"
+if ((EUID == 0)); then
+	skip_test "an unwritable store root keeps the child write exit 0 (skipped under root)"
+	skip_test "an unwritable store root degrades the hook to the store-root warning (skipped under root)"
+	skip_test "an unwritable store root leaves the last-good parent standing (skipped under root)"
+else
+	chmod 555 "$hook_store"
+	hook_rc=0
+	hook_err="$(hook_clock_t "$hook_store/alpha" "2026-06-14 16:00" log "$hook_f_a1" "unwritable-root probe" </dev/null 2>&1 >/dev/null)" || hook_rc=$?
+	chmod "$hook_store_mode" "$hook_store"
+	if ((hook_rc == 0)); then ok "an unwritable store root keeps the child write exit 0"; else bad "an unwritable store root keeps the child write exit 0"; fi
+	assert_contains "an unwritable store root degrades the hook to the store-root warning" "$hook_err" "store-root parent rebuild"
+	assert_eq "an unwritable store root leaves the last-good parent standing" "$hook_before" "$(cat "$hook_parent")"
+fi
+
+hook_before="$(cat "$hook_parent")"
+TASKS_TEST_LOCK_HOLD_MS=1500 hook_clock_t "$hook_store/beta" "2026-06-14 17:00" log "$hook_f_b1" "held-lock probe" >/dev/null 2>&1 &
+hook_bg_pid=$!
+hook_rc=0
+hook_timeout_t "$hook_store/alpha" "2026-06-14 17:00" log "$hook_f_a1" "concurrent probe" >/dev/null 2>&1 || hook_rc=$?
+if ((hook_rc == 0)); then ok "a child write completes under a concurrently held sibling lock"; else bad "a child write completes under a concurrently held sibling lock"; fi
+wait "$hook_bg_pid"
+hook_bg_rc=$?
+if ((hook_bg_rc == 0)); then ok "the lock-holding sibling write exits 0"; else bad "the lock-holding sibling write exits 0"; fi
+hook_after="$(cat "$hook_parent")"
+hook_render_t >/dev/null
+assert_eq "the standing parent converges with a fresh render after concurrent writes" "$hook_after" "$(cat "$hook_parent")"
+
+ln -sfn "$hook_store/alpha" "$hook_store/alias"
+hook_rc=0
+hook_timeout_t "$hook_store/alias" "2026-06-14 18:00" new --id HA-3 --name "Hook Alias Probe" --priority High >/dev/null 2>&1 || hook_rc=$?
+if ((hook_rc == 0)); then ok "a write through a symlinked slice path exits 0 without hanging"; else bad "a write through a symlinked slice path exits 0 without hanging"; fi
+assert_contains "a symlinked slice's write rebuilds the parent" "$(cat "$hook_parent")" "HA-3"
+
+hook_fault_probe() { # <fault>: one faulted child write; asserts the three degradation guarantees
+	local fault="$1"
+	hook_before="$(cat "$hook_parent")"
+	hook_rc=0
+	hook_err="$(hook_fault_t "$hook_store/alpha" "2026-06-14 19:00" "$fault" log "$hook_f_a1" "$fault probe" </dev/null 2>&1 >/dev/null)" || hook_rc=$?
+	if ((hook_rc == 0)); then ok "the $fault fault keeps the child write exit 0 post-commit"; else bad "the $fault fault keeps the child write exit 0 post-commit"; fi
+	assert_contains "the $fault fault degrades to the store-root warning" "$hook_err" "store-root parent rebuild"
+	assert_eq "the $fault fault leaves the last-good parent standing" "$hook_before" "$(cat "$hook_parent")"
+}
+hook_fault_probe assembly
+hook_fault_probe sort
+hook_fault_probe commit
+hook_fault_probe die
+
+# The churn pin: a churn loop interleaving archive moves with writes
+# across two slices must emit zero store-root rebuild warnings and
+# converge byte-identical after quiescence (the archive-move interleave
+# the unlocked busy-sibling read invites). The reader-side redness is
+# made deterministic by one hold-window probe inside the loop: while
+# beta parks inside its lock (tree at rest for the hold's span), the
+# harness performs the archive move and marks the moved file unreadable,
+# so alpha's hook then reads a busy sibling carrying a file that
+# enumerates but cannot be opened — the vanish-equivalent the reader
+# must skip whole, and exactly the shape that killed the pre-hardening
+# ARGV reader (gawk fatal, spurious warn).
+hook_churn_err="$hook_root/churn.err"
+: >"$hook_churn_err"
+hook_churn_rc=0
+hook_churn_fodder=()
+for i in 3 4 5 6; do
+	hook_rc=0
+	hook_f="$(hook_clock_t "$hook_store/beta" "2026-06-14 12:0$i" new --id "HB-$i" --name "Hook Beta Churn $i")" || hook_rc=$?
+	((hook_rc == 0)) || hook_churn_rc=1
+	hook_churn_fodder+=("$hook_f")
+	hook_clock_t "$hook_store/beta" "2026-06-14 12:1$i" close "$hook_f" --force >/dev/null 2>&1 || hook_churn_rc=1
+done
+TASKS_TEST_LOCK_HOLD_MS=2000 hook_clock_t "$hook_store/beta" "2026-06-14 20:00" log "$hook_f_b1" "hold probe" >/dev/null 2>>"$hook_churn_err" &
+hook_bg_pid=$!
+sleep 0.4
+mv "$hook_store/beta/current/"HB-2-*.md "$hook_store/beta/archive/"
+chmod 000 "$hook_store/beta/archive/"HB-2-*.md
+hook_clock_t "$hook_store/alpha" "2026-06-14 20:05" log "$hook_f_a1" "busy-sibling probe" >/dev/null 2>>"$hook_churn_err" || hook_churn_rc=1
+chmod 644 "$hook_store/beta/archive/"HB-2-*.md
+wait "$hook_bg_pid" || hook_churn_rc=1
+(
+	for hook_f in "${hook_churn_fodder[@]}"; do
+		hook_clock_t "$hook_store/beta" "2026-06-14 21:00" archive "${hook_f##*/}" >/dev/null 2>>"$hook_churn_err" || hook_churn_rc=1
+	done
+) &
+hook_arch_pid=$!
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+	printf -v hook_clk "2026-06-14 21:%02d" "$i"
+	hook_clock_t "$hook_store/alpha" "$hook_clk" log "$hook_f_a1" "churn interleave $i" >/dev/null 2>>"$hook_churn_err" || hook_churn_rc=1
+done
+wait "$hook_arch_pid" || hook_churn_rc=1
+if ((hook_churn_rc == 0)); then ok "a churn round of interleaved archive moves keeps every child write exit 0"; else bad "a churn round of interleaved archive moves keeps every child write exit 0"; fi
+if (( $(grep -c 'store-root parent rebuild' "$hook_churn_err") == 0 )); then ok "interleaved archive moves across two slices emit zero store-root parent rebuild warnings"; else bad "interleaved archive moves across two slices emit zero store-root parent rebuild warnings"; fi
+hook_clock_t "$hook_store/alpha" "2026-06-15 12:00" log "$hook_f_a1" "convergence write" >/dev/null 2>>"$hook_churn_err" || hook_churn_rc=1
+hook_md5_before="$(md5sum "$hook_parent" | cut -d' ' -f1)"
+hook_render_t >/dev/null 2>&1
+hook_md5_after="$(md5sum "$hook_parent" | cut -d' ' -f1)"
+assert_eq "the parent converges byte-identical with a fresh render after the churn quiesces" "$hook_md5_before" "$hook_md5_after"
+
+rm -rf "$hook_root"
 
 section "harness self-pin controls"
 
