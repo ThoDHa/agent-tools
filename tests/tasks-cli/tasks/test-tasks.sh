@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1731
+EXPECTED_ASSERTIONS=1745
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -8291,6 +8291,47 @@ hook_rc=0
 hook_timeout_t "$hook_store/alias" "2026-06-14 18:00" new --id HA-3 --name "Hook Alias Probe" --priority High >/dev/null 2>&1 || hook_rc=$?
 if ((hook_rc == 0)); then ok "a write through a symlinked slice path exits 0 without hanging"; else bad "a write through a symlinked slice path exits 0 without hanging"; fi
 assert_contains "a symlinked slice's write rebuilds the parent" "$(cat "$hook_parent")" "HA-3"
+
+# The alias family's display pins: the symlinked slice enumerates as its
+# own spelling, so absent a physical-path collapse in the assembly's
+# slice set the parent admits alpha twice and every alpha signal row and
+# count doubles. Structural patterns only (the fixture's task name is
+# "Hook Alias Probe", so the bare word is a false positive), and the
+# single-admission index pin counts both spellings, because the bug adds
+# an alias entry rather than duplicating the alpha entry. The JSON read
+# pins its clock to the fixture's render seam so the aging view stays
+# empty and each task ID's per-signal row count is exact.
+hook_parent_text="$(cat "$hook_parent")"
+hook_alias_idx="$(grep -cF '[alias](alias/dashboard.md)' <<<"$hook_parent_text" || true)"
+hook_alpha_idx="$(grep -cF '[alpha](alpha/dashboard.md)' <<<"$hook_parent_text" || true)"
+assert_eq "the aliased board's index admissions total one across both spellings" "1" "$((hook_alias_idx + hook_alpha_idx))"
+assert_not_contains "no alias-spelled Project cell renders in the parent" "$hook_parent_text" "| alias |"
+assert_not_contains "no alias-prefixed link renders in the parent" "$hook_parent_text" "(alias/"
+assert_eq "the alias-written task's row renders once" "1" "$(grep -c 'HA-3' <<<"$hook_parent_text" || true)"
+assert_eq "the summary's High count counts the aliased board once" "4" "$(grep -oP 'High-priority not started.*\| \K[0-9]+' <<<"$hook_parent_text" || true)"
+hook_json_rc=0
+hook_json="$(hook_clock_t "$hook_store/alpha" "2026-06-15 12:00" dashboard --global --json 2>/dev/null)" || hook_json_rc=$?
+if ((hook_json_rc == 0)); then ok "the JSON read over the alias fixture exits 0"; else bad "the JSON read over the alias fixture exits 0"; fi
+assert_not_contains "no alias attribution renders in the JSON envelope" "$hook_json" '"project":"alias"'
+assert_eq "the JSON envelope's High count counts the aliased board once" "4" "$(grep -oP '"high_priority_not_started":\{"count":\K[0-9]+' <<<"$hook_json" || true)"
+assert_eq "the JSON envelope carries the alias-written task's row once" "1" "$(grep -oP '\{"id":"HA-3"[^}]*\}' <<<"$hook_json" | wc -l)"
+
+# The census pins: the render verb's missing-child warning must census
+# the deduped slice set the parent renders, so the warning names exactly
+# the parent's index links. With alpha's dashboard removed (beta's is
+# rendered first so alpha is the only missing child), the pre-fix raw
+# enumeration warned twice: once for the alias spelling, whose link
+# clause the parent refutes, and once for the canonical target. The
+# deduped census names the canonical target once and never the alias.
+env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$hook_devroot" "$TASKS_BIN" render --dir "$hook_store/beta" >/dev/null
+rm -f "$hook_store/alpha/dashboard.md"
+hook_census_rc=0
+hook_census_err="$(env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$hook_devroot" "$TASKS_BIN" render --global 2>&1 >/dev/null)" || hook_census_rc=$?
+if ((hook_census_rc == 0)); then ok "the census render over the alias fixture exits 0"; else bad "the census render over the alias fixture exits 0"; fi
+assert_eq "the census emits exactly one missing-child warning over the aliased board" "1" "$(grep -c 'dashboard.md but it is absent' <<<"$hook_census_err" || true)"
+assert_contains "the census names the canonical target's dashboard" "$hook_census_err" "links alpha/dashboard.md"
+assert_not_contains "the census names no alias spelling the dedup dropped" "$hook_census_err" "alias/dashboard.md"
+assert_contains "the census's named link is carried by the standing parent's index" "$(cat "$hook_parent")" "[alpha](alpha/dashboard.md)"
 
 hook_fault_probe() { # <fault>: one faulted child write; asserts the three degradation guarantees
 	local fault="$1"
