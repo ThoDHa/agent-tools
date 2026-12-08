@@ -691,8 +691,10 @@ readonly NA="N/A"
 # The aging signal's conservative default threshold in days (the DASH-1
 # decision: one full healthy refresh-cycle margin past the observed
 # 7-day board cycle, calibrated at acceptance against the live
-# distribution). The env seam and the read verb's flag mirror land with
-# the signal-completion unit; the render path reads the constant today.
+# distribution). Every global surface resolves the live threshold
+# through aging_threshold (flag > TASKS_AGING_DAYS env > this default),
+# so the standing parent, the cadence hook's rebuild, and the read
+# verb's views can never disagree on what fires.
 readonly AGING_DAYS_DEFAULT=14
 
 # The bounded default projection's CLI-owned config (ORCH-4-8): the
@@ -1130,6 +1132,23 @@ Commands:
                                        current/, and archive/ (see the board
                                        location paragraph).
   render [--dir DIR] [--project NAME]  Rebuild dashboard.md from the task files (locked).
+  dashboard --global [--json] [--aging-days N]
+                                       Read-only store-wide attention view assembled
+                                       fresh at invocation: never the standing
+                                       dashboard.md (that file is as-of its last
+                                       'tasks render --global'; the read neither
+                                       reads nor writes it, so a stale or corrupted
+                                       standing file never degrades a read). --json
+                                       emits the schema_version 1 global_dashboard
+                                       envelope (a generated stamp, a boards array of
+                                       per-project typed subset rows following the
+                                       list verb's row contract, and the five signals
+                                       with counts and rows). --aging-days overrides
+                                       the aging threshold (flag > TASKS_AGING_DAYS
+                                       env > the 14-day default; malformed values
+                                       refused). --global refuses --dir and
+                                       --project, and an exported TASKS_DIR scopes
+                                       no --global invocation.
   new --id ID --name NAME [opts]       Create a task file with canonical header fields.
                                        opts: --status S (Triage or Ready; a test board
                                        pinning the clock seam may set deeper states)
@@ -2092,6 +2111,28 @@ render() {
 
 # The aging signal's conservative threshold: AGING_DAYS_DEFAULT days.
 
+# The aging threshold's flag > env > default resolution, the stuck
+# verb's seam discipline (stuck_threshold): the one-shot flag value when
+# set, else the TASKS_AGING_DAYS env override when set, else the
+# constant default; both overrides validate as positive integers and
+# refuse rather than silently degrade (a typo must never quietly
+# disable the Aging signal). The read verb passes its --aging-days
+# flag; the render path and the cadence hook pass an empty flag so the
+# ambient env configuration (or the default) resolves for every
+# surface identically.
+aging_threshold() { # <flag-value> <flag-label>
+	local v="${TASKS_AGING_DAYS:-}"
+	if [[ -n "$1" ]]; then
+		[[ "$1" =~ ^[1-9][0-9]*$ ]] || diec "$CODE_USAGE" "$2 must be a positive integer, got: $1"
+		printf '%s\n' "$1"
+	elif [[ -n "$v" ]]; then
+		[[ "$v" =~ ^[1-9][0-9]*$ ]] || die "TASKS_AGING_DAYS must be a positive integer, got: $v"
+		printf '%s\n' "$v"
+	else
+		printf '%s\n' "$AGING_DAYS_DEFAULT"
+	fi
+}
+
 # Acquire the parent (store-root) lock on fd 8 for this process. Never
 # fd 9: acquire_board_lock re-execs fd 9, which would silently drop a
 # caller's child board lock mid-span. Released when the process exits,
@@ -2152,17 +2193,24 @@ lane_table_header() { # <lane ordinal>
 
 # One enrichment pass over a board's task files (the same header-reader
 # fragment the assembler uses): one
-# "F<SORT_SEP><rel><SORT_SEP><status><SORT_SEP><arch><SORT_SEP><updated><SORT_SEP><created><SORT_SEP><priority><SORT_SEP><reason><SORT_SEP><name>"
+# "F<SORT_SEP><rel><SORT_SEP><status><SORT_SEP><arch><SORT_SEP><updated><SORT_SEP><created><SORT_SEP><priority><SORT_SEP><reason><SORT_SEP><name><SORT_SEP><title><SORT_SEP><progress><SORT_SEP><completed><SORT_SEP><duration><SORT_SEP><owner><SORT_SEP><claim_owner>"
 # record per file, feeding the Blocked signal (Status Reason verbatim)
 # and the Aging signal (Updated stamps), and carrying the newest-Updated
 # maximum the parent footer mirrors (the child render's LANE_LATEST
 # convention). The name is the assembler's Task-cell form ("ID: Title",
-# unescaped; the composer escapes it).
+# unescaped; the composer escapes it); the trailing fields are the
+# list verb's typed row-contract values, every one trailing-trimmed to
+# that contract's shapes (Title, Status, Created, Priority, Updated,
+# Progress, Completed, Duration, Owner, plus the claim sidecar's first
+# line), so the JSON envelope's rows follow it from the same single
+# read pass. Appended fields keep the positional indices the human
+# composer and the aging selector read stable.
 global_enrich_scan() { # <tasks_dir> <files...>
 	local tasks_dir="$1"; shift
 	AWK_TASKS_DIR="$tasks_dir" AWK_ARCHIVE_DIR="$ARCHIVE_DIR" \
 		AWK_NA="$NA" AWK_DEFAULT_PRIORITY="$DEFAULT_PRIORITY" \
 		awk "$AWK_ROW_HELPERS$AWK_HEADER_FIELDS"'
+		function trimws(s) { sub(/[ \t\r]+$/, "", s); return s }
 		BEGIN {
 			sep = "\034"
 			td = ENVIRON["AWK_TASKS_DIR"] "/"
@@ -2193,18 +2241,26 @@ global_enrich_scan() { # <tasks_dir> <files...>
 				emit_record()
 			}
 		}
-		function emit_record(    name, id, created, priority, reason) {
+		function emit_record(    name, id, created, priority, reason, title, progress, completed, duration, owner, claim, cl) {
 			name = FLD["Title"]
-			created = FLD["Created"]
-			if (created == "") created = FLD["DecoCreated"]
-			priority = FLD["Priority"]
+			created = trimws(FLD["Created"])
+			if (created == "") created = trimws(FLD["DecoCreated"])
+			priority = trimws(FLD["Priority"])
 			if (priority == "") priority = dp
-			reason = FLD["Status Reason"]
+			reason = trimws(FLD["Status Reason"])
 			id = taskid(fb)
 			if (name == "") name = nb
 			if (id != "") name = id ": " name
-			sub(/[ \t\r]+$/, "", reason)
-			print "F" sep rel sep FLD["Status"] sep arch sep FLD["Updated"] sep created sep priority sep reason sep name
+			title = trimws(FLD["Title"])
+			if (title == "") title = nb
+			progress = trimws(FLD["Progress"])
+			completed = trimws(FLD["Completed"])
+			duration = trimws(FLD["Duration"])
+			owner = trimws(FLD["Owner"])
+			claim = ""
+			while ((getline cl < (file ".claim")) > 0) { claim = trimws(cl); break }
+			close(file ".claim")
+			print "F" sep rel sep trimws(FLD["Status"]) sep arch sep trimws(FLD["Updated"]) sep created sep priority sep reason sep name sep title sep progress sep completed sep duration sep owner sep claim
 		}
 	' "${@/#/$tasks_dir/}"
 }
@@ -2397,6 +2453,145 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 	' /dev/null
 }
 
+# Compose the read verb's JSON envelope from the same intermediates the
+# human composer reads (the spec file, the tagged-subsets file, the
+# sorted aging and Blocked candidates, and the per-slice enrichment
+# files named in the spec): the schema_version 1 envelope with type
+# global_dashboard, a generated stamp (the caller's clock-seam-aware
+# now, so identical inputs, configuration, and evaluation time produce
+# byte-identical output), a boards array of per-project subset tables
+# (in_progress, blocked, high_priority_open), and the five signals with
+# counts and rows. Rows follow the list verb's task_row contract (id,
+# name, file, subdir, lane, status, priority, progress, created,
+# updated, completed, duration, owner, claim_owner); the Blocked and
+# Aging signal rows add their project attribution, while the
+# board-table and high-priority rows carry none yet (attribution for
+# the high-priority rows lands with DASH-1-8, the parent layout
+# revision, per the 2026-12-07 ruling; the board tables' fate is that
+# unit's dispatch's call), and the Blocked signal adds the Status
+# Reason verbatim. Stalled and Unowned debris emit zero counts and empty
+# rows until the signal-completion pass lands their scans, mirroring the
+# human view's placeholders.
+global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> <outfile> <generated-stamp>
+	AWK_SPEC="$1" AWK_SUBSETS="$2" AWK_AGING_IN="$3" AWK_BLOCKED_IN="$4" \
+		AWK_OUT="$5" AWK_GENERATED="$6" AWK_SCHEMA_VERSION="$SCHEMA_VERSION" \
+		AWK_NA="$NA" AWK_DEFAULT_PRIORITY="$DEFAULT_PRIORITY" \
+		AWK_CURRENT_DIR="$CURRENT_DIR" AWK_ARCHIVE_DIR="$ARCHIVE_DIR" \
+		AWK_READY="$STATUS_READY" AWK_IN_PROGRESS="$STATUS_IN_PROGRESS" \
+		AWK_BLOCKED="$STATUS_BLOCKED" AWK_CANCELLED="$STATUS_CANCELLED" \
+		AWK_COMPLETED="$STATUS_COMPLETED" \
+		awk "$AWK_ROW_HELPERS$AWK_JSON_ESCAPE"'
+		BEGIN {
+			sep = "\034"
+			schema = ENVIRON["AWK_SCHEMA_VERSION"]
+			na = ENVIRON["AWK_NA"]
+			cd = ENVIRON["AWK_CURRENT_DIR"]
+			ad = ENVIRON["AWK_ARCHIVE_DIR"]
+			st_ready = ENVIRON["AWK_READY"]; st_ip = ENVIRON["AWK_IN_PROGRESS"]
+			st_blocked = ENVIRON["AWK_BLOCKED"]; st_cancelled = ENVIRON["AWK_CANCELLED"]
+			st_completed = ENVIRON["AWK_COMPLETED"]
+			ns = 0
+			while ((getline line < ENVIRON["AWK_SPEC"]) > 0) {
+				ns++
+				split(line, sf, "\t")
+				sn[ns] = sf[1]
+				efile[ns] = sf[3]
+			}
+			close(ENVIRON["AWK_SPEC"])
+			for (si = 1; si <= ns; si++) {
+				while ((getline line < efile[si]) > 0) {
+					split(line, rf, sep)
+					if (rf[1] != "F") continue
+					key = sn[si] sep rf[2]
+					r_rel[key] = rf[2]; r_status[key] = rf[3]
+					r_updated[key] = rf[5]; r_created[key] = rf[6]; r_priority[key] = rf[7]
+					r_reason[key] = rf[8]; r_title[key] = rf[10]; r_progress[key] = rf[11]
+					r_completed[key] = rf[12]; r_duration[key] = rf[13]
+					r_owner[key] = rf[14]; r_claim[key] = rf[15]
+				}
+				close(efile[si])
+			}
+		}
+		function row_json(key, project, reason,    f, nb, sd, lane, cr, obj) {
+			if (!(key in r_rel)) return ""
+			f = r_rel[key]
+			nb = f
+			sub(/.*\//, "", nb)
+			sd = (index(f, cd "/") == 1) ? cd : ((index(f, ad "/") == 1) ? ad : "")
+			if (sd == ad) lane = "Archive"
+			else if (r_status[key] == st_completed) lane = "Completed"
+			else if (r_status[key] == st_blocked || r_status[key] == st_cancelled) lane = "Blocked/Cancelled"
+			else if (r_status[key] == st_ip) lane = "In Progress"
+			else if (r_status[key] == st_ready) lane = "Ready"
+			else lane = "Triage"
+			cr = (r_created[key] == "") ? na : r_created[key]
+			obj = "{\"id\":" jq(taskid(nb)) ",\"name\":" jq(r_title[key]) ",\"file\":" jq(f) ",\"subdir\":" jq(sd)
+			obj = obj ",\"lane\":" jq(lane) ",\"status\":" jq(r_status[key]) ",\"priority\":" jq(r_priority[key])
+			obj = obj ",\"progress\":" jq(r_progress[key]) ",\"created\":" jq(cr) ",\"updated\":" jq(r_updated[key])
+			obj = obj ",\"completed\":" jq(r_completed[key]) ",\"duration\":" jq(r_duration[key]) ",\"owner\":" jq(r_owner[key])
+			obj = obj ",\"claim_owner\":" jq(r_claim[key])
+			if (project != "") obj = obj ",\"project\":" jq(project)
+			if (reason != "") obj = obj ",\"reason\":" jq(reason)
+			return obj "}"
+		}
+		function slice_index(name,    i) {
+			for (i = 1; i <= ns; i++) if (sn[i] == name) return i
+			return 0
+		}
+		function board_obj(p, ip, bl, hi) {
+			return "{\"project\":" jq(p) ",\"in_progress\":[" ip "],\"blocked\":[" bl "],\"high_priority_open\":[" hi "]}"
+		}
+		END {
+			out = ENVIRON["AWK_OUT"]
+			for (si = 1; si <= ns; si++) { ip[si] = ""; bl[si] = ""; hi[si] = "" }
+			h_all = ""; h_n = 0; b_n = 0
+			while ((getline line < ENVIRON["AWK_SUBSETS"]) > 0) {
+				split(line, tf, sep)
+				si = slice_index(tf[2])
+				if (si == 0) continue
+				rj = row_json(tf[2] sep tf[3], "", "")
+				if (rj == "") continue
+				if (tf[1] == "ip") { ip[si] = ip[si] (ip[si] == "" ? "" : ",") rj }
+				else if (tf[1] == "blocked") { bl[si] = bl[si] (bl[si] == "" ? "" : ",") rj; b_n++ }
+				else {
+					hi[si] = hi[si] (hi[si] == "" ? "" : ",") rj
+					h_all = h_all (h_all == "" ? "" : ",") rj
+					h_n++
+				}
+			}
+			close(ENVIRON["AWK_SUBSETS"])
+			board_json = ""
+			for (si = 1; si <= ns; si++) board_json = board_json (si == 1 ? "" : ",") board_obj(sn[si], ip[si], bl[si], hi[si])
+			b_all = ""; first_b = 1
+			while ((getline line < ENVIRON["AWK_BLOCKED_IN"]) > 0) {
+				split(line, bf, sep)
+				rj = row_json(bf[2] sep bf[3], bf[2], r_reason[bf[2] sep bf[3]])
+				if (rj == "") continue
+				b_all = b_all (first_b ? "" : ",") rj
+				first_b = 0
+			}
+			close(ENVIRON["AWK_BLOCKED_IN"])
+			a_all = ""; first_a = 1; a_n = 0
+			while ((getline line < ENVIRON["AWK_AGING_IN"]) > 0) {
+				split(line, af, sep)
+				rj = row_json(af[2] sep af[3], af[2], "")
+				if (rj == "") continue
+				a_all = a_all (first_a ? "" : ",") rj
+				first_a = 0
+				a_n++
+			}
+			close(ENVIRON["AWK_AGING_IN"])
+			printf "%s", "{\"schema_version\":" schema ",\"type\":\"global_dashboard\",\"generated\":" jq(ENVIRON["AWK_GENERATED"]) ",\"boards\":[" board_json "],\"signals\":{" > out
+			printf "%s", "\"high_priority_not_started\":{\"count\":" h_n ",\"rows\":[" h_all "]}," > out
+			printf "%s", "\"blocked\":{\"count\":" b_n ",\"rows\":[" b_all "]}," > out
+			printf "%s", "\"stalled\":{\"count\":0,\"rows\":[]}," > out
+			printf "%s", "\"aging\":{\"count\":" a_n ",\"rows\":[" a_all "]}," > out
+			printf "%s", "\"unowned_debris\":{\"count\":0,\"rows\":[]}}}" > out
+			printf "%s", "\n" > out
+		}
+	' /dev/null
+}
+
 # Assemble the parent document for the store root into <outfile>: the
 # structural slice sweep, the per-board shared-flock snapshots covering
 # enumeration and reads, the per-board rows assembly (board_files +
@@ -2412,13 +2607,18 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 # under the caller's serialization instead; its sibling snapshots are
 # then taken non-blocking, a busy sibling falling to the unlocked
 # existence-checked read (global_try_lock_slice).
-assemble_global_dashboard() { # <store_root> <outfile> [held-slice]
-	local store="$1" out="$2" held="${3:-}"
+# <aging-days> overrides the Aging cutoff's threshold (the caller's
+# aging_threshold resolution; the default keeps the constant), and
+# <json-out>, when given, receives the schema_version 1 envelope
+# instead of the human document (both composers read the same
+# intermediates, so the forms cannot drift).
+assemble_global_dashboard() { # <store_root> <outfile> [held-slice] [aging-days] [json-out]
+	local store="$1" out="$2" held="${3:-}" aging_days="${4:-$AGING_DAYS_DEFAULT}" json_out="${5:-}"
 	local slice i
 	local -a slices=()
 	while IFS= read -r slice; do slices+=("$slice"); done < <(structural_slices | LC_ALL=C sort)
 	local aging_cutoff
-	aging_cutoff="$(date -d "@$(( $(date -d "$(now)" +%s) - AGING_DAYS_DEFAULT * 86400 ))" '+%Y-%m-%d %H:%M')" || return 1
+	aging_cutoff="$(date -d "@$(( $(date -d "$(now)" +%s) - aging_days * 86400 ))" '+%Y-%m-%d %H:%M')" || return 1
 	local held_lock_id=""
 	if [[ -n "$held" ]]; then
 		held_lock_id="$(stat -c '%d:%i' "$store/$held/$LOCK_NAME" 2>/dev/null)" || held_lock_id=""
@@ -2438,6 +2638,7 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice]
 	blocked_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 	local -a temps=("$out" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t")
 	temps+=("${rows_t[@]+${rows_t[@]}}" "${enrich_t[@]+${enrich_t[@]}}")
+	if [[ -n "$json_out" ]]; then temps+=("$json_out"); fi
 	arm_tmp_cleanup_trap "${temps[@]}"
 	: >"$spec_t"
 	for ((i = 0; i < ${#slices[@]}; i++)); do
@@ -2458,7 +2659,11 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice]
 	# sibling snapshots non-blocking: a busy sibling is read unlocked
 	# under the existence-checked contract rather than blocked on, since
 	# blocking would deadlock hook-vs-hook (each writer holds its own
-	# exclusive while its hook wants the sibling's shared lock).
+	# exclusive while its hook wants the sibling's shared lock). The read
+	# path (no held board) skips a slice carrying no .lock sidecar (a
+	# hand-created structural slice) entirely: locking would create the
+	# missing file, and a read writes nothing, so the slice is read
+	# unlocked under the same existence-checked contract.
 	local -a snap_fds=()
 	local fd slice_lock_id
 	for ((i = 0; i < ${#slices[@]}; i++)); do
@@ -2468,6 +2673,8 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice]
 			:
 		elif [[ -n "$held" ]]; then
 			global_try_lock_slice "$store/$slice" fd && snap_fds+=("$fd")
+		elif [[ -z "$slice_lock_id" ]]; then
+			: # lockless slice: read unlocked; locking would create the sidecar a read must not write
 		else
 			global_lock_slice "$store/$slice" fd
 			snap_fds+=("$fd")
@@ -2496,7 +2703,15 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice]
 	done
 	LC_ALL=C sort -o "$aging_t" "$aging_t" || return 1
 	LC_ALL=C sort -o "$blocked_t" "$blocked_t" || return 1
-	global_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$out" || return 1
+	# The JSON mode swaps the composer: the envelope reads the same
+	# intermediates (spec, tagged subsets, sorted aging and Blocked
+	# candidates) the human document does, so the two forms can never
+	# drift on selection or order; the human outfile stays untouched.
+	if [[ -n "$json_out" ]]; then
+		global_json_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$json_out" "$(now)" || return 1
+	else
+		global_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$out" || return 1
+	fi
 	rm -f -- "${rows_t[@]+${rows_t[@]}}" "${enrich_t[@]+${enrich_t[@]}}" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t"
 }
 
@@ -2508,13 +2723,47 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice]
 cmd_render_global() {
 	local store="$TASKS_DEV_ROOT/tasks"
 	[[ -d "$store" ]] || diec "$CODE_NO_BOARD" "render: no task store at $store (no slices under it yet; run 'tasks init' inside a project under $TASKS_DEV_ROOT first)"
-	local out
+	local out aging
+	aging="$(aging_threshold "" "render: --aging-days")"
 	out="$(mktemp "$store/$DASHBOARD_NAME.XXXXXX")"
 	arm_tmp_cleanup_trap "$out"
-	assemble_global_dashboard "$store" "$out"
+	assemble_global_dashboard "$store" "$out" "" "$aging"
 	acquire_global_lock "$store"
 	mv -f "$out" "$store/$DASHBOARD_NAME"
 	trap - EXIT
+}
+
+# The read path behind `tasks dashboard --global`: the same assembly
+# core the write path uses, staged to temps and printed, never
+# committed. The freshness contract: the standing parent is as-of its
+# last successful render, and this verb always assembles fresh, so a
+# missing, stale, or corrupted standing file never degrades a read and
+# no read ever repairs or writes it. The shared-flock snapshots (never
+# the parent lock, never an exclusive board lock) are the read's
+# consistency per the defined-consistency contract; a read of a
+# snapshotless store is the empty-store shape.
+cmd_dashboard_global() { # <json> <aging-days>
+	local json="$1" aging_days="$2"
+	local store="$TASKS_DEV_ROOT/tasks"
+	[[ -d "$store" ]] || diec "$CODE_NO_BOARD" "dashboard: no task store at $store (no slices under it yet; run 'tasks init' inside a project under $TASKS_DEV_ROOT first)"
+	local aging
+	aging="$(aging_threshold "$aging_days" "dashboard: --aging-days")"
+	local out json_out=""
+	out="$(mktemp "${TMPDIR:-/tmp}/tasks-dash.XXXXXX")"
+	if ((json)); then
+		json_out="$(mktemp "${TMPDIR:-/tmp}/tasks-dash.XXXXXX")"
+		arm_tmp_cleanup_trap "$out" "$json_out"
+	else
+		arm_tmp_cleanup_trap "$out"
+	fi
+	assemble_global_dashboard "$store" "$out" "" "$aging" "$json_out"
+	if ((json)); then
+		cat "$json_out"
+	else
+		cat "$out"
+	fi
+	trap - EXIT
+	rm -f "$out" "${json_out:-}"
 }
 
 # The cadence hook: fired once at the end of render_unlocked, after the
@@ -2570,7 +2819,8 @@ global_render_maybe() { # <tasks_dir>: the board render_unlocked just committed
 		elif [[ "$GLOBAL_FAULT" == "die" ]]; then
 			diec "$CODE_NO_BOARD" "the store-root parent rebuild after writing $tasks_dir failed (injected by TASKS_TEST_GLOBAL_FAULT=die)"
 		fi
-		assemble_global_dashboard "$store_root" "$out" "$slice" || exit 1
+		assembled_threshold="$(aging_threshold "" "hook: --aging-days")" || exit 1
+		assemble_global_dashboard "$store_root" "$out" "$slice" "$assembled_threshold" || exit 1
 		acquire_global_lock "$store_root" || exit 1
 		if [[ "$GLOBAL_FAULT" == "commit" ]]; then
 			exit 1
@@ -2971,6 +3221,35 @@ cmd_render() {
 	fi
 	local tasks_dir; project_board_pin "$project" "$dir" render; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	render "$tasks_dir"
+}
+
+# The read verb: the sanctioned store-wide attention view. Without
+# --global the verb refuses by name (the store-wide view is its only
+# surface; per-board dashboards belong to 'tasks render'); --global
+# combined with --dir or --project mirrors the render verb's refusal
+# (the global view scopes every slice and takes no board pin), and an
+# exported TASKS_DIR is simply ignored (it scopes no --global
+# invocation). Read-only throughout: no board resolution, no parent
+# lock, no write of any kind; the assembly prints from staged temps that
+# die with the invocation.
+cmd_dashboard() {
+	local dir="" project="" global=0 json=0 aging_days=""
+	while (($#)); do
+		case "$1" in
+			--global) global=1; shift ;;
+			--json) json=1; shift ;;
+			--aging-days) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "dashboard: --aging-days requires a value"; aging_days="$2"; shift 2 ;;
+			--aging-days=*) aging_days="${1#*=}"; shift ;;
+			--dir) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "dashboard: --dir requires a value"; dir="$2"; shift 2 ;;
+			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "dashboard: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
+			*) diec "$CODE_USAGE" "dashboard: unknown argument: $1" ;;
+		esac
+	done
+	((global)) || diec "$CODE_USAGE" "dashboard: usage: tasks dashboard --global [--json] [--aging-days N] (the sanctioned store-wide read; per-board dashboards are written by 'tasks render')"
+	[[ -z "$dir" && -z "$project" ]] || diec "$CODE_USAGE" "dashboard: --global refuses --dir and --project (the global dashboard read assembles every slice under the store root; pin nothing)"
+	cmd_dashboard_global "$json" "$aging_days"
 }
 
 cmd_new() {
@@ -8264,6 +8543,7 @@ main() {
 	case "$cmd" in
 		init) cmd_init "$@" ;;
 		render) cmd_render "$@" ;;
+		dashboard) cmd_dashboard "$@" ;;
 		new) cmd_new "$@" ;;
 		set) cmd_set "$@" ;;
 		claim) cmd_claim "$@" ;;

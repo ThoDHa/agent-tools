@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1601
+EXPECTED_ASSERTIONS=1663
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -7652,6 +7652,227 @@ if ((glob_rc == 0)); then ok "the residue-probe render exits 0"; else bad "the r
 glob_glob_after="$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'tasks-glob.*' | wc -l)"
 assert_eq "a successful global render leaves zero tasks-glob residue" "0" "$((glob_glob_after - glob_glob_before))"
 rm -rf "$glob_root"
+
+section "global dashboard read verb: the human view is fresh and read-only"
+# The read verb prints a fresh in-memory assembly (the board_walk preview
+# convention): never the standing file, never a parent write, no parent
+# lock. A pinned clock arms on the --global invocation without TASKS_DIR
+# (the seam's global extension), so the fresh assembly byte-matches a
+# fresh render --global and the freshness pin (a corrupted standing file
+# never degrades the read) is exact. A dedicated scratch store mirrors the
+# glob_* fixture discipline.
+read_root="$(mktemp -d)"
+read_devroot="$read_root/dev"
+read_store="$read_devroot/tasks"
+read_t() {
+	env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$read_devroot" "$TASKS_BIN" "$@"
+}
+read_clock_t() { # <tasks_dir> <clock> <args...>: the CLI clock-pinned on one scratch slice
+	local dir="$1" clock="$2"; shift 2
+	env TASKS_DIR="$dir" TASKS_TEST_CLOCK="$clock" TASKS_DEV_ROOT="$read_devroot" "$TASKS_BIN" "$@"
+}
+read_dash_t() { # dashboard --global with the clock pinned through the seam's global extension
+	env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$read_devroot" "$TASKS_BIN" dashboard --global
+}
+read_json_t() { # the JSON form under the same pinned clock
+	env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$read_devroot" "$TASKS_BIN" dashboard --global --json "$@"
+}
+read_render_t() { # render --global under the same pinned clock
+	env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$read_devroot" "$TASKS_BIN" render --global
+}
+mkdir -p "$read_store/alpha" "$read_store/beta" "$read_store/gamma"
+read_t init --dir "$read_store/alpha" >/dev/null
+read_t init --dir "$read_store/beta" >/dev/null
+read_t init --dir "$read_store/gamma" >/dev/null
+f_ral1="$(read_clock_t "$read_store/alpha" "2026-06-14 10:00" new --id AL-1 --name "Read Alpha In Progress" --status "In Progress" --priority High)"
+read_clock_t "$read_store/alpha" "2026-06-14 10:00" set "$f_ral1" Progress=40% >/dev/null
+f_ral2="$(read_clock_t "$read_store/alpha" "2026-06-10 09:00" new --id AL-2 --name "Read Alpha Blocked")"
+read_clock_t "$read_store/alpha" "2026-06-10 09:00" set "$f_ral2" Status=Blocked "Status Reason=waiting on the upstream contract" >/dev/null
+f_ral3="$(read_clock_t "$read_store/alpha" "2026-06-13 08:00" new --id AL-3 --name "Read Alpha High Triage" --priority High)"
+f_ral5="$(read_clock_t "$read_store/alpha" "2026-05-01 09:00" new --id AL-5 --name "Read Alpha Aged" --priority Low)"
+f_ral6="$(read_clock_t "$read_store/alpha" "2026-06-11 08:00" new --id AL-6 --name "Read Alpha Cancelled")"
+read_clock_t "$read_store/alpha" "2026-06-11 08:00" set "$f_ral6" Status=Cancelled "Status Reason=obsolete approach" >/dev/null
+f_rbe1="$(read_clock_t "$read_store/beta" "2026-06-12 10:00" new --id BE-1 --name "Read Beta High Ready" --status Ready --priority High)"
+f_rbe2="$(read_clock_t "$read_store/beta" "2026-06-14 11:00" new --id BE-2 --name "Read Beta In Progress" --status "In Progress")"
+f_rbe3="$(read_clock_t "$read_store/beta" "2026-05-10 08:00" new --id BE-3 --name "Read Beta Old Blocked")"
+read_clock_t "$read_store/beta" "2026-05-10 08:00" set "$f_rbe3" Status=Blocked "Status Reason=stale upstream contract" >/dev/null
+read_rc=0
+read_dash_t >"$read_root/read.out" 2>/dev/null || read_rc=$?
+if ((read_rc == 0)); then ok "a pinned clock arms on a --global dashboard read without TASKS_DIR"; else bad "a pinned clock arms on a --global dashboard read without TASKS_DIR"; fi
+cp "$read_root/read.out" "$read_root/read.fresh"
+read_rc=0
+read_render_t >/dev/null 2>&1 || read_rc=$?
+if ((read_rc == 0)); then ok "the baseline render --global exits 0"; else bad "the baseline render --global exits 0"; fi
+assert_eq "the read's output byte-matches a fresh render --global" "$(cat "$read_store/dashboard.md")" "$(cat "$read_root/read.out")"
+printf 'CORRUPTED STANDING PARENT\n' >"$read_store/dashboard.md"
+read_rc=0
+read_dash_t >"$read_root/read.out" 2>/dev/null || read_rc=$?
+if ((read_rc == 0)); then ok "a read against a corrupted standing parent exits 0"; else bad "a read against a corrupted standing parent exits 0"; fi
+assert_eq "the corrupted standing parent never degrades the read" "$(cat "$read_root/read.out")" "$(cat "$read_root/read.fresh")"
+assert_eq "the read leaves the corrupted standing parent untouched (no repair write)" "CORRUPTED STANDING PARENT" "$(cat "$read_store/dashboard.md")"
+rm -f "$read_store/dashboard.md"
+read_rc=0
+read_dash_t >"$read_root/read.out" 2>/dev/null || read_rc=$?
+if ((read_rc == 0)); then ok "a read with no standing parent exits 0"; else bad "a read with no standing parent exits 0"; fi
+assert_contains "the read assembles fresh with no standing parent present" "$(cat "$read_root/read.out")" "# Global Task Dashboard"
+[[ -e "$read_store/dashboard.md" ]] && bad "the read leaves no standing parent behind" || ok "the read leaves no standing parent behind"
+read_rc=0
+read_out="$(env TASKS_DIR="$read_store/alpha" TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$read_devroot" "$TASKS_BIN" dashboard --global 2>/dev/null)" || read_rc=$?
+if ((read_rc == 0)); then ok "a --global read exits 0 with TASKS_DIR exported"; else bad "a --global read exits 0 with TASKS_DIR exported"; fi
+assert_contains "an exported TASKS_DIR does not scope a --global read" "$read_out" "## beta"
+
+section "global dashboard read verb: the JSON envelope shape"
+# --json emits the schema_version 1 envelope: type global_dashboard, a
+# generated stamp following the clock seam, a boards array of per-project
+# typed subset rows following the list verb's row contract, and the five
+# signals with counts and rows. The generated stamp rides the pinned
+# clock, so two reads at one evaluation time are byte-identical.
+read_rc=0
+read_json="$(read_json_t 2>/dev/null)" || read_rc=$?
+if ((read_rc == 0)); then ok "a --global --json read exits 0"; else bad "a --global --json read exits 0"; fi
+assert_contains "the JSON envelope carries schema_version 1 and the global_dashboard type" "$read_json" '"schema_version":1,"type":"global_dashboard"'
+assert_contains "the generated stamp follows the pinned clock" "$read_json" '"generated":"2026-06-15 12:00"'
+read_parse_rc=0
+if command -v python3 >/dev/null 2>&1; then
+	printf '%s\n' "$read_json" | python3 -c 'import json, sys; json.load(sys.stdin)' 2>/dev/null || read_parse_rc=1
+elif command -v jq >/dev/null 2>&1; then
+	printf '%s\n' "$read_json" | jq -e . >/dev/null 2>&1 || read_parse_rc=1
+else
+	read_parse_rc=1
+fi
+if ((read_parse_rc == 0)); then ok "the envelope parses as one complete JSON document"; else bad "the envelope parses as one complete JSON document"; fi
+assert_contains "the boards array names the alpha project" "$read_json" '"project":"alpha"'
+assert_contains "the boards array names the beta project" "$read_json" '"project":"beta"'
+assert_contains "a slice with no subset rows still emits its board object with empty tables" "$read_json" '"project":"gamma","in_progress":[],"blocked":[],"high_priority_open":[]'
+read_al1="$(grep -oP '\{"id":"AL-1"[^}]*\}' <<<"$read_json" | head -1)"
+assert_eq "the alpha In Progress row carries the list row contract's typed fields" '{"id":"AL-1","name":"Read Alpha In Progress","file":"current/AL-1-20260614-1000-read-alpha-in-progress.md","subdir":"current","lane":"In Progress","status":"In Progress","priority":"High","progress":"40%","created":"2026-06-14 10:00","updated":"2026-06-14 10:00","completed":"","duration":"","owner":"","claim_owner":""}' "$read_al1"
+assert_contains "the alpha blocked table carries AL-2" "$read_json" '"id":"AL-2","name":"Read Alpha Blocked"'
+assert_contains "the alpha high-priority table carries the Triage High row" "$read_json" '"id":"AL-3","name":"Read Alpha High Triage"'
+assert_contains "the high-priority table row carries its lane and priority typed" "$read_json" '"lane":"Triage","status":"Triage","priority":"High","progress":"0%","created":"2026-06-13 08:00"'
+assert_contains "the beta high-priority table carries the Ready High row" "$read_json" '"id":"BE-1","name":"Read Beta High Ready"'
+assert_contains "the beta In Progress table carries BE-2" "$read_json" '"id":"BE-2","name":"Read Beta In Progress"'
+assert_contains "the beta blocked table carries BE-3" "$read_json" '"id":"BE-3","name":"Read Beta Old Blocked"'
+assert_contains "the blocked signal rows carry the first Status Reason verbatim" "$read_json" '"reason":"waiting on the upstream contract"'
+assert_contains "the blocked signal rows carry the second Status Reason verbatim" "$read_json" '"reason":"stale upstream contract"'
+assert_contains "the aging signal carries the aged alpha fixture" "$read_json" '"id":"AL-5"'
+read_aging_ids="$(printf '%s\n' "$read_json" | python3 -c 'import json, sys; d=json.load(sys.stdin); print(" ".join(r["id"] for r in d["signals"]["aging"]["rows"]))' 2>/dev/null)"
+assert_eq "the aging signal orders oldest Updated first" "AL-5 BE-3" "$read_aging_ids"
+read_al5="$(grep -oP '\{"id":"AL-5"[^}]*\}' <<<"$read_json" | head -1)"
+assert_eq "the aging row carries the typed fields plus its project attribution" '{"id":"AL-5","name":"Read Alpha Aged","file":"current/AL-5-20260501-0900-read-alpha-aged.md","subdir":"current","lane":"Triage","status":"Triage","priority":"Low","progress":"0%","created":"2026-05-01 09:00","updated":"2026-05-01 09:00","completed":"","duration":"","owner":"","claim_owner":"","project":"alpha"}' "$read_al5"
+assert_contains "the summary high-priority count matches the view" "$read_json" '"high_priority_not_started":{"count":2'
+assert_contains "the summary blocked count matches the view" "$read_json" '"blocked":{"count":2'
+assert_contains "the summary stalled count reads zero with no rows" "$read_json" '"stalled":{"count":0,"rows":[]}'
+assert_contains "the summary aging count matches the view" "$read_json" '"aging":{"count":2'
+assert_contains "the summary debris count reads zero with no rows" "$read_json" '"unowned_debris":{"count":0,"rows":[]}'
+assert_not_contains "the Cancelled fixture is excluded from the JSON" "$read_json" '"id":"AL-6"'
+read_rc=0
+read_json2="$(read_json_t 2>/dev/null)" || read_rc=$?
+if ((read_rc == 0)); then ok "the second pinned JSON read exits 0"; else bad "the second pinned JSON read exits 0"; fi
+assert_eq "two pinned-clock JSON reads are byte-identical (idempotency)" "$read_json" "$read_json2"
+
+section "global dashboard read verb: the aging seam and flag conflicts"
+# The aging threshold resolves flag > TASKS_AGING_DAYS env > the 14-day
+# default (the stuck verb's seam discipline); malformed values are
+# refused loudly, and the --global/--dir and --global/--project
+# conflicts mirror the render verb's refusals.
+read_rc=0
+read_old="$(read_json_t --aging-days 9999 2>/dev/null)" || read_rc=$?
+if ((read_rc == 0)); then ok "a --aging-days flag override exits 0"; else bad "a --aging-days flag override exits 0"; fi
+assert_contains "the flag override over the default empties the aging signal" "$read_old" '"aging":{"count":0,"rows":[]}'
+read_rc=0
+read_envold="$(env -u TASKS_DIR TASKS_AGING_DAYS=9999 TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$read_devroot" "$TASKS_BIN" dashboard --global --json 2>/dev/null)" || read_rc=$?
+if ((read_rc == 0)); then ok "a TASKS_AGING_DAYS env override exits 0"; else bad "a TASKS_AGING_DAYS env override exits 0"; fi
+assert_contains "the env override over the default empties the aging signal" "$read_envold" '"aging":{"count":0,"rows":[]}'
+read_rc=0
+read_both="$(env -u TASKS_DIR TASKS_AGING_DAYS=9999 TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$read_devroot" "$TASKS_BIN" dashboard --global --json --aging-days 1 2>/dev/null)" || read_rc=$?
+if ((read_rc == 0)); then ok "a flag and env override together exit 0"; else bad "a flag and env override together exit 0"; fi
+assert_contains "the flag wins over the env override (a one-day cutoff flags the fresh rows too)" "$read_both" '"aging":{"count":7'
+read_rc=0
+read_err="$(read_t dashboard --global --json --aging-days abc 2>&1 >/dev/null)" || read_rc=$?
+if ((read_rc != 0)); then ok "a malformed --aging-days value is refused"; else bad "a malformed --aging-days value is refused"; fi
+assert_contains "the malformed flag refusal is USAGE-coded" "$read_err" "(code: USAGE)"
+read_rc=0
+read_err="$(read_t dashboard --global --json --aging-days 0 2>&1 >/dev/null)" || read_rc=$?
+if ((read_rc != 0)); then ok "a zero --aging-days value is refused (the threshold is a positive integer)"; else bad "a zero --aging-days value is refused (the threshold is a positive integer)"; fi
+read_rc=0
+read_err="$(env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$read_devroot" TASKS_AGING_DAYS=abc "$TASKS_BIN" dashboard --global 2>&1 >/dev/null)" || read_rc=$?
+if ((read_rc != 0)); then ok "a malformed TASKS_AGING_DAYS value is refused"; else bad "a malformed TASKS_AGING_DAYS value is refused"; fi
+assert_contains "the malformed env refusal names the seam" "$read_err" "TASKS_AGING_DAYS must be a positive integer"
+read_rc=0
+read_err="$(read_t dashboard --global --json --aging-days 2>&1 >/dev/null)" || read_rc=$?
+if ((read_rc != 0)); then ok "--aging-days without a value is refused"; else bad "--aging-days without a value is refused"; fi
+read_rc=0
+read_err="$(read_t dashboard --global --dir "$read_store/alpha" 2>&1 >/dev/null)" || read_rc=$?
+if ((read_rc != 0)); then ok "dashboard --global refuses --dir"; else bad "dashboard --global refuses --dir"; fi
+assert_contains "the dashboard --global/--dir refusal is USAGE-coded" "$read_err" "(code: USAGE)"
+read_rc=0
+read_err="$(read_t dashboard --global --project alpha 2>&1 >/dev/null)" || read_rc=$?
+if ((read_rc != 0)); then ok "dashboard --global refuses --project"; else bad "dashboard --global refuses --project"; fi
+assert_contains "the dashboard --global/--project refusal is USAGE-coded" "$read_err" "(code: USAGE)"
+refuse "a bare dashboard invocation without --global is refused"
+read_err="$(t dashboard 2>&1 >/dev/null)"
+assert_contains "the bare-dashboard refusal names the --global form" "$read_err" "dashboard --global"
+read_rc=0
+read_err="$(read_t dashboard --global --bogus 2>&1 >/dev/null)" || read_rc=$?
+if ((read_rc != 0)); then ok "an unknown dashboard argument is refused"; else bad "an unknown dashboard argument is refused"; fi
+
+section "global dashboard read verb: the lockless slice discipline"
+# A hand-created slice (a directory carrying the structural current/
+# layout without tasks init, which the enumerator deliberately
+# embraces) carries no .lock sidecar; the read verb snapshots it
+# without locking, so a read never materializes state on any slice
+# shape. The unlocked read runs under the same existence-checked
+# contract the hook's busy-sibling fallback uses.
+mkdir -p "$read_store/delta/current"
+cat >"$read_store/delta/current/DL-1-20260610-0800-delta-lockless-row.md" <<'EOF'
+# Task: Delta Lockless Row
+
+**Status:** In Progress
+**Priority:** Medium
+**Progress:** 0%
+**Created:** 2026-06-10 08:00
+**Updated:** 2026-06-10 08:00
+
+## Objective
+EOF
+read_rc=0
+read_dash_t >"$read_root/read.lockless" 2>/dev/null || read_rc=$?
+if ((read_rc == 0)); then ok "a --global read over a lockless slice exits 0"; else bad "a --global read over a lockless slice exits 0"; fi
+assert_contains "the lockless slice's row still renders in the read" "$(cat "$read_root/read.lockless")" "Delta Lockless Row"
+if [[ -e "$read_store/delta/.lock" ]]; then bad "a lockless slice read leaves no .lock behind"; else ok "a lockless slice read leaves no .lock behind"; fi
+
+section "global dashboard read verb: the JSON row fields match the list verb's trimmed shapes"
+# Hand-edited headers can carry stray trailing whitespace; the list
+# verb trims every typed row field before emitting, and the read
+# verb's JSON rows follow that contract from the same enrichment pass.
+# The padded fixture pins the trailing-space forms of the four fields
+# the trim consolidation had left raw: status, updated, created,
+# priority. The padded Status drops the row to the Triage ordinal:
+# no lane equality matches it, and the lane pass's ordinal-7 skip
+# covers only the newest-Updated footer record, so the row itself is
+# not skipped. Selection is two-factor: the padded Priority then
+# fails that lane's exact-equality High-tag check, so the row is
+# tagged into no subset table and never enters the boards array.
+# The padded fields reach the envelope through the aging signal (the
+# one surface that reads the enrichment record directly), whose
+# Updated is pinned old enough to clear the default cutoff.
+cat >"$read_store/delta/current/DE-1-20260611-0800-delta-padded-row.md" <<'EOF'
+# Task: Delta Padded Row
+
+**Status:** In Progress 
+**Priority:** High 
+**Created:** 2026-06-11 08:00 
+**Updated:** 2026-05-20 08:00 
+**Progress:** 0%
+
+## Objective
+EOF
+read_rc=0
+read_padded="$(read_json_t 2>/dev/null)" || read_rc=$?
+if ((read_rc == 0)); then ok "the JSON read over the padded fixture exits 0"; else bad "the JSON read over the padded fixture exits 0"; fi
+read_padded_row="$(grep -oP '\{"id":"DE-1"[^}]*\}' <<<"$read_padded" | head -1)"
+assert_eq "the padded row's JSON fields match the list verb's trimmed shapes exactly" '{"id":"DE-1","name":"Delta Padded Row","file":"current/DE-1-20260611-0800-delta-padded-row.md","subdir":"current","lane":"In Progress","status":"In Progress","priority":"High","progress":"0%","created":"2026-06-11 08:00","updated":"2026-05-20 08:00","completed":"","duration":"","owner":"","claim_owner":"","project":"delta"}' "$read_padded_row"
+rm -rf "$read_root"
 
 section "global dashboard: the cadence hook fires on every child write"
 # Every child write rebuilds the store-root parent within the same
