@@ -1140,10 +1140,11 @@ Commands:
                                        reads nor writes it, so a stale or corrupted
                                        standing file never degrades a read). --json
                                        emits the schema_version 1 global_dashboard
-                                       envelope (a generated stamp, a boards array of
-                                       per-project typed subset rows following the
-                                       list verb's row contract, and the five signals
-                                       with counts and rows). --aging-days overrides
+                                       envelope (a generated stamp, a projects array
+                                       of per-project index entries — each project's
+                                       name and its dashboard.md link — and the five
+                                       signals with counts and rows, every signal row
+                                       carrying its project attribution). --aging-days overrides
                                        the aging threshold (flag > TASKS_AGING_DAYS
                                        env > the 14-day default; malformed values
                                        refused). --global refuses --dir and
@@ -2094,10 +2095,17 @@ render() {
 
 # The store-root parent: a standing derived dashboard.md at
 # $TASKS_DEV_ROOT/tasks aggregating every slice carrying the structural
-# current/ layout (registry-independent, LC_ALL=C slice order), with the
-# five cross-cutting signal views and per-slice sections holding that
-# slice's In Progress, Blocked, and High-priority open subset tables.
-# Subset rows are semantically equivalent to the child dashboard rows
+# current/ layout (registry-independent, LC_ALL=C slice order), with
+# the five cross-cutting signal views as the only task rows — every
+# row carrying its project attribution — and a per-project index
+# linking each project's own dashboard.md (the 2026-12-07 layout
+# ruling; the per-project subset tables are dropped, the LANE_LATEST
+# footer and the reserved pending-link-set slot preserved). The index
+# links every enumerated project unconditionally; the ruled
+# children-then-global render order (make render-dashboards) is what
+# keeps those targets freshly rendered, so the zero-dead-links
+# invariant holds on the sweep's final state.
+# Signal rows are semantically equivalent to the child dashboard rows
 # (amendment 1): byte-stable in every field except the link fields,
 # which regenerate parent-relative (slice/current/..., slice/archive/...,
 # slice/reports/...), so every rendered link resolves from the store
@@ -2184,7 +2192,8 @@ global_try_lock_slice() { # <tasks_dir> <fd-out-var-name>
 }
 
 # The lane table's two markdown header lines, derived from LANE_HEADERS
-# so the parent's subset tables can never drift from the child format.
+# so the parent's signal-view headers can never drift from the child
+# format (the composer prepends the Project attribution column).
 lane_table_header() { # <lane ordinal>
 	local h="${LANE_HEADERS[$1]}"
 	h="${h##*$'\n\n'}"
@@ -2266,14 +2275,15 @@ global_enrich_scan() { # <tasks_dir> <files...>
 }
 
 # Walk one slice's sorted row records and emit the subset selection:
-# tagged "<kind><SORT_SEP><slice><SORT_SEP><row>" lines for the shared
-# subsets file (lane 3 verbatim; lane 4 filtered to Status=Blocked;
-# lanes 1-2 filtered to Priority=High), plus candidate records for the
-# cross-slice Blocked view (the lane sort key, so the merged view orders
-# oldest Created first, the undated sentinel last). Every emitted row is
-# relinked parent-relative first, so every link form the child render
-# embeds (the row link and the ../reports/ digest forms the row cells
-# could carry) resolves from the store root.
+# tagged "<kind><SORT_SEP><slice><SORT_SEP><rel><SORT_SEP><row>" lines for
+# the shared subsets file (lane 4 filtered to Status=Blocked; lanes 1-2
+# filtered to Priority=High — the five signal views are the parent's
+# only task rows, so the In Progress lane feeds nothing), plus candidate
+# records for the cross-slice Blocked view (the lane sort key, so the
+# merged view orders oldest Created first, the undated sentinel last).
+# Every emitted row is relinked parent-relative first, so every link form
+# the child render embeds (the row link and the ../reports/ digest forms
+# the row cells could carry) resolves from the store root.
 global_select_rows() { # <slice> <sorted-rows-file> <subsets-file> <blocked-cand-file>
 	AWK_SLICE="$1" AWK_SUBSETS="$3" AWK_BLOCKED_CAND="$4" AWK_HIGH="$PRIORITY_HIGH" AWK_BLOCKED="$STATUS_BLOCKED" \
 		awk '
@@ -2305,8 +2315,7 @@ global_select_rows() { # <slice> <sorted-rows-file> <subsets-file> <blocked-cand
 			sub(/\|$/, "", r)
 			split(r, cells, / \| /)
 			tag = ""
-			if (ord == 3) tag = "ip"
-			else if (ord == 4 && cells[2] == ENVIRON["AWK_BLOCKED"]) {
+			if (ord == 4 && cells[2] == ENVIRON["AWK_BLOCKED"]) {
 				tag = "blocked"
 				print rf[2] sep sl sep rel >> ENVIRON["AWK_BLOCKED_CAND"]
 			}
@@ -2339,9 +2348,12 @@ global_select_aging() { # <slice> <enrich-file> <cutoff> <aging-cand-file>
 
 # Compose the parent document: the title and provenance note, the
 # summary header (the five signal counts, each linking its view anchor,
-# plus the per-slice links and the reserved pending-link-set slot that
-# renders nothing until link sets exist), the five signal views, one
-# section per slice with the three subset tables, and the LANE_LATEST
+# plus the per-project index — each project's name linking its own
+# dashboard.md — and the reserved pending-link-set slot that renders
+# nothing until link sets exist), the five signal views as the only
+# task rows (every table carrying the Project attribution column; the
+# high view's header derived from the child lane header plus that
+# column so the task fields cannot drift), and the LANE_LATEST
 # footer. Inputs: the spec file (one slice, rows-file, enrich-file line
 # per slice, tab-separated), the shared tagged-subsets file
 # (kind SORT_SEP slice SORT_SEP rel SORT_SEP row), and the sorted aging
@@ -2350,9 +2362,8 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 	AWK_SPEC="$1" AWK_SUBSETS="$2" AWK_AGING_IN="$3" AWK_BLOCKED_IN="$4" \
 		AWK_OUT="$5" \
 		AWK_NA="$NA" \
+		AWK_DASH="$DASHBOARD_NAME" \
 		AWK_TH_HIGH="$(lane_table_header 1)" \
-		AWK_TH_IP="$(lane_table_header 3)" \
-		AWK_TH_BLOCKED="$(lane_table_header 4)" \
 		awk "$AWK_ROW_HELPERS"'
 		BEGIN {
 			sep = "\034"
@@ -2368,9 +2379,17 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 			newest = ""
 			pending_link_sets = 0
 		}
-		function slice_index(name,    i) {
-			for (i = 1; i <= ns; i++) if (sn[i] == name) return i
-			return 0
+		function projrow(s, r) {
+			if (index(r, "| ") != 1) return r
+			return "| " s " |" substr(r, 2)
+		}
+		function proj_header(h,    nl, l1, l2) {
+			nl = index(h, "\n")
+			if (nl > 0) { l1 = substr(h, 1, nl - 1); l2 = substr(h, nl + 1) }
+			else { l1 = h; l2 = "" }
+			if (index(l1, "| ") == 1) l1 = "| Project |" substr(l1, 2)
+			if (index(l2, "|") == 1) l2 = "|----------|" substr(l2, 2)
+			return (l2 == "") ? l1 : l1 "\n" l2
 		}
 		END {
 			for (i = 1; i <= ns; i++) {
@@ -2383,21 +2402,18 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 			}
 			while ((getline line < ENVIRON["AWK_SUBSETS"]) > 0) {
 				split(line, tf, sep)
-				si = slice_index(tf[2])
 				row = tf[4]
-				if (tf[1] == "ip") { ip_rows[si] = ip_rows[si] row "\n"; ip_n++ }
-				else if (tf[1] == "blocked") {
-					blocked_rows[si] = blocked_rows[si] row "\n"
+				if (tf[1] == "blocked") {
 					b_n++
 					blocked_row[tf[2] sep tf[3]] = row
 				}
-				else { high_rows[si] = high_rows[si] row "\n"; h_n++; high_all = high_all row "\n" }
+				else { h_n++; high_all = high_all projrow(tf[2], row) "\n" }
 			}
 			close(ENVIRON["AWK_SUBSETS"])
 			while ((getline line < ENVIRON["AWK_AGING_IN"]) > 0) {
 				split(line, af, sep)
 				a_n++
-				aging_out = aging_out "| [" mdescape(af[4]) "](" af[2] "/" af[3] ") | " af[1] " |\n"
+				aging_out = aging_out "| " af[2] " | [" mdescape(af[4]) "](" af[2] "/" af[3] ") | " af[1] " |\n"
 			}
 			close(ENVIRON["AWK_AGING_IN"])
 			while ((getline line < ENVIRON["AWK_BLOCKED_IN"]) > 0) {
@@ -2408,7 +2424,7 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 				sub(/\|$/, "", r)
 				sub(/[ \t\r]+$/, "", r)
 				split(r, cells, / \| /)
-				blocked_out = blocked_out "| " cells[1] " | " mdescape(ereason[key]) " | " cells[3] " | " cells[4] " |\n"
+				blocked_out = blocked_out "| " bf[2] " | " cells[1] " | " mdescape(ereason[key]) " | " cells[3] " | " cells[4] " |\n"
 			}
 			close(ENVIRON["AWK_BLOCKED_IN"])
 			out = ENVIRON["AWK_OUT"]
@@ -2424,30 +2440,18 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 			if (pending_link_sets > 0) printf "| [Pending link sets](#pending-link-sets) | %d |\n", pending_link_sets > out
 			printf "%s", "\nProjects:" > out
 			if (ns == 0) printf "%s", " (none)" > out
-			for (i = 1; i <= ns; i++) printf "%s[%s](#%s)", (i == 1 ? " " : " · "), sn[i], sn[i] > out
+			for (i = 1; i <= ns; i++) printf "%s[%s](%s/%s)", (i == 1 ? " " : " · "), sn[i], sn[i], ENVIRON["AWK_DASH"] > out
 			printf "%s", "\n\n" > out
 			printf "%s", "## High-priority not started\n\n" > out
-			printf "%s\n", ENVIRON["AWK_TH_HIGH"] > out
+			printf "%s\n", proj_header(ENVIRON["AWK_TH_HIGH"]) > out
 			printf "%s", high_all > out
 			printf "%s", "\n## Blocked\n\n" > out
-			printf "%s", "| Task | Reason | Created | Updated |\n|------|--------|---------|---------|\n" > out
+			printf "%s", "| Project | Task | Reason | Created | Updated |\n|----------|------|--------|---------|---------|\n" > out
 			printf "%s", blocked_out > out
 			printf "%s", "\n## Stalled\n\n*Not yet aggregated: the cross-board churn scan lands with the signal-completion pass.*\n" > out
-			printf "%s", "\n## Aging\n\n| Task | Updated |\n|------|---------|\n" > out
+			printf "%s", "\n## Aging\n\n| Project | Task | Updated |\n|----------|------|---------|\n" > out
 			printf "%s", aging_out > out
 			printf "%s", "\n## Unowned debris\n\n*Not yet aggregated: the claim-debris scan lands with the signal-completion pass.*\n" > out
-			for (i = 1; i <= ns; i++) {
-				printf "\n## %s\n\n", sn[i] > out
-				printf "%s", "### In Progress\n\n" > out
-				printf "%s\n", ENVIRON["AWK_TH_IP"] > out
-				printf "%s", ip_rows[i] > out
-				printf "%s", "\n### Blocked\n\n" > out
-				printf "%s\n", ENVIRON["AWK_TH_BLOCKED"] > out
-				printf "%s", blocked_rows[i] > out
-				printf "%s", "\n### High-priority open\n\n" > out
-				printf "%s\n", ENVIRON["AWK_TH_HIGH"] > out
-				printf "%s", high_rows[i] > out
-			}
 			printf "\n---\n\n*Last updated: %s*\n", (newest == "" ? na : newest) > out
 		}
 	' /dev/null
@@ -2459,24 +2463,25 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 # files named in the spec): the schema_version 1 envelope with type
 # global_dashboard, a generated stamp (the caller's clock-seam-aware
 # now, so identical inputs, configuration, and evaluation time produce
-# byte-identical output), a boards array of per-project subset tables
-# (in_progress, blocked, high_priority_open), and the five signals with
-# counts and rows. Rows follow the list verb's task_row contract (id,
-# name, file, subdir, lane, status, priority, progress, created,
-# updated, completed, duration, owner, claim_owner); the Blocked and
-# Aging signal rows add their project attribution, while the
-# board-table and high-priority rows carry none yet (attribution for
-# the high-priority rows lands with DASH-1-8, the parent layout
-# revision, per the 2026-12-07 ruling; the board tables' fate is that
-# unit's dispatch's call), and the Blocked signal adds the Status
-# Reason verbatim. Stalled and Unowned debris emit zero counts and empty
-# rows until the signal-completion pass lands their scans, mirroring the
-# human view's placeholders.
+# byte-identical output), a projects array of per-project index
+# entries (the project's name and its dashboard.md link, mirroring the
+# human parent's per-project index), and the five signals with counts
+# and rows. Rows follow the list verb's task_row contract (id, name,
+# file, subdir, lane, status, priority, progress, created, updated,
+# completed, duration, owner, claim_owner) and every signal row
+# carries its project attribution (the 2026-12-07 layout ruling: the
+# five signal views are the parent's only task rows in both forms, so
+# the projects index stands in the dropped boards array's place), and
+# the Blocked signal adds the Status Reason verbatim. Stalled and
+# Unowned debris emit zero counts and empty rows until the
+# signal-completion pass lands their scans, mirroring the human view's
+# placeholders.
 global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> <outfile> <generated-stamp>
 	AWK_SPEC="$1" AWK_SUBSETS="$2" AWK_AGING_IN="$3" AWK_BLOCKED_IN="$4" \
 		AWK_OUT="$5" AWK_GENERATED="$6" AWK_SCHEMA_VERSION="$SCHEMA_VERSION" \
 		AWK_NA="$NA" AWK_DEFAULT_PRIORITY="$DEFAULT_PRIORITY" \
 		AWK_CURRENT_DIR="$CURRENT_DIR" AWK_ARCHIVE_DIR="$ARCHIVE_DIR" \
+		AWK_DASH="$DASHBOARD_NAME" \
 		AWK_READY="$STATUS_READY" AWK_IN_PROGRESS="$STATUS_IN_PROGRESS" \
 		AWK_BLOCKED="$STATUS_BLOCKED" AWK_CANCELLED="$STATUS_CANCELLED" \
 		AWK_COMPLETED="$STATUS_COMPLETED" \
@@ -2530,38 +2535,29 @@ global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sor
 			obj = obj ",\"progress\":" jq(r_progress[key]) ",\"created\":" jq(cr) ",\"updated\":" jq(r_updated[key])
 			obj = obj ",\"completed\":" jq(r_completed[key]) ",\"duration\":" jq(r_duration[key]) ",\"owner\":" jq(r_owner[key])
 			obj = obj ",\"claim_owner\":" jq(r_claim[key])
-			if (project != "") obj = obj ",\"project\":" jq(project)
 			if (reason != "") obj = obj ",\"reason\":" jq(reason)
+			if (project != "") obj = obj ",\"project\":" jq(project)
 			return obj "}"
 		}
-		function slice_index(name,    i) {
-			for (i = 1; i <= ns; i++) if (sn[i] == name) return i
-			return 0
-		}
-		function board_obj(p, ip, bl, hi) {
-			return "{\"project\":" jq(p) ",\"in_progress\":[" ip "],\"blocked\":[" bl "],\"high_priority_open\":[" hi "]}"
+		function proj_json_entry(name) {
+			return "{\"project\":" jq(name) ",\"dashboard\":" jq(name "/" ENVIRON["AWK_DASH"]) "}"
 		}
 		END {
 			out = ENVIRON["AWK_OUT"]
-			for (si = 1; si <= ns; si++) { ip[si] = ""; bl[si] = ""; hi[si] = "" }
+			proj_json = ""
+			for (si = 1; si <= ns; si++) proj_json = proj_json (si == 1 ? "" : ",") proj_json_entry(sn[si])
 			h_all = ""; h_n = 0; b_n = 0
 			while ((getline line < ENVIRON["AWK_SUBSETS"]) > 0) {
 				split(line, tf, sep)
-				si = slice_index(tf[2])
-				if (si == 0) continue
-				rj = row_json(tf[2] sep tf[3], "", "")
-				if (rj == "") continue
-				if (tf[1] == "ip") { ip[si] = ip[si] (ip[si] == "" ? "" : ",") rj }
-				else if (tf[1] == "blocked") { bl[si] = bl[si] (bl[si] == "" ? "" : ",") rj; b_n++ }
+				if (tf[1] == "blocked") { b_n++ }
 				else {
-					hi[si] = hi[si] (hi[si] == "" ? "" : ",") rj
+					rj = row_json(tf[2] sep tf[3], tf[2], "")
+					if (rj == "") continue
 					h_all = h_all (h_all == "" ? "" : ",") rj
 					h_n++
 				}
 			}
 			close(ENVIRON["AWK_SUBSETS"])
-			board_json = ""
-			for (si = 1; si <= ns; si++) board_json = board_json (si == 1 ? "" : ",") board_obj(sn[si], ip[si], bl[si], hi[si])
 			b_all = ""; first_b = 1
 			while ((getline line < ENVIRON["AWK_BLOCKED_IN"]) > 0) {
 				split(line, bf, sep)
@@ -2581,7 +2577,7 @@ global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sor
 				a_n++
 			}
 			close(ENVIRON["AWK_AGING_IN"])
-			printf "%s", "{\"schema_version\":" schema ",\"type\":\"global_dashboard\",\"generated\":" jq(ENVIRON["AWK_GENERATED"]) ",\"boards\":[" board_json "],\"signals\":{" > out
+			printf "%s", "{\"schema_version\":" schema ",\"type\":\"global_dashboard\",\"generated\":" jq(ENVIRON["AWK_GENERATED"]) ",\"projects\":[" proj_json "],\"signals\":{" > out
 			printf "%s", "\"high_priority_not_started\":{\"count\":" h_n ",\"rows\":[" h_all "]}," > out
 			printf "%s", "\"blocked\":{\"count\":" b_n ",\"rows\":[" b_all "]}," > out
 			printf "%s", "\"stalled\":{\"count\":0,\"rows\":[]}," > out

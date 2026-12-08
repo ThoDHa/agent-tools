@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1663
+EXPECTED_ASSERTIONS=1682
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -7559,28 +7559,47 @@ glob_render_t >/dev/null 2>&1 || glob_rc=$?
 if ((glob_rc == 0)); then ok "render --global exits 0 with a current/-less directory present"; else bad "render --global exits 0 with a current/-less directory present"; fi
 [[ -f "$glob_store/dashboard.md" ]] && ok "render --global writes the store-root parent" || bad "render --global writes the store-root parent"
 glob_parent="$(cat "$glob_store/dashboard.md")"
-assert_contains "the mapping-absent alpha slice renders" "$glob_parent" "## alpha"
-assert_contains "the mapping-absent beta slice renders" "$glob_parent" "## beta"
-assert_not_contains "the current/-less directory is skipped" "$glob_parent" "## gamma"
+assert_contains "the mapping-absent alpha slice renders in the per-project index" "$glob_parent" "[alpha](alpha/dashboard.md)"
+assert_contains "the mapping-absent beta slice renders in the per-project index" "$glob_parent" "[beta](beta/dashboard.md)"
+assert_not_contains "the current/-less directory is skipped whole" "$glob_parent" "gamma"
 assert_not_contains "the pending-link-set slot renders nothing until link sets exist" "$glob_parent" "Pending link sets"
 assert_contains "the parent footer carries the newest Updated stamp" "$glob_parent" "*Last updated:"
 
-section "global dashboard: subset semantic equivalence and link resolution"
-# Each subset row byte-matches the child dashboard's row for the same task
-# modulo the link fields (amendment 1: semantic equivalence), which
-# regenerate parent-relative and resolve from the store root.
-child_ip_row="$(awk '/^## In Progress$/{f=1;next} /^## /{f=0} f' "$glob_store/alpha/dashboard.md" | grep -F 'AL-1')"
-parent_ip_row="$(awk '/^## alpha$/{f=1;next} f && /^## /{exit} f && /^### In Progress$/{s=1;next} f && /^### /{s=0} s' "$glob_store/dashboard.md" | grep -F 'AL-1')"
-assert_eq "the parent In Progress row equals the child row with parent-relative links" "${child_ip_row//$glob_needle/$glob_repl_alpha}" "$parent_ip_row"
-child_blocked_row="$(awk '/^## Blocked\/Cancelled$/{f=1;next} /^## /{f=0} f' "$glob_store/alpha/dashboard.md" | grep -F 'AL-2')"
-parent_blocked_row="$(awk '/^## alpha$/{f=1;next} f && /^## /{exit} f && /^### Blocked$/{s=1;next} f && /^### /{s=0} s' "$glob_store/dashboard.md" | grep -F 'AL-2')"
-assert_eq "the parent Blocked row equals the child row with parent-relative links" "${child_blocked_row//$glob_needle/$glob_repl_alpha}" "$parent_blocked_row"
+section "global dashboard: the amended layout (five views, project index, no subset tables)"
+# The 2026-12-07 layout ruling: the five signal views are the only task
+# rows, every row carrying its project attribution; the per-project index
+# links each project's own dashboard.md relative to the store root; the
+# per-project subset tables are dropped, the LANE_LATEST footer and the
+# reserved pending-link-set slot preserved.
+glob_headings="$(grep '^## ' "$glob_store/dashboard.md")"
+assert_eq "the parent's only sections are the summary and the five signal views" "## Summary
+## High-priority not started
+## Blocked
+## Stalled
+## Aging
+## Unowned debris" "$glob_headings"
+assert_not_contains "no per-project subsection survives the drop" "$glob_parent" "### "
+assert_not_contains "the In Progress fixture appears in no parent row" "$glob_parent" "AL-1"
+assert_not_contains "the second In Progress fixture appears in no parent row" "$glob_parent" "BE-2"
+assert_contains "the high-priority view header carries the Project column" "$glob_parent" "| Project | Task | Priority | Created | Updated |"
+assert_contains "the blocked view header carries the Project column" "$glob_parent" "| Project | Task | Reason | Created | Updated |"
+assert_contains "the aging view header carries the Project column" "$glob_parent" "| Project | Task | Updated |"
+
+section "global dashboard: signal-row semantic equivalence and link resolution"
+# Each signal-view row carries the child dashboard's row for the same
+# task byte-stable modulo the link fields (amendment 1: semantic
+# equivalence), which regenerate parent-relative and resolve from the
+# store root, with the row's project cell prepended (the 2026-12-07
+# attribution ruling); the Blocked view swaps the child's Status cell
+# for the Status Reason verbatim, so its expected row is pinned in full.
+view_blocked_row="$(awk '/^## Blocked$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md" | grep -F 'AL-2')"
+assert_eq "the blocked view row carries the project cell, the reason in place of the status, and the child row's fields with parent-relative links" "| alpha | [AL-2: Alpha Blocked Task](alpha/current/AL-2-20260610-0900-alpha-blocked-task.md) | waiting on the upstream contract | 2026-06-10 09:00 | 2026-06-10 09:00 |" "$view_blocked_row"
 child_ready_row="$(awk '/^## Ready$/{f=1;next} /^## /{f=0} f' "$glob_store/beta/dashboard.md" | grep -F 'BE-1')"
-parent_high_row="$(awk '/^## beta$/{f=1;next} f && /^## /{exit} f && /^### High-priority open$/{s=1;next} f && /^### /{s=0} s' "$glob_store/dashboard.md" | grep -F 'BE-1')"
-assert_eq "the parent high-priority row equals the child Ready row with parent-relative links" "${child_ready_row//$glob_needle/$glob_repl_beta}" "$parent_high_row"
+view_high_row="$(awk '/^## High-priority not started$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md" | grep -F 'BE-1')"
+assert_eq "the high-priority view row equals the child Ready row with the project cell and parent-relative links" "| beta ${child_ready_row//$glob_needle/$glob_repl_beta}" "$view_high_row"
 child_triage_row="$(awk '/^## Triage$/{f=1;next} /^## /{f=0} f' "$glob_store/alpha/dashboard.md" | grep -F 'AL-3')"
-view_high_row="$(awk '/^## High-priority not started$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md" | grep -F 'AL-3')"
-assert_eq "the high-priority view merges the Triage High row with parent-relative links" "${child_triage_row//$glob_needle/$glob_repl_alpha}" "$view_high_row"
+view_triage_row="$(awk '/^## High-priority not started$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md" | grep -F 'AL-3')"
+assert_eq "the high-priority view merges the Triage High row with the project cell and parent-relative links" "| alpha ${child_triage_row//$glob_needle/$glob_repl_alpha}" "$view_triage_row"
 assert_not_contains "the Cancelled row is excluded from the parent" "$glob_parent" "AL-6"
 assert_not_contains "no board-relative link survives the regeneration" "$glob_parent" "]](./current/"
 assert_not_contains "no child-relative reports link survives" "$glob_parent" "]](../reports/"
@@ -7602,6 +7621,10 @@ if ((glob_be3_line < glob_al2_line)); then ok "the blocked view orders oldest Cr
 glob_aging_view="$(awk '/^## Aging$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")"
 assert_contains "the aged Triage fixture lists under Aging" "$glob_aging_view" "AL-5"
 assert_contains "the aged Blocked fixture lists under Aging" "$glob_aging_view" "BE-3"
+glob_al5_row="$(grep -F 'AL-5' <<<"$glob_aging_view")"
+assert_eq "the aging view row attributes its project" "| alpha | [AL-5: Alpha Aged Task](alpha/current/AL-5-20260501-0900-alpha-aged-task.md) | 2026-05-01 09:00 |" "$glob_al5_row"
+glob_be3_row="$(grep -F 'BE-3' <<<"$glob_blocked_view")"
+assert_eq "the blocked view attributes the cross-slice row to its project" "| beta | [BE-3: Beta Old Blocked](beta/current/BE-3-20260510-0800-beta-old-blocked.md) | stale upstream contract | 2026-05-10 08:00 | 2026-05-10 08:00 |" "$glob_be3_row"
 glob_al5_line="$(grep -n 'AL-5' <<<"$glob_aging_view" | head -1 | cut -d: -f1)"
 glob_be3_line="$(grep -n 'BE-3' <<<"$glob_aging_view" | head -1 | cut -d: -f1)"
 if ((glob_al5_line < glob_be3_line)); then ok "the aging view orders oldest Updated first"; else bad "the aging view orders oldest Updated first"; fi
@@ -7638,7 +7661,7 @@ assert_contains "the --global/--project refusal is USAGE-coded" "$glob_err" "(co
 glob_rc=0
 (cd "$REPO_ROOT" && env TASKS_DEV_ROOT="$glob_devroot" make -s global-dashboard) >/dev/null 2>&1 || glob_rc=$?
 if ((glob_rc == 0)); then ok "make global-dashboard exits 0"; else bad "make global-dashboard exits 0"; fi
-assert_contains "the make target rendered the scratch store parent" "$(cat "$glob_store/dashboard.md")" "## beta"
+assert_contains "the make target rendered the scratch store parent in the amended shape" "$(cat "$glob_store/dashboard.md")" "[beta](beta/dashboard.md)"
 
 section "global dashboard: zero intermediate residue on success"
 # Every tasks-glob. intermediate the assembly stages (4 plus 2 per slice)
@@ -7652,6 +7675,66 @@ if ((glob_rc == 0)); then ok "the residue-probe render exits 0"; else bad "the r
 glob_glob_after="$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'tasks-glob.*' | wc -l)"
 assert_eq "a successful global render leaves zero tasks-glob residue" "0" "$((glob_glob_after - glob_glob_before))"
 rm -rf "$glob_root"
+
+section "global dashboard: the make sweep wires children then global"
+# The 2026-12-07 addenda: make render-dashboards renders every board
+# slice and then the store-root parent as its final step, and the
+# default make command is that sweep (all: render-dashboards), so the
+# parent's jump links target freshly rendered child dashboards and the
+# sweep's final state is consistent (the zero-dead-links invariant holds
+# there). BOARDS is overridden to the scratch slices so the sweep never
+# touches the real store's boards; TASKS_DEV_ROOT scopes the parent
+# write to the scratch store.
+sweep_root="$(mktemp -d)"
+sweep_devroot="$sweep_root/dev"
+sweep_store="$sweep_devroot/tasks"
+mkdir -p "$sweep_store/alpha/current" "$sweep_store/beta/current"
+cat >"$sweep_store/alpha/current/SA-1-20260610-0800-sweep-alpha.md" <<'EOF'
+# Task: Sweep Alpha
+
+**Status:** Triage
+**Priority:** Low
+**Progress:** 0%
+**Created:** 2026-06-10 08:00
+**Updated:** 2026-06-10 08:00
+
+## Objective
+EOF
+cat >"$sweep_store/beta/current/SB-1-20260610-0900-sweep-beta.md" <<'EOF'
+# Task: Sweep Beta
+
+**Status:** Triage
+**Priority:** Low
+**Progress:** 0%
+**Created:** 2026-06-10 09:00
+**Updated:** 2026-06-10 09:00
+
+## Objective
+EOF
+sweep_rc=0
+sweep_out="$(cd "$REPO_ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$sweep_devroot" make -s render-dashboards BOARDS="$sweep_store/alpha $sweep_store/beta" 2>&1)" || sweep_rc=$?
+if ((sweep_rc == 0)); then ok "make render-dashboards exits 0 over the scratch slices"; else bad "make render-dashboards exits 0 over the scratch slices"; fi
+[[ -f "$sweep_store/alpha/dashboard.md" ]] && ok "the sweep rendered the alpha board dashboard" || bad "the sweep rendered the alpha board dashboard"
+[[ -f "$sweep_store/beta/dashboard.md" ]] && ok "the sweep rendered the beta board dashboard" || bad "the sweep rendered the beta board dashboard"
+assert_contains "the sweep refreshed the parent with the per-project index" "$(cat "$sweep_store/dashboard.md")" "[alpha](alpha/dashboard.md)"
+assert_contains "the swept parent carries the freshly rendered boards' newest stamp" "$(cat "$sweep_store/dashboard.md")" "*Last updated: 2026-06-10 09:00*"
+sweep_alpha_line="$(grep -n 'rendering .*alpha' <<<"$sweep_out" | head -1 | cut -d: -f1)"
+sweep_beta_line="$(grep -n 'rendering .*beta' <<<"$sweep_out" | head -1 | cut -d: -f1)"
+sweep_global_line="$(grep -n 'Rendering the store-root global dashboard' <<<"$sweep_out" | head -1 | cut -d: -f1)"
+if [[ -n "$sweep_alpha_line" && -n "$sweep_beta_line" && -n "$sweep_global_line" ]] && ((sweep_alpha_line < sweep_beta_line && sweep_beta_line < sweep_global_line)); then ok "the sweep renders the boards before the parent (children-then-global)"; else bad "the sweep renders the boards before the parent (children-then-global)"; fi
+sweep_dead_links=0
+while IFS= read -r sweep_tgt; do
+	[[ "$sweep_tgt" == "#"* ]] && continue
+	[[ -e "$sweep_store/$sweep_tgt" ]] || { sweep_dead_links=1; break; }
+done < <(grep -oP '\]\(\K[^)]+' "$sweep_store/dashboard.md" | LC_ALL=C sort -u)
+if ((sweep_dead_links == 0)); then ok "the sweep's final parent state carries zero dead links"; else bad "the sweep's final parent state carries zero dead links"; fi
+sweep_rc=0
+sweep_out="$(cd "$REPO_ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$sweep_devroot" make -s BOARDS="$sweep_store/alpha $sweep_store/beta" 2>&1)" || sweep_rc=$?
+if ((sweep_rc == 0)); then ok "bare make runs the render sweep as the default target"; else bad "bare make runs the render sweep as the default target"; fi
+sweep_alpha_line="$(grep -n 'rendering .*alpha' <<<"$sweep_out" | head -1 | cut -d: -f1)"
+sweep_global_line="$(grep -n 'Rendering the store-root global dashboard' <<<"$sweep_out" | head -1 | cut -d: -f1)"
+if [[ -n "$sweep_alpha_line" && -n "$sweep_global_line" ]] && ((sweep_alpha_line < sweep_global_line)); then ok "the default-target sweep still orders children before the parent"; else bad "the default-target sweep still orders children before the parent"; fi
+rm -rf "$sweep_root"
 
 section "global dashboard read verb: the human view is fresh and read-only"
 # The read verb prints a fresh in-memory assembly (the board_walk preview
@@ -7684,6 +7767,10 @@ mkdir -p "$read_store/alpha" "$read_store/beta" "$read_store/gamma"
 read_t init --dir "$read_store/alpha" >/dev/null
 read_t init --dir "$read_store/beta" >/dev/null
 read_t init --dir "$read_store/gamma" >/dev/null
+# gamma is enumerated (the structural current/ layout) but no verb ever
+# wrote it; one render gives the slice its derived dashboard.md so the
+# parent's per-project index link resolves from the store root.
+read_clock_t "$read_store/gamma" "2026-06-10 08:00" render >/dev/null
 f_ral1="$(read_clock_t "$read_store/alpha" "2026-06-14 10:00" new --id AL-1 --name "Read Alpha In Progress" --status "In Progress" --priority High)"
 read_clock_t "$read_store/alpha" "2026-06-14 10:00" set "$f_ral1" Progress=40% >/dev/null
 f_ral2="$(read_clock_t "$read_store/alpha" "2026-06-10 09:00" new --id AL-2 --name "Read Alpha Blocked")"
@@ -7719,14 +7806,17 @@ assert_contains "the read assembles fresh with no standing parent present" "$(ca
 read_rc=0
 read_out="$(env TASKS_DIR="$read_store/alpha" TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$read_devroot" "$TASKS_BIN" dashboard --global 2>/dev/null)" || read_rc=$?
 if ((read_rc == 0)); then ok "a --global read exits 0 with TASKS_DIR exported"; else bad "a --global read exits 0 with TASKS_DIR exported"; fi
-assert_contains "an exported TASKS_DIR does not scope a --global read" "$read_out" "## beta"
+assert_contains "an exported TASKS_DIR does not scope a --global read" "$read_out" "[beta](beta/dashboard.md)"
 
 section "global dashboard read verb: the JSON envelope shape"
 # --json emits the schema_version 1 envelope: type global_dashboard, a
-# generated stamp following the clock seam, a boards array of per-project
-# typed subset rows following the list verb's row contract, and the five
-# signals with counts and rows. The generated stamp rides the pinned
-# clock, so two reads at one evaluation time are byte-identical.
+# generated stamp following the clock seam, a projects array of
+# per-project index entries (the project's name and its dashboard.md
+# link), and the five signals with counts and rows, every signal row
+# carrying its project attribution (the 2026-12-07 layout ruling; the
+# per-board subset tables are dropped from the parent in both forms).
+# The generated stamp rides the pinned clock, so two reads at one
+# evaluation time are byte-identical.
 read_rc=0
 read_json="$(read_json_t 2>/dev/null)" || read_rc=$?
 if ((read_rc == 0)); then ok "a --global --json read exits 0"; else bad "a --global --json read exits 0"; fi
@@ -7741,19 +7831,22 @@ else
 	read_parse_rc=1
 fi
 if ((read_parse_rc == 0)); then ok "the envelope parses as one complete JSON document"; else bad "the envelope parses as one complete JSON document"; fi
-assert_contains "the boards array names the alpha project" "$read_json" '"project":"alpha"'
-assert_contains "the boards array names the beta project" "$read_json" '"project":"beta"'
-assert_contains "a slice with no subset rows still emits its board object with empty tables" "$read_json" '"project":"gamma","in_progress":[],"blocked":[],"high_priority_open":[]'
-read_al1="$(grep -oP '\{"id":"AL-1"[^}]*\}' <<<"$read_json" | head -1)"
-assert_eq "the alpha In Progress row carries the list row contract's typed fields" '{"id":"AL-1","name":"Read Alpha In Progress","file":"current/AL-1-20260614-1000-read-alpha-in-progress.md","subdir":"current","lane":"In Progress","status":"In Progress","priority":"High","progress":"40%","created":"2026-06-14 10:00","updated":"2026-06-14 10:00","completed":"","duration":"","owner":"","claim_owner":""}' "$read_al1"
-assert_contains "the alpha blocked table carries AL-2" "$read_json" '"id":"AL-2","name":"Read Alpha Blocked"'
-assert_contains "the alpha high-priority table carries the Triage High row" "$read_json" '"id":"AL-3","name":"Read Alpha High Triage"'
-assert_contains "the high-priority table row carries its lane and priority typed" "$read_json" '"lane":"Triage","status":"Triage","priority":"High","progress":"0%","created":"2026-06-13 08:00"'
-assert_contains "the beta high-priority table carries the Ready High row" "$read_json" '"id":"BE-1","name":"Read Beta High Ready"'
-assert_contains "the beta In Progress table carries BE-2" "$read_json" '"id":"BE-2","name":"Read Beta In Progress"'
-assert_contains "the beta blocked table carries BE-3" "$read_json" '"id":"BE-3","name":"Read Beta Old Blocked"'
+assert_contains "the projects array names the alpha project" "$read_json" '"project":"alpha"'
+assert_contains "the projects array names the beta project" "$read_json" '"project":"beta"'
+assert_contains "a slice with no subset rows still emits its index entry" "$read_json" '"project":"gamma","dashboard":"gamma/dashboard.md"'
+assert_not_contains "the In Progress fixture appears in no signal row (the subset tables are dropped)" "$read_json" '"id":"AL-1"'
+assert_contains "the blocked signal carries AL-2" "$read_json" '"id":"AL-2","name":"Read Alpha Blocked"'
 assert_contains "the blocked signal rows carry the first Status Reason verbatim" "$read_json" '"reason":"waiting on the upstream contract"'
 assert_contains "the blocked signal rows carry the second Status Reason verbatim" "$read_json" '"reason":"stale upstream contract"'
+read_al2="$(grep -oP '\{"id":"AL-2"[^}]*\}' <<<"$read_json" | head -1)"
+assert_contains "the blocked signal row carries its project attribution" "$read_al2" '"project":"alpha"}'
+assert_contains "the high-priority signal row carries its lane and priority typed" "$read_json" '"lane":"Triage","status":"Triage","priority":"High","progress":"0%","created":"2026-06-13 08:00"'
+read_al3="$(grep -oP '\{"id":"AL-3"[^}]*\}' <<<"$read_json" | head -1)"
+assert_eq "the high-priority signal row carries the typed fields plus its project attribution" '{"id":"AL-3","name":"Read Alpha High Triage","file":"current/AL-3-20260613-0800-read-alpha-high-triage.md","subdir":"current","lane":"Triage","status":"Triage","priority":"High","progress":"0%","created":"2026-06-13 08:00","updated":"2026-06-13 08:00","completed":"","duration":"","owner":"","claim_owner":"","project":"alpha"}' "$read_al3"
+read_be1="$(grep -oP '\{"id":"BE-1"[^}]*\}' <<<"$read_json" | head -1)"
+assert_eq "the Ready High signal row carries its beta attribution" '{"id":"BE-1","name":"Read Beta High Ready","file":"current/BE-1-20260612-1000-read-beta-high-ready.md","subdir":"current","lane":"Ready","status":"Ready","priority":"High","progress":"0%","created":"2026-06-12 10:00","updated":"2026-06-12 10:00","completed":"","duration":"","owner":"","claim_owner":"","project":"beta"}' "$read_be1"
+assert_contains "the blocked signal carries BE-3" "$read_json" '"id":"BE-3","name":"Read Beta Old Blocked"'
+assert_not_contains "the beta In Progress fixture appears in no signal row" "$read_json" '"id":"BE-2"'
 assert_contains "the aging signal carries the aged alpha fixture" "$read_json" '"id":"AL-5"'
 read_aging_ids="$(printf '%s\n' "$read_json" | python3 -c 'import json, sys; d=json.load(sys.stdin); print(" ".join(r["id"] for r in d["signals"]["aging"]["rows"]))' 2>/dev/null)"
 assert_eq "the aging signal orders oldest Updated first" "AL-5 BE-3" "$read_aging_ids"
@@ -7822,7 +7915,10 @@ section "global dashboard read verb: the lockless slice discipline"
 # embraces) carries no .lock sidecar; the read verb snapshots it
 # without locking, so a read never materializes state on any slice
 # shape. The unlocked read runs under the same existence-checked
-# contract the hook's busy-sibling fallback uses.
+# contract the hook's busy-sibling fallback uses. The fixture's Updated
+# is pinned old enough to clear the aging cutoff, so its row reaches
+# the one human view that reads enrichment directly (the parent's
+# signal views are its only task rows).
 mkdir -p "$read_store/delta/current"
 cat >"$read_store/delta/current/DL-1-20260610-0800-delta-lockless-row.md" <<'EOF'
 # Task: Delta Lockless Row
@@ -7831,14 +7927,15 @@ cat >"$read_store/delta/current/DL-1-20260610-0800-delta-lockless-row.md" <<'EOF
 **Priority:** Medium
 **Progress:** 0%
 **Created:** 2026-06-10 08:00
-**Updated:** 2026-06-10 08:00
+**Updated:** 2026-05-20 08:00
 
 ## Objective
 EOF
 read_rc=0
 read_dash_t >"$read_root/read.lockless" 2>/dev/null || read_rc=$?
 if ((read_rc == 0)); then ok "a --global read over a lockless slice exits 0"; else bad "a --global read over a lockless slice exits 0"; fi
-assert_contains "the lockless slice's row still renders in the read" "$(cat "$read_root/read.lockless")" "Delta Lockless Row"
+assert_contains "the lockless slice's aged row still renders in the read's aging view" "$(cat "$read_root/read.lockless")" "Delta Lockless Row"
+assert_contains "the lockless slice enumerates into the per-project index" "$(cat "$read_root/read.lockless")" "[delta](delta/dashboard.md)"
 if [[ -e "$read_store/delta/.lock" ]]; then bad "a lockless slice read leaves no .lock behind"; else ok "a lockless slice read leaves no .lock behind"; fi
 
 section "global dashboard read verb: the JSON row fields match the list verb's trimmed shapes"
@@ -7852,8 +7949,8 @@ section "global dashboard read verb: the JSON row fields match the list verb's t
 # covers only the newest-Updated footer record, so the row itself is
 # not skipped. Selection is two-factor: the padded Priority then
 # fails that lane's exact-equality High-tag check, so the row is
-# tagged into no subset table and never enters the boards array.
-# The padded fields reach the envelope through the aging signal (the
+# tagged into no signal view and never enters any signal row; the
+# padded fields reach the envelope through the aging signal (the
 # one surface that reads the enrichment record directly), whose
 # Updated is pinned old enough to clear the default cutoff.
 cat >"$read_store/delta/current/DE-1-20260611-0800-delta-padded-row.md" <<'EOF'
