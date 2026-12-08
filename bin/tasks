@@ -135,6 +135,12 @@ readonly STUCK_EVIDENCE_CAP=5
 readonly STUCK_H3_HORIZON_MINUTES_DEFAULT=5760
 readonly STUCK_H3_HORIZON_MINUTES_VAR="TASKS_STUCK_H3_HORIZON_MINUTES"
 
+# The stuck scan's H4 reference maps (per-unit attribution windows), set
+# by stuck_flags_scan when the caller asks for them and read by the
+# single-board verb's aggregation pass; the global view never asks for
+# them (H4 is excluded there by design).
+declare -A STUCK_H4_REFEPOCH_OF=() STUCK_H4_REFSTAMP_OF=() STUCK_H4_WSOF=() STUCK_H4_RELOF=()
+
 # The typed append-only event ledger at the board root: one JSON object per
 # line, appended under the board lock at the sanctioned lifecycle points
 # only - recovery (claim.acquired/released/expired/recovered/migrated),
@@ -2213,12 +2219,17 @@ lane_table_header() { # <lane ordinal>
 # Progress, Completed, Duration, Owner, plus the claim sidecar's first
 # line), so the JSON envelope's rows follow it from the same single
 # read pass. Appended fields keep the positional indices the human
-# composer and the aging selector read stable.
+# composer and the aging selector read stable. Field 16 is the shared
+# criteria counter's unticked Success Criteria count (the debris view's
+# fourth class input); the counter rides the same read with the same
+# fence and section discipline as the closure gate's own pass, and
+# criteria_box runs on every non-heading line exactly as the gate runs
+# it, so the two consumers cannot drift on what counts.
 global_enrich_scan() { # <tasks_dir> <files...>
 	local tasks_dir="$1"; shift
 	AWK_TASKS_DIR="$tasks_dir" AWK_ARCHIVE_DIR="$ARCHIVE_DIR" \
 		AWK_NA="$NA" AWK_DEFAULT_PRIORITY="$DEFAULT_PRIORITY" \
-		awk "$AWK_ROW_HELPERS$AWK_HEADER_FIELDS"'
+		awk "$AWK_ROW_HELPERS$AWK_HEADING_LEVEL$AWK_CRITERIA_COUNTER$AWK_HEADER_FIELDS"'
 		function trimws(s) { sub(/[ \t\r]+$/, "", s); return s }
 		BEGIN {
 			sep = "\034"
@@ -2236,15 +2247,21 @@ global_enrich_scan() { # <tasks_dir> <files...>
 				nb = fb
 				sub(/\.md$/, "", nb)
 				hdr_reset()
+				fence = 0; SECNAME = ""; INSC = 0; unticked = 0
 				# The same existence-checked read assemble_rows runs: a
 				# file enumerated but moved, removed, or made unreadable
 				# before the read (the cadence-hook unlocked busy-sibling
 				# path) is skipped whole, so the pass never dies on the
 				# vanished ARGV entry.
 				if ((getline line < file) <= 0) { close(file); continue }
+				inhdr = 1
 				do {
-					if (line ~ /^## /) break
-					hdr_feed(line)
+					if (line ~ /^## /) { inhdr = 0; track_criteria_section(line) }
+					else {
+						if (inhdr) hdr_feed(line)
+						box = criteria_box(line)
+						if (box == "unchecked") unticked++
+					}
 				} while ((getline line < file) > 0)
 				close(file)
 				emit_record()
@@ -2269,7 +2286,7 @@ global_enrich_scan() { # <tasks_dir> <files...>
 			claim = ""
 			while ((getline cl < (file ".claim")) > 0) { claim = trimws(cl); break }
 			close(file ".claim")
-			print "F" sep rel sep trimws(FLD["Status"]) sep arch sep trimws(FLD["Updated"]) sep created sep priority sep reason sep name sep title sep progress sep completed sep duration sep owner sep claim
+			print "F" sep rel sep trimws(FLD["Status"]) sep arch sep trimws(FLD["Updated"]) sep created sep priority sep reason sep name sep title sep progress sep completed sep duration sep owner sep claim sep (unticked + 0)
 		}
 	' "${@/#/$tasks_dir/}"
 }
@@ -2284,20 +2301,30 @@ global_enrich_scan() { # <tasks_dir> <files...>
 # Every emitted row is relinked parent-relative first, so every link form
 # the child render embeds (the row link and the ../reports/ digest forms
 # the row cells could carry) resolves from the store root.
-global_select_rows() { # <slice> <sorted-rows-file> <subsets-file> <blocked-cand-file>
-	AWK_SLICE="$1" AWK_SUBSETS="$3" AWK_BLOCKED_CAND="$4" AWK_HIGH="$PRIORITY_HIGH" AWK_BLOCKED="$STATUS_BLOCKED" \
-		awk '
-		BEGIN {
-			sep = "\034"
-			sl = ENVIRON["AWK_SLICE"]
-		}
-		function relink_forms(text,    out, i) {
+# Shared awk function source: the parent-relative link regenerator every
+# global pass that re-embeds child text runs (the amendment 1 rule: every
+# rendered link resolves from the store root, and the rule covers all
+# embedded link forms, the signal views' evidence digests included).
+# Rewrites the child-relative forms the child render embeds (./current/,
+# ./archive/, ../reports/, plus the criteria evidence-tag spelling of the
+# reports form) into <slice>/-relative ones; the slice travels as the
+# second argument so callers running per-slice records pass their own.
+# Every other byte travels verbatim.
+readonly AWK_RELINK_FORMS='		function relink_forms(text, sl,    out, i) {
 			out = ""
 			while ((i = index(text, "](./current/")) > 0) { out = out substr(text, 1, i - 1) "](" sl "/current/"; text = substr(text, i + 12) }
 			while ((i = index(text, "](./archive/")) > 0) { out = out substr(text, 1, i - 1) "](" sl "/archive/"; text = substr(text, i + 12) }
 			while ((i = index(text, "](../reports/")) > 0) { out = out substr(text, 1, i - 1) "](" sl "/reports/"; text = substr(text, i + 13) }
 			while ((i = index(text, "(evidence: ../reports/")) > 0) { out = out substr(text, 1, i - 1) "(evidence: " sl "/reports/"; text = substr(text, i + 22) }
 			return out text
+		}
+'
+global_select_rows() { # <slice> <sorted-rows-file> <subsets-file> <blocked-cand-file>
+	AWK_SLICE="$1" AWK_SUBSETS="$3" AWK_BLOCKED_CAND="$4" AWK_HIGH="$PRIORITY_HIGH" AWK_BLOCKED="$STATUS_BLOCKED" \
+		awk "$AWK_RELINK_FORMS"'
+		BEGIN {
+			sep = "\034"
+			sl = ENVIRON["AWK_SLICE"]
 		}
 		{
 			split($0, rf, sep)
@@ -2346,6 +2373,72 @@ global_select_aging() { # <slice> <enrich-file> <cutoff> <aging-cand-file>
 		' "$2"
 }
 
+# The debris scan for one slice: the doctor's STALE_CLAIM structural
+# classes (a sidecar with no task file, one on an archived task, one on
+# a terminal-status task — the doctor's pass-8 order and wording) unioned
+# with claim-TTL-expired sidecars on non-terminal tasks (amendment 5,
+# reusing claim_created_is_expired so the claims verbs' TTL seam is the
+# one seam), plus unticked Success Criteria on tasks older than the aging
+# cutoff (the enrichment record's shared-counter count and Updated
+# stamp). Emits one "<slice><US><class><US><item-rel><US><detail>" record
+# per finding; <item-rel> names the sidecar for the sidecar classes and
+# the task file for the criteria class. An active claim on an aged task
+# emits nothing here — the Aging signal owns it (the attention case, not
+# debris).
+global_debris_scan() { # <slice> <tasks_dir> <enrich-file> <aging-cutoff> <now>
+	local slice="$1" tasks_dir="$2" enrich="$3" cutoff="$4" now="$5"
+	local claim_rel task_rel st arch rec
+	local CS_OWNER CS_GENERATION CS_CREATED CS_LEGACY
+	local -a claims=() sorted_claims=() enrich_recs=()
+	local -A arch_of=() status_of=()
+	if [[ -s "$enrich" ]]; then mapfile -t enrich_recs <"$enrich"; fi
+	for rec in "${enrich_recs[@]+${enrich_recs[@]}}"; do
+		IFS=$'\034' read -r tag e_rel e_st e_arch e_upd e_cr e_pri e_rsn e_nm e_ttl e_prg e_cmp e_dur e_own e_clm e_unt <<<"$rec"
+		arch_of["$e_rel"]="${e_arch:-0}"
+		status_of["$e_rel"]="$e_st"
+	done
+	for rec in "$CURRENT_DIR" "$ARCHIVE_DIR"; do
+		[[ -d "$tasks_dir/$rec" ]] || continue
+		for claim_rel in "$tasks_dir/$rec"/*.md.claim; do
+			[[ -e "$claim_rel" ]] || continue
+			claims+=("${claim_rel#"$tasks_dir/"}")
+		done
+	done
+	for claim_rel in "$tasks_dir"/*.md.claim; do
+		[[ -e "$claim_rel" ]] || continue
+		claims+=("${claim_rel#"$tasks_dir/"}")
+	done
+	((${#claims[@]} > 0)) && mapfile -t sorted_claims < <(printf '%s\n' "${claims[@]}" | LC_ALL=C sort)
+	for claim_rel in "${sorted_claims[@]+${sorted_claims[@]}}"; do
+		task_rel="${claim_rel%.claim}"
+		if [[ ! -f "$tasks_dir/$task_rel" ]]; then
+			printf '%s\034no-task-file\034%s\034claim sidecar names no task file\n' "$slice" "$claim_rel"
+			continue
+		fi
+		arch="${arch_of[$task_rel]:-0}"
+		if [[ "$arch" == "1" ]]; then
+			printf '%s\034archived-task\034%s\034claim sidecar on an archived task\n' "$slice" "$claim_rel"
+			continue
+		fi
+		st="${status_of[$task_rel]:-}"
+		if is_terminal_status "$st"; then
+			printf '%s\034terminal-task\034%s\034claim sidecar on a %s task\n' "$slice" "$claim_rel" "$st"
+			continue
+		fi
+		claim_sidecar_read "$tasks_dir/$claim_rel"
+		if claim_created_is_expired "${CS_CREATED:-}" "$now"; then
+			printf '%s\034ttl-expired\034%s\034claim sidecar expired past the claim TTL (created %s)\n' "$slice" "$claim_rel" "${CS_CREATED:-}"
+		fi
+	done
+	for rec in "${enrich_recs[@]+${enrich_recs[@]}}"; do
+		IFS=$'\034' read -r tag e_rel e_st e_arch e_upd e_cr e_pri e_rsn e_nm e_ttl e_prg e_cmp e_dur e_own e_clm e_unt <<<"$rec"
+		[[ "$tag" == "F" ]] || continue
+		[[ -n "$e_upd" && "$e_upd" < "$cutoff" ]] || continue
+		(( ${e_unt:-0} > 0 )) || continue
+		printf '%s\034unticked-criteria\034%s\034%d unticked Success Criteria (Updated %s)\n' "$slice" "$e_rel" "${e_unt:-0}" "$e_upd"
+	done
+}
+
 # Compose the parent document: the title and provenance note, the
 # summary header (the five signal counts, each linking its view anchor,
 # plus the per-project index — each project's name linking its own
@@ -2356,11 +2449,12 @@ global_select_aging() { # <slice> <enrich-file> <cutoff> <aging-cand-file>
 # column so the task fields cannot drift), and the LANE_LATEST
 # footer. Inputs: the spec file (one slice, rows-file, enrich-file line
 # per slice, tab-separated), the shared tagged-subsets file
-# (kind SORT_SEP slice SORT_SEP rel SORT_SEP row), and the sorted aging
-# and Blocked-view candidate files.
-global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> <outfile>
+# (kind SORT_SEP slice SORT_SEP rel SORT_SEP row), and the sorted aging,
+# Blocked-view, stalled, and debris candidate files.
+global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> <stalled-sorted> <debris-sorted> <outfile>
 	AWK_SPEC="$1" AWK_SUBSETS="$2" AWK_AGING_IN="$3" AWK_BLOCKED_IN="$4" \
-		AWK_OUT="$5" \
+		AWK_STALLED_IN="$5" AWK_DEBRIS_IN="$6" \
+		AWK_OUT="$7" \
 		AWK_NA="$NA" \
 		AWK_DASH="$DASHBOARD_NAME" \
 		AWK_TH_HIGH="$(lane_table_header 1)" \
@@ -2396,6 +2490,7 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 				while ((getline line < sen[i]) > 0) {
 					split(line, ef, sep)
 					ereason[sn[i] sep ef[2]] = ef[8]
+					ename[sn[i] sep ef[2]] = ef[9]
 					if (ef[5] != "" && (newest == "" || ef[5] > newest)) newest = ef[5]
 				}
 				close(sen[i])
@@ -2404,7 +2499,6 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 				split(line, tf, sep)
 				row = tf[4]
 				if (tf[1] == "blocked") {
-					b_n++
 					blocked_row[tf[2] sep tf[3]] = row
 				}
 				else { h_n++; high_all = high_all projrow(tf[2], row) "\n" }
@@ -2423,10 +2517,33 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 				sub(/^\| /, "", r)
 				sub(/\|$/, "", r)
 				sub(/[ \t\r]+$/, "", r)
-				split(r, cells, / \| /)
+					split(r, cells, / \| /)
 				blocked_out = blocked_out "| " bf[2] " | " cells[1] " | " mdescape(ereason[key]) " | " cells[3] " | " cells[4] " |\n"
+				b_n++
 			}
 			close(ENVIRON["AWK_BLOCKED_IN"])
+			while ((getline line < ENVIRON["AWK_STALLED_IN"]) > 0) {
+				split(line, tf, sep)
+				key = tf[1] sep tf[2]
+				nm = (key in ename) ? ename[key] : tf[2]
+				s_n++
+				stalled_out = stalled_out "| " tf[1] " | [" mdescape(nm) "](" tf[1] "/" tf[2] ") | " mdescape(tf[3]) " | " mdescape(tf[4]) " |\n"
+			}
+			close(ENVIRON["AWK_STALLED_IN"])
+			while ((getline line < ENVIRON["AWK_DEBRIS_IN"]) > 0) {
+				split(line, tf, sep)
+				d_n++
+				if (tf[2] == "unticked-criteria") {
+					key = tf[1] sep tf[3]
+					nm = (key in ename) ? ename[key] : tf[3]
+				}
+				else {
+					nm = tf[3]
+					sub(/.*\//, "", nm)
+				}
+				debris_out = debris_out "| " tf[1] " | " tf[2] " | [" mdescape(nm) "](" tf[1] "/" tf[3] ") | " mdescape(tf[4]) " |\n"
+			}
+			close(ENVIRON["AWK_DEBRIS_IN"])
 			out = ENVIRON["AWK_OUT"]
 			printf "%s", "# Global Task Dashboard\n\n" > out
 			printf "%s", "*Aggregated attention view over every project slice in this store. Auto-generated by `tasks render --global`; do not edit by hand.*\n\n" > out
@@ -2434,9 +2551,9 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 			printf "%s", "| Signal | Count |\n|--------|-------|\n" > out
 			printf "| [High-priority not started](#high-priority-not-started) | %d |\n", h_n + 0 > out
 			printf "| [Blocked](#blocked) | %d |\n", b_n + 0 > out
-			printf "%s", "| [Stalled](#stalled) | 0 |\n" > out
+			printf "| [Stalled](#stalled) | %d |\n", s_n + 0 > out
 			printf "| [Aging](#aging) | %d |\n", a_n + 0 > out
-			printf "%s", "| [Unowned debris](#unowned-debris) | 0 |\n" > out
+			printf "| [Unowned debris](#unowned-debris) | %d |\n", d_n + 0 > out
 			if (pending_link_sets > 0) printf "| [Pending link sets](#pending-link-sets) | %d |\n", pending_link_sets > out
 			printf "%s", "\nProjects:" > out
 			if (ns == 0) printf "%s", " (none)" > out
@@ -2448,10 +2565,15 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 			printf "%s", "\n## Blocked\n\n" > out
 			printf "%s", "| Project | Task | Reason | Created | Updated |\n|----------|------|--------|---------|---------|\n" > out
 			printf "%s", blocked_out > out
-			printf "%s", "\n## Stalled\n\n*Not yet aggregated: the cross-board churn scan lands with the signal-completion pass.*\n" > out
+			printf "%s", "\n## Stalled\n\n" > out
+			printf "%s", "| Project | Task | Flag | Evidence |\n|----------|------|------|----------|\n" > out
+			printf "%s", stalled_out > out
+			printf "%s", "\n*H4 (tokens-without-state-change) is excluded from this view: the metrics ledger attributes tokens to bare task IDs with no board qualifier, so cross-board token sums would mis-attribute; the single-board `tasks stuck` keeps H4.*\n" > out
 			printf "%s", "\n## Aging\n\n| Project | Task | Updated |\n|----------|------|---------|\n" > out
 			printf "%s", aging_out > out
-			printf "%s", "\n## Unowned debris\n\n*Not yet aggregated: the claim-debris scan lands with the signal-completion pass.*\n" > out
+			printf "%s", "\n## Unowned debris\n\n" > out
+			printf "%s", "| Project | Class | Item | Detail |\n|----------|-------|------|--------|\n" > out
+			printf "%s", debris_out > out
 			printf "\n---\n\n*Last updated: %s*\n", (newest == "" ? na : newest) > out
 		}
 	' /dev/null
@@ -2472,13 +2594,15 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 # carries its project attribution (the 2026-12-07 layout ruling: the
 # five signal views are the parent's only task rows in both forms, so
 # the projects index stands in the dropped boards array's place), and
-# the Blocked signal adds the Status Reason verbatim. Stalled and
-# Unowned debris emit zero counts and empty rows until the
-# signal-completion pass lands their scans, mirroring the human view's
-# placeholders.
-global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> <outfile> <generated-stamp>
+# the Blocked signal adds the Status Reason verbatim, the Stalled rows
+# add the flag and its evidence digest (the same relinked text the human
+# view carries), and the Unowned debris rows are
+# project/class/item/detail records (a sidecar with no task file has no
+# task row to borrow), every row closing with its project attribution.
+global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> <stalled-sorted> <debris-sorted> <outfile> <generated-stamp>
 	AWK_SPEC="$1" AWK_SUBSETS="$2" AWK_AGING_IN="$3" AWK_BLOCKED_IN="$4" \
-		AWK_OUT="$5" AWK_GENERATED="$6" AWK_SCHEMA_VERSION="$SCHEMA_VERSION" \
+		AWK_STALLED_IN="$5" AWK_DEBRIS_IN="$6" \
+		AWK_OUT="$7" AWK_GENERATED="$8" AWK_SCHEMA_VERSION="$SCHEMA_VERSION" \
 		AWK_NA="$NA" AWK_DEFAULT_PRIORITY="$DEFAULT_PRIORITY" \
 		AWK_CURRENT_DIR="$CURRENT_DIR" AWK_ARCHIVE_DIR="$ARCHIVE_DIR" \
 		AWK_DASH="$DASHBOARD_NAME" \
@@ -2517,7 +2641,7 @@ global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sor
 				close(efile[si])
 			}
 		}
-		function row_json(key, project, reason,    f, nb, sd, lane, cr, obj) {
+		function row_json(key, project, reason, extras,    f, nb, sd, lane, cr, obj) {
 			if (!(key in r_rel)) return ""
 			f = r_rel[key]
 			nb = f
@@ -2536,6 +2660,7 @@ global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sor
 			obj = obj ",\"completed\":" jq(r_completed[key]) ",\"duration\":" jq(r_duration[key]) ",\"owner\":" jq(r_owner[key])
 			obj = obj ",\"claim_owner\":" jq(r_claim[key])
 			if (reason != "") obj = obj ",\"reason\":" jq(reason)
+			if (extras != "") obj = obj extras
 			if (project != "") obj = obj ",\"project\":" jq(project)
 			return obj "}"
 		}
@@ -2549,13 +2674,11 @@ global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sor
 			h_all = ""; h_n = 0; b_n = 0
 			while ((getline line < ENVIRON["AWK_SUBSETS"]) > 0) {
 				split(line, tf, sep)
-				if (tf[1] == "blocked") { b_n++ }
-				else {
-					rj = row_json(tf[2] sep tf[3], tf[2], "")
-					if (rj == "") continue
-					h_all = h_all (h_all == "" ? "" : ",") rj
-					h_n++
-				}
+				if (tf[1] == "blocked") continue
+				rj = row_json(tf[2] sep tf[3], tf[2], "")
+				if (rj == "") continue
+				h_all = h_all (h_all == "" ? "" : ",") rj
+				h_n++
 			}
 			close(ENVIRON["AWK_SUBSETS"])
 			b_all = ""; first_b = 1
@@ -2565,6 +2688,7 @@ global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sor
 				if (rj == "") continue
 				b_all = b_all (first_b ? "" : ",") rj
 				first_b = 0
+				b_n++
 			}
 			close(ENVIRON["AWK_BLOCKED_IN"])
 			a_all = ""; first_a = 1; a_n = 0
@@ -2580,9 +2704,28 @@ global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sor
 			printf "%s", "{\"schema_version\":" schema ",\"type\":\"global_dashboard\",\"generated\":" jq(ENVIRON["AWK_GENERATED"]) ",\"projects\":[" proj_json "],\"signals\":{" > out
 			printf "%s", "\"high_priority_not_started\":{\"count\":" h_n ",\"rows\":[" h_all "]}," > out
 			printf "%s", "\"blocked\":{\"count\":" b_n ",\"rows\":[" b_all "]}," > out
-			printf "%s", "\"stalled\":{\"count\":0,\"rows\":[]}," > out
+			s_all = ""; first_s = 1; s_n = 0
+			while ((getline line < ENVIRON["AWK_STALLED_IN"]) > 0) {
+				split(line, tf, sep)
+				rj = row_json(tf[1] sep tf[2], tf[1], "", ",\"flag\":" jq(tf[3]) ",\"evidence\":" jq(tf[4]))
+				if (rj == "") continue
+				s_all = s_all (first_s ? "" : ",") rj
+				first_s = 0
+				s_n++
+			}
+			close(ENVIRON["AWK_STALLED_IN"])
+			d_all = ""; first_d = 1; d_n = 0
+			while ((getline line < ENVIRON["AWK_DEBRIS_IN"]) > 0) {
+				split(line, tf, sep)
+				dj = "{\"project\":" jq(tf[1]) ",\"class\":" jq(tf[2]) ",\"item\":" jq(tf[1] "/" tf[3]) ",\"detail\":" jq(tf[4]) "}"
+				d_all = d_all (first_d ? "" : ",") dj
+				first_d = 0
+				d_n++
+			}
+			close(ENVIRON["AWK_DEBRIS_IN"])
+			printf "%s", "\"stalled\":{\"count\":" s_n ",\"rows\":[" s_all "]}," > out
 			printf "%s", "\"aging\":{\"count\":" a_n ",\"rows\":[" a_all "]}," > out
-			printf "%s", "\"unowned_debris\":{\"count\":0,\"rows\":[]}}}" > out
+			printf "%s", "\"unowned_debris\":{\"count\":" d_n ",\"rows\":[" d_all "]}}}" > out
 			printf "%s", "\n" > out
 		}
 	' /dev/null
@@ -2591,11 +2734,13 @@ global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sor
 # Assemble the parent document for the store root into <outfile>: the
 # structural slice sweep, the per-board shared-flock snapshots covering
 # enumeration and reads, the per-board rows assembly (board_files +
-# assemble_rows + one LC_ALL=C sort), the enrichment scan, the subset
-# selection, and the composition. The snapshots release before the
-# commit so a writer never waits on the parent lock for assembly time.
-# Every fallible step returns non-zero so the cadence hook's containment
-# boundary can degrade any internal failure to its warn.
+# assemble_rows + one LC_ALL=C sort), the enrichment scan, the Stalled
+# and debris scans (both per board, inside that board's snapshot span),
+# the subset selection, and the composition. The snapshots release
+# before the commit so a writer never waits on the parent lock for
+# assembly time. Every fallible step returns non-zero so the cadence
+# hook's containment boundary can degrade any internal failure to its
+# warn.
 # <held-slice>, when given (the cadence hook's call), names the board
 # whose exclusive lock the CALLER already holds: its snapshot is skipped
 # (matched by lock-file identity, so a symlinked slice whose .lock
@@ -2613,27 +2758,36 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice] [aging-days]
 	local slice i
 	local -a slices=()
 	while IFS= read -r slice; do slices+=("$slice"); done < <(structural_slices | LC_ALL=C sort)
-	local aging_cutoff
-	aging_cutoff="$(date -d "@$(( $(date -d "$(now)" +%s) - aging_days * 86400 ))" '+%Y-%m-%d %H:%M')" || return 1
+	local now now_epoch aging_cutoff
+	now="$(now)"
+	now_epoch="$(stamp_epoch "$now")"
+	aging_cutoff="$(date -d "@$(( now_epoch - aging_days * 86400 ))" '+%Y-%m-%d %H:%M')" || return 1
 	local held_lock_id=""
 	if [[ -n "$held" ]]; then
 		held_lock_id="$(stat -c '%d:%i' "$store/$held/$LOCK_NAME" 2>/dev/null)" || held_lock_id=""
 	fi
-	local -a rows_t=() enrich_t=()
-	local rows_file enrich_file
+	local -a rows_t=() enrich_t=() stall_t=() debris_t=()
+	local rows_file enrich_file stall_file debris_file
 	for slice in "${slices[@]+${slices[@]}}"; do
 		rows_file="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 		enrich_file="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
+		stall_file="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
+		debris_file="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 		rows_t+=("$rows_file")
 		enrich_t+=("$enrich_file")
+		stall_t+=("$stall_file")
+		debris_t+=("$debris_file")
 	done
-	local spec_t subsets_t aging_t blocked_t
+	local spec_t subsets_t aging_t blocked_t stalled_t debris_all_t stall_raw_t
 	spec_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 	subsets_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 	aging_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 	blocked_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
-	local -a temps=("$out" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t")
-	temps+=("${rows_t[@]+${rows_t[@]}}" "${enrich_t[@]+${enrich_t[@]}}")
+	stalled_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
+	debris_all_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
+	stall_raw_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
+	local -a temps=("$out" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$stall_raw_t")
+	temps+=("${rows_t[@]+${rows_t[@]}}" "${enrich_t[@]+${enrich_t[@]}}" "${stall_t[@]+${stall_t[@]}}" "${debris_t[@]+${debris_t[@]}}")
 	if [[ -n "$json_out" ]]; then temps+=("$json_out"); fi
 	arm_tmp_cleanup_trap "${temps[@]}"
 	: >"$spec_t"
@@ -2685,6 +2839,8 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice] [aging-days]
 			if [[ -n "$held" && "$GLOBAL_FAULT" == "sort" ]]; then return 1; fi
 			LC_ALL=C sort -o "${rows_t[i]}" "${rows_t[i]}" || return 1
 			global_enrich_scan "$store/$slice" "${files[@]}" >"${enrich_t[i]}" || return 1
+			global_stalled_scan "${slices[i]}" "$store/$slice" "$now" "$now_epoch" >"${stall_t[i]}" || return 1
+			global_debris_scan "${slices[i]}" "$store/$slice" "${enrich_t[i]}" "$aging_cutoff" "$now" >"${debris_t[i]}" || return 1
 		fi
 	done
 	global_release_snapshots "${snap_fds[@]+${snap_fds[@]}}"
@@ -2699,16 +2855,51 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice] [aging-days]
 	done
 	LC_ALL=C sort -o "$aging_t" "$aging_t" || return 1
 	LC_ALL=C sort -o "$blocked_t" "$blocked_t" || return 1
+	# The stalled records: the per-slice scan streams merge into one file,
+	# one awk pairs each flag with its evidence line and relinks both under
+	# the parent-relative link rule (the H2 digests embed ../reports/ forms),
+	# then one sort pins the view order. The debris records merge and sort
+	# the same way, no relink needed (the composer builds their links from
+	# the item rel itself).
+	: >"$stall_raw_t"
+	if ((${#slices[@]} > 0)); then cat "${stall_t[@]}" >"$stall_raw_t"; fi
+	awk "$AWK_RELINK_FORMS"'
+		BEGIN { sep = "\034" }
+		function flush() {
+			if (flag == "") return
+			print sl sep rel sep relink_forms(flag, sl) sep relink_forms(evidence, sl)
+			flag = ""; evidence = ""; rel = ""
+		}
+		{
+			i = index($0, "\t")
+			sl = substr($0, 1, i - 1)
+			text = substr($0, i + 1)
+			if (text ~ /^H[123] /) {
+				flush()
+				flag = text
+				rel = substr(text, 4)
+				p = index(rel, ": ")
+				if (p > 0) rel = substr(rel, 1, p - 1)
+			} else if (text ~ /^  evidence: /) {
+				evidence = substr(text, 13)
+			}
+		}
+		END { flush() }
+	' "$stall_raw_t" >"$stalled_t" || return 1
+	LC_ALL=C sort -o "$stalled_t" "$stalled_t" || return 1
+	: >"$debris_all_t"
+	if ((${#slices[@]} > 0)); then cat "${debris_t[@]}" >"$debris_all_t"; fi
+	LC_ALL=C sort -o "$debris_all_t" "$debris_all_t" || return 1
 	# The JSON mode swaps the composer: the envelope reads the same
 	# intermediates (spec, tagged subsets, sorted aging and Blocked
 	# candidates) the human document does, so the two forms can never
 	# drift on selection or order; the human outfile stays untouched.
 	if [[ -n "$json_out" ]]; then
-		global_json_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$json_out" "$(now)" || return 1
+		global_json_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$json_out" "$(now)" || return 1
 	else
-		global_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$out" || return 1
+		global_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$out" || return 1
 	fi
-	rm -f -- "${rows_t[@]+${rows_t[@]}}" "${enrich_t[@]+${enrich_t[@]}}" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t"
+	rm -f -- "${rows_t[@]+${rows_t[@]}}" "${enrich_t[@]+${enrich_t[@]}}" "${stall_t[@]+${stall_t[@]}}" "${debris_t[@]+${debris_t[@]}}" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$stall_raw_t"
 }
 
 # The write path behind `tasks render --global`: validate the store,
@@ -2724,6 +2915,19 @@ cmd_render_global() {
 	out="$(mktemp "$store/$DASHBOARD_NAME.XXXXXX")"
 	arm_tmp_cleanup_trap "$out"
 	assemble_global_dashboard "$store" "$out" "" "$aging"
+	# The parent's per-project index links every enumerated slice's
+	# dashboard.md unconditionally (the 2026-12-07 layout ruling), so an
+	# enumerated slice whose dashboard.md is absent renders a dead index
+	# link. This verb is the repair path: surface each missing target on
+	# stderr at creation, one warning per slice, without repairing it or
+	# refusing. The cadence hook and the read verb stay quiet: the hook's
+	# trigger is itself a child's render, and the read neither writes nor
+	# repairs.
+	local -a render_slices=()
+	while IFS= read -r slice; do render_slices+=("$slice"); done < <(structural_slices | LC_ALL=C sort)
+	for slice in "${render_slices[@]+${render_slices[@]}}"; do
+		[[ -f "$store/$slice/$DASHBOARD_NAME" ]] || warn "the store-root parent links $slice/$DASHBOARD_NAME but it is absent (render the slice with 'tasks render --dir $store/$slice', or run the make render-dashboards sweep)"
+	done
 	acquire_global_lock "$store"
 	mv -f "$out" "$store/$DASHBOARD_NAME"
 	trap - EXIT
@@ -6266,6 +6470,300 @@ stuck_evidence_line() { # <label> <stamps...>
 	printf '%s' "$out"
 }
 
+# The stuck scan's classification core, shared by the single-board verb
+# and the global render's Stalled view so the two surfaces can never
+# drift on what fires: the L0 pass (stuck_scan_files), the L1 pass
+# (stuck_events_scan through the torn-tail protocol), the claim-window
+# classification for H1/H2, and the ledger classification for H3. Flags
+# and their evidence lines print to stdout verbatim (one flag line, then
+# its evidence line); the counts and the L0 file count travel in the
+# STUCK_FLAG_COUNT, STUCK_LIVE_CLAIMS, STUCK_HAVE_LEDGER, and
+# STUCK_FILE_COUNT globals, and the per-unit H4 reference maps in the
+# STUCK_H4_* globals (collected only when <want-h4-refs> is 1, the
+# single-board verb's metrics mode). An invalid ledger record returns 1
+# without a message of its own (the EVENT_BAD diagnostic is already on
+# stderr); the caller maps that to its own EVENT_CORRUPT refusal with
+# its own label, so the single-board verb and the global assembly keep
+# their own error wording.
+stuck_flags_scan() { # <tasks_dir> <now> <now-epoch> <logged> <stall> <repeat> <unchanged> <horizon> <want-h4-refs> <ledger-note-label>
+	local tasks_dir="$1" now="$2" now_epoch="$3"
+	local logged_events="$4" stall_minutes="$5" repeat_identical="$6" unchanged_failure="$7" horizon_minutes="$8"
+	local want_h4="${9:-0}" ledger_label="${10:-stuck}"
+	STUCK_FLAG_COUNT=0; STUCK_LIVE_CLAIMS=0; STUCK_HAVE_LEDGER=0; STUCK_FILE_COUNT=0
+	local -a files=()
+	board_files "$tasks_dir" files
+	STUCK_FILE_COUNT="${#files[@]}"
+
+	# ---- pass 1: L0 scan (one awk over every task file) -------------------------
+	local -A status_of=() arch_of=() owner_of=() completed_of=()
+	local -a entry_recs=() scan_recs=() # rel, ts, from, report, digest
+	if ((${#files[@]} > 0)); then
+		mapfile -t scan_recs < <(stuck_scan_files "$tasks_dir" "${files[@]}")
+	fi
+	local rec tag rel st arch own donest e_ts e_from e_rep e_dig ev_rel
+	for rec in "${scan_recs[@]+${scan_recs[@]}}"; do
+		case "${rec%%$'\034'*}" in
+			H) IFS=$'\034' read -r tag rel st arch own donest <<<"$rec"
+				status_of["$rel"]="$st"; arch_of["$rel"]="$arch"
+				owner_of["$rel"]="$own"
+				completed_of["$rel"]="$donest" ;;
+			E) IFS=$'\034' read -r tag rel e_ts e_from e_rep e_dig <<<"$rec"
+				entry_recs+=("$rel"$'\034'"$e_ts"$'\034'"$e_from"$'\034'"$e_rep"$'\034'"$e_dig") ;;
+		esac
+	done
+
+	# ---- pass 2: L1 scan (typed event ledger) -----------------------------------
+	local -a ev_recs=() # ts, type, task, generation, outcome, checkpoint, report
+	local have_ledger=0 ledger="$tasks_dir/$EVENT_LOG_NAME"
+	if [[ -s "$ledger" ]]; then
+		local read_from rc=0 ev_out
+		ledger_read_source "$ledger" read_from "$ledger_label"
+		[[ "$read_from" == "$ledger" ]] || arm_tmp_cleanup_trap "$read_from"
+		ev_out="$(stuck_events_scan "$read_from")" || rc=$?
+		((rc == 0)) || return 1
+		((${#ev_out} > 0)) && mapfile -t ev_recs <<<"$ev_out"
+		have_ledger=1
+	fi
+
+	# The newest acquisition event per task and generation, the L1 claim
+	# window boundary, and each task's newest event stamp for H4's mutation
+	# reference; append order means the last match is the newest.
+	local -A acq_of=() newest_ev_of=()
+	local ev_ts ev_type ev_task ev_gen ev_outc ev_chk ev_rep
+	if ((have_ledger)); then
+		for rec in "${ev_recs[@]+${ev_recs[@]}}"; do
+			IFS=$'\034' read -r ev_ts ev_type ev_task ev_gen ev_outc ev_chk ev_rep <<<"$rec"
+			case "$ev_type" in
+				claim.acquired | claim.recovered | claim.migrated) acq_of["$ev_task"$'\034'"$ev_gen"]="$ev_ts" ;;
+			esac
+			[[ -z "${newest_ev_of[$ev_task]:-}" || "$ev_ts" > "${newest_ev_of[$ev_task]}" ]] && newest_ev_of["$ev_task"]="$ev_ts"
+		done
+	fi
+
+	# ---- pass 3: classification -------------------------------------------------
+	local -a claims=() flag_out=() toks=()
+	local live_claims=0 flag_count=0
+	local file claim_rel task_rel ws tok crel i h2_stamp_str newest_entry
+	local -a w_ts=() w_from=() w_dig=() h2_keys=() h2_stamps=() fired_rels=() h3_ev_stamps=()
+	local -A h2_n=() h2_st=() h3_run=() h3_sig=() h3_stamps=() h3_fired=() h3_fire=()
+	local key h2_from h2_dig h2_prev mstone ref mstone_desc
+	local ref_epoch age_min stall_ok sig acq_key h3_newest_epoch
+	local h3_cnt h3_outc h3_chk h3_rep h3_stamps_str h3_rel f
+	local h4_unit
+	for file in "$tasks_dir/$CURRENT_DIR"/*.md.claim; do
+		[[ -e "$file" ]] || continue
+		claims+=("${file#"$tasks_dir/"}")
+	done
+	for claim_rel in "${claims[@]+${claims[@]}}"; do
+		task_rel="${claim_rel%.claim}"
+		[[ -f "$tasks_dir/$task_rel" ]] || continue
+		st="${status_of[$task_rel]:-}"
+		(( "${arch_of[$task_rel]:-0}" == 1 )) && continue
+		is_terminal_status "$st" && continue
+		claim_sidecar_read "$tasks_dir/$claim_rel"
+		claim_created_is_expired "${CS_CREATED:-}" "$now" && continue # expired: recovery owns it
+		live_claims=$((live_claims + 1))
+		# The claim window: the newest lifecycle event matching the
+		# sidecar's generation (the acquisition stamp), falling back to the
+		# sidecar created stamp when no matching event exists (a pre-ledger
+		# or legacy sidecar). An unprovable window runs no window heuristic.
+		ws="${CS_CREATED:-}"
+		if [[ -n "${CS_GENERATION:-}" ]]; then
+			acq_key="$task_rel"$'\034'"${CS_GENERATION}"
+			[[ -n "${acq_of[$acq_key]+x}" ]] && ws="${acq_of[$acq_key]}"
+		fi
+		[[ -n "$ws" ]] || continue
+		w_ts=(); w_from=(); w_dig=()
+		mstone=""
+		newest_entry=""
+		# One pass over the task's entries builds the claim-window arrays for
+		# H1/H2, the newest report-link milestone candidate for H1's stall
+		# (milestones count across all dates, the window only bounds churn), and
+		# the task's newest entry stamp for H4's mutation reference (any date).
+		for rec in "${entry_recs[@]+${entry_recs[@]}}"; do
+			IFS=$'\034' read -r ev_rel e_ts e_from e_rep e_dig <<<"$rec"
+			[[ "$ev_rel" == "$task_rel" ]] || continue
+			if [[ "$e_ts" == "$ws" || "$e_ts" > "$ws" ]]; then
+				w_ts+=("$e_ts"); w_from+=("$e_from"); w_dig+=("$e_dig")
+			fi
+			[[ "$e_rep" == "1" && "$e_ts" > "$mstone" ]] && mstone="$e_ts"
+			[[ -z "$newest_entry" || "$e_ts" > "$newest_entry" ]] && newest_entry="$e_ts"
+		done
+		if [[ "$st" == "$STATUS_IN_PROGRESS" ]]; then
+			# H1: churn without progress. The milestone set is the L0
+			# report-link entries and Completed dependency targets plus, when
+			# the ledger exists, the passing attempts with a report.
+			mapfile -t toks < <(dependency_tokens "$tasks_dir/$task_rel")
+			for tok in "${toks[@]+${toks[@]}}"; do
+				[[ "$tok" == "$(task_id_of_basename "${task_rel##*/}")" ]] && continue
+				for crel in "${!status_of[@]}"; do
+					[[ "$(task_id_of_basename "${crel##*/}")" == "$tok" ]] || continue
+					[[ "${status_of[$crel]:-}" == "$STATUS_COMPLETED" && -n "${completed_of[$crel]:-}" ]] || continue
+					[[ "${completed_of[$crel]}" > "$mstone" ]] && mstone="${completed_of[$crel]}"
+				done
+			done
+			if ((have_ledger)); then
+				for rec in "${ev_recs[@]+${ev_recs[@]}}"; do
+					IFS=$'\034' read -r ev_ts ev_type ev_task ev_gen ev_outc ev_chk ev_rep <<<"$rec"
+					[[ "$ev_task" == "$task_rel" && "$ev_type" == "attempt.completed" && "$ev_outc" == "$OUTCOME_PASS" && -n "$ev_rep" && "$ev_ts" > "$mstone" ]] && mstone="$ev_ts"
+				done
+			fi
+			# The stall reference clamps to the claim window: a milestone
+			# counts only when it postdates the window open, and the window
+			# open replaces the old Created floor, so a fresh claim never
+			# inherits its file's age (unprovable staleness never fires).
+			ref="$mstone"
+			[[ -n "$ref" && "$ref" > "$ws" ]] || ref="$ws"
+			stall_ok=0; age_min=-1
+			if [[ -n "$ref" ]]; then
+				ref_epoch="$(stamp_epoch "$ref")"
+				if [[ -n "$ref_epoch" && -n "$now_epoch" ]]; then
+					age_min=$(( (now_epoch - ref_epoch) / 60 ))
+					(( age_min >= stall_minutes )) && stall_ok=1
+				fi
+			fi
+			if (( ${#w_ts[@]} >= logged_events && stall_ok == 1 )); then
+				if [[ -n "$mstone" && "$mstone" == "$ref" ]]; then
+					mstone_desc="last progress milestone $mstone ($age_min minutes ago; stall threshold $stall_minutes)"
+				else
+					mstone_desc="no progress milestone inside the claim window, stall measured from the window open $ref ($age_min minutes; stall threshold $stall_minutes)"
+				fi
+				flag_out+=("H1 $task_rel: churn without progress: ${#w_ts[@]} work log entries in the claim window since $ws (owner ${owner_of[$task_rel]:-unknown}, generation ${CS_GENERATION:-none}); $mstone_desc")
+				flag_out+=("$(stuck_evidence_line "entries at" "${w_ts[@]}")")
+				flag_count=$((flag_count + 1))
+			fi
+		fi
+		# H2: identical recorded actions from one author inside the window.
+		h2_n=(); h2_st=()
+		for ((i = 0; i < ${#w_ts[@]}; i++)); do
+			key="${w_from[$i]}"$'\034'"${w_dig[$i]}"
+			h2_n["$key"]=$(( ${h2_n["$key"]:-0} + 1 ))
+			h2_st["$key"]="${h2_st["$key"]:-}${h2_st["$key"]:+,}${w_ts[$i]}"
+		done
+		h2_keys=()
+		for key in "${!h2_n[@]}"; do h2_keys+=("$key"); done
+		if ((${#h2_keys[@]} > 0)); then
+			mapfile -t h2_keys < <(printf '%s\n' "${h2_keys[@]}" | LC_ALL=C sort)
+		fi
+		for key in "${h2_keys[@]+${h2_keys[@]}}"; do
+			(( h2_n["$key"] >= repeat_identical )) || continue
+			h2_from="${key%%$'\034'*}"; h2_dig="${key#*$'\034'}"
+			h2_prev="${h2_dig:0:60}"
+			(( ${#h2_dig} > 60 )) && h2_prev+="..."
+			flag_out+=("H2 $task_rel: ${h2_n[$key]} identical recorded actions by $h2_from in the claim window since $ws (digest \"$h2_prev\")")
+			h2_stamp_str="${h2_st[$key]}"
+			h2_stamps=(); IFS=',' read -ra h2_stamps <<<"$h2_stamp_str"
+			flag_out+=("$(stuck_evidence_line "entries at" "${h2_stamps[@]}")")
+			flag_count=$((flag_count + 1))
+		done
+		# H4 reference: the task's newest recorded board mutation (work log
+		# entries plus event-ledger records, any date; the canonical stamp
+		# format sorts lexicographically in chronological order), clamped to
+		# the claim window open so a fresh claim never inherits its file's
+		# history. Tokens accumulate from here, so every mutation resets the
+		# token window: the without-state-change reference the heuristic is
+		# named for. The reference lands directly in the per-unit maps the
+		# aggregation pass reads, so no re-parse step exists.
+		if ((want_h4)); then
+			ref="$ws"
+			[[ -n "$newest_entry" && "$newest_entry" > "$ref" ]] && ref="$newest_entry"
+			[[ -n "${newest_ev_of[$task_rel]:-}" && "${newest_ev_of[$task_rel]}" > "$ref" ]] && ref="${newest_ev_of[$task_rel]}"
+			ref_epoch="$(stamp_epoch "$ref")"
+			if [[ -n "$ref_epoch" ]]; then
+				h4_unit="$(task_id_of_basename "${task_rel##*/}")"
+				# A basename that parses to no task id (no stamp boundary
+				# qualifies) has no unit to attribute records to; writing
+				# the empty key would crash the associative maps (bad array
+				# subscript) and kills the whole scan.
+				[[ -n "$h4_unit" ]] || continue
+				STUCK_H4_REFEPOCH_OF["$h4_unit"]="$ref_epoch"
+				STUCK_H4_REFSTAMP_OF["$h4_unit"]="$ref"
+				STUCK_H4_WSOF["$h4_unit"]="$ws"
+				STUCK_H4_RELOF["$h4_unit"]="$task_rel"
+			fi
+		fi
+	done
+
+	# H3: unchanged failure retries over the ledger's failed attempts,
+	# every live task (a failure run spans claim windows; releases and
+	# re-claims between retries are the cycle itself, not a reset). The
+	# horizon gate sits at fire time: an out-of-horizon crossing leaves
+	# the run unfired rather than parked, so a later in-horizon failure
+	# re-tests and fires with the run's full stamp set; an unparseable
+	# stamp never fires (recency unprovable, the claim-expiry
+	# philosophy).
+	if ((have_ledger)); then
+		for rec in "${ev_recs[@]+${ev_recs[@]}}"; do
+			IFS=$'\034' read -r ev_ts ev_type ev_task ev_gen ev_outc ev_chk ev_rep <<<"$rec"
+			st="${status_of[$ev_task]:-}"
+			[[ -n "$st" ]] || continue
+			(( "${arch_of[$ev_task]:-0}" == 1 )) && continue
+			is_terminal_status "$st" && continue
+			case "$ev_type" in
+				claim.expired | claim.recovered | claim.migrated)
+					h3_run["$ev_task"]=0; h3_sig["$ev_task"]="" ;;
+				attempt.completed)
+					if [[ "$ev_outc" == "$OUTCOME_FAIL" || "$ev_outc" == "$OUTCOME_ERROR" ]]; then
+						sig="$ev_outc"$'\034'"$ev_chk"$'\034'"$ev_rep"
+						if [[ "${h3_sig[$ev_task]:-}" == "$sig" ]]; then
+							h3_run["$ev_task"]=$(( ${h3_run[$ev_task]:-0} + 1 ))
+							h3_stamps["$ev_task"]+="${h3_stamps[$ev_task]:+,}$ev_ts"
+						else
+							h3_run["$ev_task"]=1
+							h3_sig["$ev_task"]="$sig"
+							h3_stamps["$ev_task"]="$ev_ts"
+						fi
+						if (( ${h3_run[$ev_task]} >= unchanged_failure )) && [[ -z "${h3_fired[$ev_task]:-}" ]]; then
+							h3_newest_epoch="$(stamp_epoch "$ev_ts")"
+							if [[ -n "$h3_newest_epoch" && -n "$now_epoch" ]] \
+								&& (( (now_epoch - h3_newest_epoch) / 60 <= horizon_minutes )); then
+								h3_fired["$ev_task"]=1
+								h3_fire["$ev_task"]="$unchanged_failure"$'\034'"$ev_outc"$'\034'"$ev_chk"$'\034'"$ev_rep"$'\034'"${h3_stamps[$ev_task]}"
+							fi
+						fi
+					else
+						h3_run["$ev_task"]=0; h3_sig["$ev_task"]=""
+					fi ;;
+			esac
+		done
+		fired_rels=()
+		for h3_rel in "${!h3_fired[@]}"; do fired_rels+=("$h3_rel"); done
+		if ((${#fired_rels[@]} > 0)); then
+			mapfile -t fired_rels < <(printf '%s\n' "${fired_rels[@]}" | LC_ALL=C sort)
+		fi
+		for h3_rel in "${fired_rels[@]+${fired_rels[@]}}"; do
+			IFS=$'\034' read -r h3_cnt h3_outc h3_chk h3_rep h3_stamps_str <<<"${h3_fire[$h3_rel]}"
+			flag_out+=("H3 $h3_rel: $h3_cnt failed attempts against an unchanged failure signature (outcome $h3_outc, checkpoint ${h3_chk:-none}, report ${h3_rep:-none})")
+			h3_ev_stamps=(); IFS=',' read -ra h3_ev_stamps <<<"$h3_stamps_str"
+			flag_out+=("$(stuck_evidence_line "failed attempts at" "${h3_ev_stamps[@]}")")
+			flag_count=$((flag_count + 1))
+		done
+	fi
+
+	for f in "${flag_out[@]+${flag_out[@]}}"; do printf '%s\n' "$f"; done
+	STUCK_FLAG_COUNT="$flag_count"
+	STUCK_LIVE_CLAIMS="$live_claims"
+	STUCK_HAVE_LEDGER="$have_ledger"
+}
+
+# The Stalled scan for one slice: the shared classification core under
+# the thresholds' env seams (stuck_threshold's flag slot stays empty;
+# the global surface has no flags), at the caller's evaluation time so
+# every slice of one assembly judges staleness at the same instant.
+# The scan output travels one slice-prefixed line per flag/evidence
+# line (the assembly merges the per-slice streams into one file).
+global_stalled_scan() { # <slice> <tasks_dir> <now> <now-epoch>
+	local slice="$1" dir="$2" now="$3" now_epoch="$4" line
+	local logged_events stall_minutes repeat_identical unchanged_failure horizon_minutes
+	logged_events="$(stuck_threshold "$STUCK_LOGGED_EVENTS_VAR" "$STUCK_LOGGED_EVENTS_DEFAULT" "" "--logged-events")"
+	stall_minutes="$(stuck_threshold "$STUCK_STALL_MINUTES_VAR" "$STUCK_STALL_MINUTES_DEFAULT" "" "--stall-minutes")"
+	repeat_identical="$(stuck_threshold "$STUCK_REPEAT_IDENTICAL_VAR" "$STUCK_REPEAT_IDENTICAL_DEFAULT" "" "--repeat-identical")"
+	unchanged_failure="$(stuck_threshold "$STUCK_UNCHANGED_FAILURE_VAR" "$STUCK_UNCHANGED_FAILURE_DEFAULT" "" "--unchanged-failure")"
+	horizon_minutes="$(stuck_threshold "$STUCK_H3_HORIZON_MINUTES_VAR" "$STUCK_H3_HORIZON_MINUTES_DEFAULT" "" "--h3-horizon-minutes")"
+	stuck_flags_scan "$dir" "$now" "$now_epoch" "$logged_events" "$stall_minutes" "$repeat_identical" "$unchanged_failure" "$horizon_minutes" 0 "global-stalled" \
+		| while IFS= read -r line; do printf '%s\t%s\n' "$slice" "$line"; done
+}
+
 # One awk pass over the board's task files for the stuck scan: one
 # "H<TAB>rel<TAB>status<TAB>arch<TAB>owner<TAB>completed" record per file
 # (first header occurrence wins per field, values kept verbatim with
@@ -6635,40 +7133,6 @@ cmd_stuck() {
 	now="$(now)"
 	now_epoch="$(stamp_epoch "$now")"
 
-	local -a files=()
-	board_files "$tasks_dir" files
-
-	# ---- pass 1: L0 scan (one awk over every task file) -------------------------
-	local -A status_of=() arch_of=() owner_of=() completed_of=()
-	local -a entry_recs=() scan_recs=() # rel, ts, from, report, digest
-	if ((${#files[@]} > 0)); then
-		mapfile -t scan_recs < <(stuck_scan_files "$tasks_dir" "${files[@]}")
-	fi
-	local rec tag rel st arch own donest e_ts e_from e_rep e_dig ev_rel
-	for rec in "${scan_recs[@]+${scan_recs[@]}}"; do
-		case "${rec%%$'\034'*}" in
-			H) IFS=$'\034' read -r tag rel st arch own donest <<<"$rec"
-				status_of["$rel"]="$st"; arch_of["$rel"]="$arch"
-				owner_of["$rel"]="$own"
-				completed_of["$rel"]="$donest" ;;
-			E) IFS=$'\034' read -r tag rel e_ts e_from e_rep e_dig <<<"$rec"
-				entry_recs+=("$rel"$'\034'"$e_ts"$'\034'"$e_from"$'\034'"$e_rep"$'\034'"$e_dig") ;;
-		esac
-	done
-
-	# ---- pass 2: L1 scan (typed event ledger) -----------------------------------
-	local -a ev_recs=() # ts, type, task, generation, outcome, checkpoint, report
-	local have_ledger=0 ledger="$tasks_dir/$EVENT_LOG_NAME"
-	if [[ -s "$ledger" ]]; then
-		local read_from rc=0 ev_out
-		ledger_read_source "$ledger" read_from stuck
-		[[ "$read_from" == "$ledger" ]] || arm_tmp_cleanup_trap "$read_from"
-		ev_out="$(stuck_events_scan "$read_from")" || rc=$?
-		((rc == 0)) || diec "$CODE_EVENT_CORRUPT" "stuck: the ledger has an invalid record (see the EVENT_BAD diagnostic above)"
-		((${#ev_out} > 0)) && mapfile -t ev_recs <<<"$ev_out"
-		have_ledger=1
-	fi
-
 	# ---- pass 2b: L2 scan (task-metrics invocation ledger, seam-gated) ------
 	# The seam (env TASKS_STUCK_METRICS_LEDGER or --metrics-ledger) names the
 	# extractor's invocation ledger; unset or absent means H4 is inactive
@@ -6696,220 +7160,21 @@ cmd_stuck() {
 		have_metrics=1
 	fi
 
-	# The newest acquisition event per task and generation, the L1 claim
-	# window boundary, and each task's newest event stamp for H4's mutation
-	# reference; append order means the last match is the newest.
-	local -A acq_of=() newest_ev_of=()
-	local ev_ts ev_type ev_task ev_gen ev_outc ev_chk ev_rep
-	if ((have_ledger)); then
-		for rec in "${ev_recs[@]+${ev_recs[@]}}"; do
-			IFS=$'\034' read -r ev_ts ev_type ev_task ev_gen ev_outc ev_chk ev_rep <<<"$rec"
-			case "$ev_type" in
-				claim.acquired | claim.recovered | claim.migrated) acq_of["$ev_task"$'\034'"$ev_gen"]="$ev_ts" ;;
-			esac
-			[[ -z "${newest_ev_of[$ev_task]:-}" || "$ev_ts" > "${newest_ev_of[$ev_task]}" ]] && newest_ev_of["$ev_task"]="$ev_ts"
-		done
-	fi
-
-	# ---- pass 3: classification -------------------------------------------------
-	local -a claims=() flag_out=() toks=()
-	local live_claims=0 flag_count=0
-	local file claim_rel task_rel ws tok crel i h2_stamp_str newest_entry
-	local -a w_ts=() w_from=() w_dig=() h2_keys=() h2_stamps=() fired_rels=() h3_ev_stamps=()
-	local -A h2_n=() h2_st=() h3_run=() h3_sig=() h3_stamps=() h3_fired=() h3_fire=() h4_refepoch_of=() h4_refstamp_of=() h4_wsof=() h4_relof=()
-	local key h2_from h2_dig h2_prev mstone ref mstone_desc
-	local ref_epoch age_min stall_ok sig acq_key h3_newest_epoch
-	local h3_cnt h3_outc h3_chk h3_rep h3_stamps_str h3_rel f
-	local h4_unit
-	for file in "$tasks_dir/$CURRENT_DIR"/*.md.claim; do
-		[[ -e "$file" ]] || continue
-		claims+=("${file#"$tasks_dir/"}")
-	done
-	for claim_rel in "${claims[@]+${claims[@]}}"; do
-		task_rel="${claim_rel%.claim}"
-		[[ -f "$tasks_dir/$task_rel" ]] || continue
-		st="${status_of[$task_rel]:-}"
-		(( "${arch_of[$task_rel]:-0}" == 1 )) && continue
-		is_terminal_status "$st" && continue
-		claim_sidecar_read "$tasks_dir/$claim_rel"
-		claim_created_is_expired "${CS_CREATED:-}" "$now" && continue # expired: recovery owns it
-		live_claims=$((live_claims + 1))
-		# The claim window: the newest lifecycle event matching the
-		# sidecar's generation (the acquisition stamp), falling back to the
-		# sidecar created stamp when no matching event exists (a pre-ledger
-		# or legacy sidecar). An unprovable window runs no window heuristic.
-		ws="${CS_CREATED:-}"
-		if [[ -n "${CS_GENERATION:-}" ]]; then
-			acq_key="$task_rel"$'\034'"${CS_GENERATION}"
-			[[ -n "${acq_of[$acq_key]+x}" ]] && ws="${acq_of[$acq_key]}"
-		fi
-		[[ -n "$ws" ]] || continue
-		w_ts=(); w_from=(); w_dig=()
-		mstone=""
-		newest_entry=""
-		# One pass over the task's entries builds the claim-window arrays for
-		# H1/H2, the newest report-link milestone candidate for H1's stall
-		# (milestones count across all dates, the window only bounds churn), and
-		# the task's newest entry stamp for H4's mutation reference (any date).
-		for rec in "${entry_recs[@]+${entry_recs[@]}}"; do
-			IFS=$'\034' read -r ev_rel e_ts e_from e_rep e_dig <<<"$rec"
-			[[ "$ev_rel" == "$task_rel" ]] || continue
-			if [[ "$e_ts" == "$ws" || "$e_ts" > "$ws" ]]; then
-				w_ts+=("$e_ts"); w_from+=("$e_from"); w_dig+=("$e_dig")
-			fi
-			[[ "$e_rep" == "1" && "$e_ts" > "$mstone" ]] && mstone="$e_ts"
-			[[ -z "$newest_entry" || "$e_ts" > "$newest_entry" ]] && newest_entry="$e_ts"
-		done
-		if [[ "$st" == "$STATUS_IN_PROGRESS" ]]; then
-			# H1: churn without progress. The milestone set is the L0
-			# report-link entries and Completed dependency targets plus, when
-			# the ledger exists, the passing attempts with a report.
-			mapfile -t toks < <(dependency_tokens "$tasks_dir/$task_rel")
-			for tok in "${toks[@]+${toks[@]}}"; do
-				[[ "$tok" == "$(task_id_of_basename "${task_rel##*/}")" ]] && continue
-				for crel in "${!status_of[@]}"; do
-					[[ "$(task_id_of_basename "${crel##*/}")" == "$tok" ]] || continue
-					[[ "${status_of[$crel]:-}" == "$STATUS_COMPLETED" && -n "${completed_of[$crel]:-}" ]] || continue
-					[[ "${completed_of[$crel]}" > "$mstone" ]] && mstone="${completed_of[$crel]}"
-				done
-			done
-			if ((have_ledger)); then
-				for rec in "${ev_recs[@]+${ev_recs[@]}}"; do
-					IFS=$'\034' read -r ev_ts ev_type ev_task ev_gen ev_outc ev_chk ev_rep <<<"$rec"
-					[[ "$ev_task" == "$task_rel" && "$ev_type" == "attempt.completed" && "$ev_outc" == "$OUTCOME_PASS" && -n "$ev_rep" && "$ev_ts" > "$mstone" ]] && mstone="$ev_ts"
-				done
-			fi
-			# The stall reference clamps to the claim window: a milestone
-			# counts only when it postdates the window open, and the window
-			# open replaces the old Created floor, so a fresh claim never
-			# inherits its file's age (unprovable staleness never fires).
-			ref="$mstone"
-			[[ -n "$ref" && "$ref" > "$ws" ]] || ref="$ws"
-			stall_ok=0; age_min=-1
-			if [[ -n "$ref" ]]; then
-				ref_epoch="$(stamp_epoch "$ref")"
-				if [[ -n "$ref_epoch" && -n "$now_epoch" ]]; then
-					age_min=$(( (now_epoch - ref_epoch) / 60 ))
-					(( age_min >= stall_minutes )) && stall_ok=1
-				fi
-			fi
-			if (( ${#w_ts[@]} >= logged_events && stall_ok == 1 )); then
-				if [[ -n "$mstone" && "$mstone" == "$ref" ]]; then
-					mstone_desc="last progress milestone $mstone ($age_min minutes ago; stall threshold $stall_minutes)"
-				else
-					mstone_desc="no progress milestone inside the claim window, stall measured from the window open $ref ($age_min minutes; stall threshold $stall_minutes)"
-				fi
-				flag_out+=("H1 $task_rel: churn without progress: ${#w_ts[@]} work log entries in the claim window since $ws (owner ${owner_of[$task_rel]:-unknown}, generation ${CS_GENERATION:-none}); $mstone_desc")
-				flag_out+=("$(stuck_evidence_line "entries at" "${w_ts[@]}")")
-				flag_count=$((flag_count + 1))
-			fi
-		fi
-		# H2: identical recorded actions from one author inside the window.
-		h2_n=(); h2_st=()
-		for ((i = 0; i < ${#w_ts[@]}; i++)); do
-			key="${w_from[$i]}"$'\034'"${w_dig[$i]}"
-			h2_n["$key"]=$(( ${h2_n["$key"]:-0} + 1 ))
-			h2_st["$key"]="${h2_st["$key"]:-}${h2_st["$key"]:+,}${w_ts[$i]}"
-		done
-		h2_keys=()
-		for key in "${!h2_n[@]}"; do h2_keys+=("$key"); done
-		if ((${#h2_keys[@]} > 0)); then
-			mapfile -t h2_keys < <(printf '%s\n' "${h2_keys[@]}" | LC_ALL=C sort)
-		fi
-		for key in "${h2_keys[@]+${h2_keys[@]}}"; do
-			(( h2_n["$key"] >= repeat_identical )) || continue
-			h2_from="${key%%$'\034'*}"; h2_dig="${key#*$'\034'}"
-			h2_prev="${h2_dig:0:60}"
-			(( ${#h2_dig} > 60 )) && h2_prev+="..."
-			flag_out+=("H2 $task_rel: ${h2_n[$key]} identical recorded actions by $h2_from in the claim window since $ws (digest \"$h2_prev\")")
-			h2_stamp_str="${h2_st[$key]}"
-			h2_stamps=(); IFS=',' read -ra h2_stamps <<<"$h2_stamp_str"
-			flag_out+=("$(stuck_evidence_line "entries at" "${h2_stamps[@]}")")
-			flag_count=$((flag_count + 1))
-		done
-		# H4 reference: the task's newest recorded board mutation (work log
-		# entries plus event-ledger records, any date; the canonical stamp
-		# format sorts lexicographically in chronological order), clamped to
-		# the claim window open so a fresh claim never inherits its file's
-		# history. Tokens accumulate from here, so every mutation resets the
-		# token window: the without-state-change reference the heuristic is
-		# named for. The reference lands directly in the per-unit maps the
-		# aggregation pass reads, so no re-parse step exists.
-		if ((have_metrics)); then
-			ref="$ws"
-			[[ -n "$newest_entry" && "$newest_entry" > "$ref" ]] && ref="$newest_entry"
-			[[ -n "${newest_ev_of[$task_rel]:-}" && "${newest_ev_of[$task_rel]}" > "$ref" ]] && ref="${newest_ev_of[$task_rel]}"
-			ref_epoch="$(stamp_epoch "$ref")"
-			if [[ -n "$ref_epoch" ]]; then
-				h4_unit="$(task_id_of_basename "${task_rel##*/}")"
-				# A basename that parses to no task id (no stamp boundary
-				# qualifies) has no unit to attribute records to; writing
-				# the empty key would crash the associative maps (bad array
-				# subscript) and kills the whole scan.
-				[[ -n "$h4_unit" ]] || continue
-				h4_refepoch_of["$h4_unit"]="$ref_epoch"
-				h4_refstamp_of["$h4_unit"]="$ref"
-				h4_wsof["$h4_unit"]="$ws"
-				h4_relof["$h4_unit"]="$task_rel"
-			fi
-		fi
-	done
-
-	# H3: unchanged failure retries over the ledger's failed attempts,
-	# every live task (a failure run spans claim windows; releases and
-	# re-claims between retries are the cycle itself, not a reset). The
-	# horizon gate sits at fire time: an out-of-horizon crossing leaves
-	# the run unfired rather than parked, so a later in-horizon failure
-	# re-tests and fires with the run's full stamp set; an unparseable
-	# stamp never fires (recency unprovable, the claim-expiry
-	# philosophy).
-	if ((have_ledger)); then
-		for rec in "${ev_recs[@]+${ev_recs[@]}}"; do
-			IFS=$'\034' read -r ev_ts ev_type ev_task ev_gen ev_outc ev_chk ev_rep <<<"$rec"
-			st="${status_of[$ev_task]:-}"
-			[[ -n "$st" ]] || continue
-			(( "${arch_of[$ev_task]:-0}" == 1 )) && continue
-			is_terminal_status "$st" && continue
-			case "$ev_type" in
-				claim.expired | claim.recovered | claim.migrated)
-					h3_run["$ev_task"]=0; h3_sig["$ev_task"]="" ;;
-				attempt.completed)
-					if [[ "$ev_outc" == "$OUTCOME_FAIL" || "$ev_outc" == "$OUTCOME_ERROR" ]]; then
-						sig="$ev_outc"$'\034'"$ev_chk"$'\034'"$ev_rep"
-						if [[ "${h3_sig[$ev_task]:-}" == "$sig" ]]; then
-							h3_run["$ev_task"]=$(( ${h3_run[$ev_task]:-0} + 1 ))
-							h3_stamps["$ev_task"]+="${h3_stamps[$ev_task]:+,}$ev_ts"
-						else
-							h3_run["$ev_task"]=1
-							h3_sig["$ev_task"]="$sig"
-							h3_stamps["$ev_task"]="$ev_ts"
-						fi
-						if (( ${h3_run[$ev_task]} >= unchanged_failure )) && [[ -z "${h3_fired[$ev_task]:-}" ]]; then
-							h3_newest_epoch="$(stamp_epoch "$ev_ts")"
-							if [[ -n "$h3_newest_epoch" && -n "$now_epoch" ]] \
-								&& (( (now_epoch - h3_newest_epoch) / 60 <= horizon_minutes )); then
-								h3_fired["$ev_task"]=1
-								h3_fire["$ev_task"]="$unchanged_failure"$'\034'"$ev_outc"$'\034'"$ev_chk"$'\034'"$ev_rep"$'\034'"${h3_stamps[$ev_task]}"
-							fi
-						fi
-					else
-						h3_run["$ev_task"]=0; h3_sig["$ev_task"]=""
-					fi ;;
-			esac
-		done
-		fired_rels=()
-		for h3_rel in "${!h3_fired[@]}"; do fired_rels+=("$h3_rel"); done
-		if ((${#fired_rels[@]} > 0)); then
-			mapfile -t fired_rels < <(printf '%s\n' "${fired_rels[@]}" | LC_ALL=C sort)
-		fi
-		for h3_rel in "${fired_rels[@]+${fired_rels[@]}}"; do
-			IFS=$'\034' read -r h3_cnt h3_outc h3_chk h3_rep h3_stamps_str <<<"${h3_fire[$h3_rel]}"
-			flag_out+=("H3 $h3_rel: $h3_cnt failed attempts against an unchanged failure signature (outcome $h3_outc, checkpoint ${h3_chk:-none}, report ${h3_rep:-none})")
-			h3_ev_stamps=(); IFS=',' read -ra h3_ev_stamps <<<"$h3_stamps_str"
-			flag_out+=("$(stuck_evidence_line "failed attempts at" "${h3_ev_stamps[@]}")")
-			flag_count=$((flag_count + 1))
-		done
-	fi
+	# ---- passes 1-3: the shared classification (L0, L1, H1-H3) ---------------
+	# stuck_flags_scan runs the exact passes the global render's Stalled
+	# view runs, so the single-board verb and the cross-board view can
+	# never drift on what fires; the H4 reference collection rides along
+	# only while the metrics layer is active (the global view never asks
+	# for it). An invalid ledger record returns 1 from the scan; the
+	# EVENT_BAD diagnostic is already on stderr above.
+	local scan_t
+	local -a flag_out=() fired_rels=()
+	scan_t="$(mktemp "${TMPDIR:-/tmp}/tasks-stuck.XXXXXX")" || die "stuck: cannot stage the classification output"
+	stuck_flags_scan "$tasks_dir" "$now" "$now_epoch" "$logged_events" "$stall_minutes" "$repeat_identical" "$unchanged_failure" "$horizon_minutes" "$have_metrics" "stuck" >"$scan_t" \
+		|| { rm -f "$scan_t"; diec "$CODE_EVENT_CORRUPT" "stuck: the ledger has an invalid record (see the EVENT_BAD diagnostic above)"; }
+	local flag_count="$STUCK_FLAG_COUNT" live_claims="$STUCK_LIVE_CLAIMS" have_ledger="$STUCK_HAVE_LEDGER"
+	[[ -s "$scan_t" ]] && mapfile -t flag_out <"$scan_t"
+	rm -f "$scan_t"
 
 	# H4: tokens-without-state-change, one aggregation pass over the
 	# invocation records against every live claim's mutation reference.
@@ -6917,13 +7182,13 @@ cmd_stuck() {
 	# the claim-expiry philosophy); the flag carries the reference so the
 	# reading tells the investigator exactly which silent stretch crossed
 	# the budget.
-	if ((have_metrics && ${#h4_relof[@]} > 0)); then
+	if ((have_metrics && ${#STUCK_H4_RELOF[@]} > 0)); then
 		local -A h4_sum=() h4_cnt=() h4_newest=()
 		local h4_rel h4_ep h4_in h4_out h4_ts h4_refdesc
 		for h4_rec in "${tok_recs[@]+${tok_recs[@]}}"; do
 			IFS=$'\t' read -r h4_ep h4_in h4_out h4_unit h4_ts <<<"$h4_rec"
-			[[ -n "${h4_relof[$h4_unit]:-}" ]] || continue
-			(( h4_ep > ${h4_refepoch_of[$h4_unit]} )) || continue
+			[[ -n "${STUCK_H4_RELOF[$h4_unit]:-}" ]] || continue
+			(( h4_ep > ${STUCK_H4_REFEPOCH_OF[$h4_unit]} )) || continue
 			h4_sum["$h4_unit"]=$(( ${h4_sum["$h4_unit"]:-0} + h4_in + h4_out ))
 			h4_cnt["$h4_unit"]=$(( ${h4_cnt["$h4_unit"]:-0} + 1 ))
 			h4_newest["$h4_unit"]="$h4_ts"
@@ -6935,11 +7200,11 @@ cmd_stuck() {
 		fi
 		for h4_unit in "${fired_rels[@]+${fired_rels[@]}}"; do
 			(( h4_sum["$h4_unit"] >= token_budget )) || continue
-			h4_rel="${h4_relof[$h4_unit]}"
-			if [[ "${h4_refstamp_of[$h4_unit]}" == "${h4_wsof[$h4_unit]}" ]]; then
-				h4_refdesc="the claim window open ${h4_wsof[$h4_unit]}"
+			h4_rel="${STUCK_H4_RELOF[$h4_unit]}"
+			if [[ "${STUCK_H4_REFSTAMP_OF[$h4_unit]}" == "${STUCK_H4_WSOF[$h4_unit]}" ]]; then
+				h4_refdesc="the claim window open ${STUCK_H4_WSOF[$h4_unit]}"
 			else
-				h4_refdesc="the newest board mutation ${h4_refstamp_of[$h4_unit]}"
+				h4_refdesc="the newest board mutation ${STUCK_H4_REFSTAMP_OF[$h4_unit]}"
 			fi
 			flag_out+=("H4 $h4_rel: ${h4_sum[$h4_unit]} tokens (input+output) accumulated with no board mutation since $h4_refdesc (budget $token_budget)")
 			flag_out+=("  evidence: ${h4_cnt[$h4_unit]} invocation record(s) attributed to $h4_unit since the reference, newest at ${h4_newest[$h4_unit]}")
@@ -6956,10 +7221,10 @@ cmd_stuck() {
 		local metrics_bad_tail=""
 		(( metrics_bad > 0 )) && metrics_bad_tail=", $metrics_bad malformed line(s) skipped"
 		printf 'stuck: %d flag(s), %d live claim(s), %d task file(s) scanned; telemetry layer active: %s (%d invocation record(s)%s)\n' \
-			"$flag_count" "$live_claims" "${#files[@]}" "$metrics_ledger" "$metrics_inv" "$metrics_bad_tail"
+			"$flag_count" "$live_claims" "$STUCK_FILE_COUNT" "$metrics_ledger" "$metrics_inv" "$metrics_bad_tail"
 	else
 		printf 'stuck: %d flag(s), %d live claim(s), %d task file(s) scanned\n' \
-			"$flag_count" "$live_claims" "${#files[@]}"
+			"$flag_count" "$live_claims" "$STUCK_FILE_COUNT"
 	fi
 }
 

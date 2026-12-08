@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1682
+EXPECTED_ASSERTIONS=1731
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -7554,6 +7554,75 @@ f_be2="$(glob_clock_t "$glob_store/beta" "2026-06-14 11:00" new --id BE-2 --name
 glob_clock_t "$glob_store/beta" "2026-06-14 11:00" set "$f_be2" Progress=25% >/dev/null
 f_be3="$(glob_clock_t "$glob_store/beta" "2026-05-10 08:00" new --id BE-3 --name "Beta Old Blocked")"
 glob_clock_t "$glob_store/beta" "2026-05-10 08:00" set "$f_be3" Status=Blocked "Status Reason=stale upstream contract" >/dev/null
+# The delta slice carries the signal-completion fixtures: churn and
+# failure fixtures for the Stalled scan (quiet under the default
+# thresholds, loud under this section's small TASKS_STUCK_* seams),
+# sidecar debris of every STALE_CLAIM structural class plus a
+# TTL-expired sidecar, an active claim on an aged task (the
+# aging-not-debris case), unticked criteria on an aged task, and the
+# aging threshold-crossing pair (exactly at the cutoff stays quiet, one
+# minute older fires). Aged fixtures tick the scaffold's TODO criterion
+# so the unticked-criteria class stays fixture-explicit; ST-6 keeps its
+# own two boxes.
+glob_stuck_ev() { # <ts> <type> <task-rel> [json-extras...]: append one schema-valid ledger record to delta's events.log
+	local ts="$1" typ="$2" rel="$3" cls="audit" f
+	shift 3
+	case "$typ" in claim.*) cls="recovery" ;; esac
+	{ printf '{"schema_version":1,"ts":"%s","class":"%s","type":"%s","session":"sess-glob","task":"%s"' "$ts" "$cls" "$typ" "$rel"
+		for f in "$@"; do printf ',%s' "$f"; done
+		printf '}\n'
+	} >>"$glob_store/delta/events.log"
+}
+glob_entries="$(mktemp)"
+mkdir -p "$glob_store/delta"
+glob_t init --dir "$glob_store/delta" >/dev/null
+f_st1="$(glob_clock_t "$glob_store/delta" "2026-06-14 09:00" new --id ST-1 --name "Stuck One Churn" --status "In Progress" --priority Low)"
+printf 'worker-h1\ngeneration 0123456789abcdef\ncreated 2026-06-15 08:00\n' >"$f_st1.claim"
+glob_stuck_ev "2026-06-14 09:00" "claim.acquired" "${f_st1#"$glob_store/delta/"}" '"generation":"0123456789abcdef"'
+:>"$glob_entries"
+for m in 09 10 11; do
+	printf '### 2026-06-14 %s:30: worker-h1: churning pass %s\n\nstill grinding %s\n\n' "$m" "$m" "$m" >>"$glob_entries"
+done
+worklog_insert "$f_st1" "$glob_entries"
+# The H1 flag embeds the Owner header verbatim, so the fixture's owner
+# carries a pipe: the view must escape it, not let it split the row.
+sed -i 's/^\*\*Owner:\*\*.*/**Owner:** worker-h1 | rogue cell/' "$f_st1"
+f_st2="$(glob_clock_t "$glob_store/delta" "2026-06-14 09:30" new --id ST-2 --name "Stuck Two Identical" --status "In Progress" --priority Low)"
+printf 'worker-h2\ngeneration 2222222222222222\ncreated 2026-06-15 08:30\n' >"$f_st2.claim"
+glob_stuck_ev "2026-06-14 09:00" "claim.acquired" "${f_st2#"$glob_store/delta/"}" '"generation":"2222222222222222"'
+mkdir -p "$glob_store/delta/reports"
+printf 'deposit body\n' >"$glob_store/delta/reports/st-2-notes.md"
+:>"$glob_entries"
+printf '### 2026-06-14 10:00: worker-h2: identical probe\n\n[x](../reports/st-2-notes.md)\n\n' >>"$glob_entries"
+printf '### 2026-06-14 10:05: worker-h2: identical probe\n\n[x](../reports/st-2-notes.md)\n\n' >>"$glob_entries"
+worklog_insert "$f_st2" "$glob_entries"
+f_st3="$(glob_clock_t "$glob_store/delta" "2026-06-14 10:00" new --id ST-3 --name "Stuck Three Retries" --priority Low)"
+glob_stuck_ev "2026-06-15 10:00" "attempt.completed" "${f_st3#"$glob_store/delta/"}" '"worker":"w1"' '"branch":"main"' '"base_sha":"0123456789abcdef0123456789abcdef01234567"' '"checkpoint":"render-pass"' '"report":""' '"outcome":"fail"'
+glob_stuck_ev "2026-06-15 10:30" "attempt.completed" "${f_st3#"$glob_store/delta/"}" '"worker":"w1"' '"branch":"main"' '"base_sha":"0123456789abcdef0123456789abcdef01234567"' '"checkpoint":"render-pass"' '"report":""' '"outcome":"fail"'
+f_st4="$(glob_clock_t "$glob_store/delta" "2026-06-14 10:30" new --id ST-4 --name "Stuck Four Expired" --priority Low)"
+printf 'worker-old\ngeneration fedcba9876543210\ncreated 2026-06-01 08:00\n' >"$f_st4.claim"
+f_st5="$(glob_clock_t "$glob_store/delta" "2026-06-14 11:00" new --id ST-5 --name "Stuck Five Done" --priority Low)"
+glob_clock_t "$glob_store/delta" "2026-06-14 11:00" set "$f_st5" Status=Completed Completed="2026-06-14 11:00" >/dev/null
+printf 'worker-five\ngeneration 5555555555555555\ncreated 2026-06-14 11:00\n' >"$f_st5.claim"
+f_st6="$(glob_clock_t "$glob_store/delta" "2026-06-14 11:30" new --id ST-6 --name "Stuck Six Criteria" --priority Low)"
+glob_clock_t "$glob_store/delta" "2026-06-14 11:30" set "$f_st6" Updated="2026-05-20 08:00" >/dev/null
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_st6"
+glob_st6_tmp="$(mktemp)"
+awk '/^## Success Criteria$/ && !done { print; print ""; print "- [ ] first criterion"; print "- [ ] second criterion"; done = 1; next } { print }' "$f_st6" >"$glob_st6_tmp" && mv "$glob_st6_tmp" "$f_st6"
+f_st7="$(glob_clock_t "$glob_store/delta" "2026-06-14 12:00" new --id ST-7 --name "Stuck Seven Cutoff" --priority Low)"
+glob_clock_t "$glob_store/delta" "2026-06-14 12:00" set "$f_st7" Updated="2026-06-01 12:00" >/dev/null
+f_st8="$(glob_clock_t "$glob_store/delta" "2026-06-14 12:30" new --id ST-8 --name "Stuck Eight Crossing" --priority Low)"
+glob_clock_t "$glob_store/delta" "2026-06-14 12:30" set "$f_st8" Updated="2026-06-01 11:59" >/dev/null
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_st8"
+f_old1="$(glob_clock_t "$glob_store/delta" "2026-06-14 13:00" new --id OLD-1 --name "Old One Archived" --priority Low)"
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_old1"
+glob_clock_t "$glob_store/delta" "2026-06-14 13:30" close "$f_old1" >/dev/null
+glob_clock_t "$glob_store/delta" "2026-06-14 13:30" archive "$f_old1" >/dev/null
+printf 'worker-old1\ngeneration a1b2c3d4e5f60718\ncreated 2026-06-01 09:00\n' >"$glob_store/delta/archive/OLD-1-20260614-1300-old-one-archived.md.claim"
+printf 'worker-ghost\ngeneration 0000000000000000\ncreated 2026-06-01 10:00\n' >"$glob_store/delta/current/GHOST-9-20260614-1400-ghost-sidecar.md.claim"
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_al5"
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_be3"
+printf 'worker-al5\ngeneration 9e8d7c6b5a4f3e2d\ncreated 2026-06-15 09:00\n' >"$f_al5.claim"
 glob_rc=0
 glob_render_t >/dev/null 2>&1 || glob_rc=$?
 if ((glob_rc == 0)); then ok "render --global exits 0 with a current/-less directory present"; else bad "render --global exits 0 with a current/-less directory present"; fi
@@ -7632,8 +7701,109 @@ assert_not_contains "fresh rows stay out of the aging view" "$glob_aging_view" "
 assert_contains "the summary high-priority count matches the view" "$glob_parent" "| [High-priority not started](#high-priority-not-started) | 2 |"
 assert_contains "the summary blocked count matches the view" "$glob_parent" "| [Blocked](#blocked) | 2 |"
 assert_contains "the summary stalled count reads zero" "$glob_parent" "| [Stalled](#stalled) | 0 |"
-assert_contains "the summary aging count matches the view" "$glob_parent" "| [Aging](#aging) | 2 |"
-assert_contains "the summary debris count reads zero" "$glob_parent" "| [Unowned debris](#unowned-debris) | 0 |"
+assert_contains "the summary aging count matches the view" "$glob_parent" "| [Aging](#aging) | 4 |"
+assert_contains "the summary debris count matches the default-render view" "$glob_parent" "| [Unowned debris](#unowned-debris) | 5 |"
+
+section "global dashboard: the stalled signal aggregates H1-H3 and excludes H4"
+# The Stalled view runs the stuck verb's own classification per slice
+# (default thresholds with the TASKS_STUCK_* seams honored) and lists
+# each flag with its evidence digest under the parent-relative link
+# rule; H4 stays single-board by design (the metrics ledger attributes
+# tokens to bare task IDs with no board qualifier) and the view says
+# so. The signal-env render raises no seam it does not name.
+glob_sig_t() { # render/read --global under the signal fixtures' seams (small stuck floors, a 10-hour claim TTL)
+	env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$glob_devroot" \
+		TASKS_STUCK_LOGGED_EVENTS=3 TASKS_STUCK_REPEAT_IDENTICAL=2 TASKS_STUCK_UNCHANGED_FAILURE=2 \
+		TASKS_STUCK_STALL_MINUTES=1 TASKS_CLAIM_TTL_MINUTES=600 "$TASKS_BIN" "$@"
+}
+glob_rc=0
+glob_sig_t render --global >/dev/null 2>&1 || glob_rc=$?
+if ((glob_rc == 0)); then ok "the signal-env render exits 0"; else bad "the signal-env render exits 0"; fi
+glob_parent="$(cat "$glob_store/dashboard.md")"
+glob_stalled_view="$(awk '/^## Stalled$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")"
+assert_contains "the stalled view carries the H1 churn flag" "$glob_stalled_view" "H1 current/ST-1-20260614-0900-stuck-one-churn.md: churn without progress"
+assert_contains "the H1 evidence cites the churn stamps" "$glob_stalled_view" "entries at 2026-06-14 09:30 2026-06-14 10:30 2026-06-14 11:30"
+assert_contains "the stalled view carries the H2 identical-actions flag" "$glob_stalled_view" "2 identical recorded actions by worker-h2"
+assert_contains "the H2 digest's reports link regenerates parent-relative" "$glob_stalled_view" "](delta/reports/st-2-notes.md)"
+assert_not_contains "no board-relative reports link survives in the stalled view" "$glob_stalled_view" "](../reports/"
+assert_contains "the stalled view carries the H3 unchanged-failure flag" "$glob_stalled_view" "H3 current/ST-3-20260614-1000-stuck-three-retries.md: 2 failed attempts against an unchanged failure signature"
+glob_st1_row="$(grep -F 'ST-1' <<<"$glob_stalled_view")"
+[[ "$glob_st1_row" == "| delta | "* ]] && ok "the stalled view's churn row attributes its project" || bad "the stalled view's churn row attributes its project"
+assert_contains "the owner pipe escapes inside the stalled row instead of splitting it" "$glob_st1_row" "owner worker-h1 \\| rogue cell"
+glob_st1_cells="$(awk -F' \\| ' '{print NF}' <<<"$glob_st1_row")"
+assert_eq "the pipe-bearing owner leaves the stalled row at four cells" "4" "$glob_st1_cells"
+glob_st3_row="$(grep -F 'ST-3' <<<"$glob_stalled_view")"
+[[ "$glob_st3_row" == "| delta | "* ]] && ok "the stalled view's retry row attributes its project" || bad "the stalled view's retry row attributes its project"
+assert_not_contains "the stalled view carries no sibling-slice rows" "$glob_stalled_view" "alpha"
+assert_contains "the stalled view prints the H4 exclusion note" "$glob_stalled_view" "H4"
+assert_contains "the H4 exclusion note names the attribution gap" "$glob_stalled_view" "no board qualifier"
+assert_contains "the summary stalled count matches the view" "$glob_parent" "| [Stalled](#stalled) | 3 |"
+
+section "global dashboard: the debris scan and the aging threshold crossing"
+# The debris view lists the doctor's three STALE_CLAIM structural
+# classes plus claim-TTL-expired sidecars on non-terminal tasks (the
+# same claim_created_is_expired arithmetic the claims verbs report),
+# each row naming its class, and unticked Success Criteria on tasks
+# older than the aging threshold; an active claim on an aged task stays
+# Aging's row, and the crossing pair pins the threshold itself (exactly
+# at the cutoff stays quiet, one minute older fires).
+glob_debris_view="$(awk '/^## Unowned debris$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")"
+glob_aging_view="$(awk '/^## Aging$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")"
+assert_contains "the summary debris count matches the view" "$glob_parent" "| [Unowned debris](#unowned-debris) | 5 |"
+assert_contains "the debris view lists the orphan sidecar as no-task-file" "$glob_debris_view" "no-task-file"
+assert_contains "the debris view lists the archived-task class" "$glob_debris_view" "archived-task"
+assert_contains "the debris view lists the terminal-task class" "$glob_debris_view" "terminal-task"
+assert_contains "the debris view lists the ttl-expired class" "$glob_debris_view" "ttl-expired"
+assert_contains "the debris view lists the unticked-criteria class" "$glob_debris_view" "unticked-criteria"
+assert_contains "the orphan-sidecar row links the sidecar itself" "$glob_debris_view" "[GHOST-9-20260614-1400-ghost-sidecar.md.claim](delta/current/GHOST-9-20260614-1400-ghost-sidecar.md.claim)"
+assert_contains "the unticked-criteria row carries the criteria count" "$glob_debris_view" "2 unticked Success Criteria"
+assert_not_contains "the active claim on the aged task is not debris" "$glob_debris_view" "AL-5"
+assert_contains "the crossing fixture lists under Aging" "$glob_aging_view" "ST-8"
+assert_not_contains "the exact-cutoff fixture stays out of the Aging view" "$glob_aging_view" "ST-7"
+assert_contains "the summary aging count matches the view" "$glob_parent" "| [Aging](#aging) | 4 |"
+
+section "global dashboard: the JSON signals carry the stalled and debris rows consistently"
+# The envelope's stalled rows carry the flag and evidence fields and
+# close with their project attribution; the debris rows are
+# project/class/item/detail records (a sidecar with no task file has no
+# task row to borrow); every signal's count equals its rows length.
+glob_rc=0
+glob_sig_json="$(glob_sig_t dashboard --global --json 2>/dev/null)" || glob_rc=$?
+if ((glob_rc == 0)); then ok "the signal-env JSON read exits 0"; else bad "the signal-env JSON read exits 0"; fi
+glob_signal_state="$(printf '%s\n' "$glob_sig_json" | python3 -c 'import json, sys; s = json.load(sys.stdin)["signals"]; print(" ".join("%s=%d/%d" % (k, s[k]["count"], len(s[k]["rows"])) for k in ("high_priority_not_started", "blocked", "stalled", "aging", "unowned_debris")))' 2>/dev/null)"
+assert_eq "every JSON signal's count equals its rows length" "high_priority_not_started=2/2 blocked=2/2 stalled=3/3 aging=4/4 unowned_debris=5/5" "$glob_signal_state"
+assert_contains "the JSON stalled rows carry the flag field" "$glob_sig_json" '"flag":"H1 current/ST-1'
+assert_contains "the JSON stalled rows carry the evidence field" "$glob_sig_json" '"evidence":"entries at'
+glob_st1_json="$(grep -oP '\{"id":"ST-1"[^}]*\}' <<<"$glob_sig_json" | head -1)"
+assert_contains "the JSON stalled row closes with its project attribution" "$glob_st1_json" '"project":"delta"}'
+assert_contains "the JSON debris rows carry the class and detail" "$glob_sig_json" '"class":"no-task-file"'
+assert_contains "the JSON stalled count matches the view" "$glob_sig_json" '"stalled":{"count":3'
+assert_contains "the JSON debris count matches the view" "$glob_sig_json" '"unowned_debris":{"count":5'
+
+section "global dashboard: the stalled and claim-TTL seams move the signals"
+# The global render honors the same TASKS_STUCK_* seams (raised floors
+# quiet every fixture flag) and the TASKS_CLAIM_TTL_MINUTES seam the
+# claims verbs use: a one-minute TTL expires every fixture claim, which
+# quiets the claim-window flags, keeps the ledger-driven flag, and
+# moves the expired sidecars into the debris view (the aged task's
+# active claim included).
+glob_rc=0
+env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$glob_devroot" \
+	TASKS_STUCK_LOGGED_EVENTS=99 TASKS_STUCK_REPEAT_IDENTICAL=99 TASKS_STUCK_UNCHANGED_FAILURE=99 \
+	TASKS_CLAIM_TTL_MINUTES=600 "$TASKS_BIN" render --global >/dev/null 2>&1 || glob_rc=$?
+if ((glob_rc == 0)); then ok "the raised-floor render exits 0"; else bad "the raised-floor render exits 0"; fi
+assert_contains "the raised floors quiet the stalled signal" "$(cat "$glob_store/dashboard.md")" "| [Stalled](#stalled) | 0 |"
+assert_not_contains "the raised-floor view carries no flags" "$(awk '/^## Stalled$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")" "churn without progress"
+glob_rc=0
+env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$glob_devroot" \
+	TASKS_STUCK_LOGGED_EVENTS=3 TASKS_STUCK_REPEAT_IDENTICAL=2 TASKS_STUCK_UNCHANGED_FAILURE=2 \
+	TASKS_STUCK_STALL_MINUTES=1 TASKS_CLAIM_TTL_MINUTES=1 "$TASKS_BIN" render --global >/dev/null 2>&1 || glob_rc=$?
+if ((glob_rc == 0)); then ok "the one-minute-TTL render exits 0"; else bad "the one-minute-TTL render exits 0"; fi
+glob_ttl_parent="$(cat "$glob_store/dashboard.md")"
+assert_contains "the one-minute TTL quiets the claim-window flags" "$glob_ttl_parent" "| [Stalled](#stalled) | 1 |"
+assert_contains "the one-minute TTL keeps the ledger-driven flag" "$(awk '/^## Stalled$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")" "H3 current/ST-3"
+assert_contains "the one-minute TTL moves every fixture claim into the debris view" "$glob_ttl_parent" "| [Unowned debris](#unowned-debris) | 8 |"
+assert_contains "the aged task's expired claim lists as ttl-expired debris" "$(awk '/^## Unowned debris$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")" "| alpha | ttl-expired | [AL-5-20260501-0900-alpha-aged-task.md.claim]"
 
 section "global dashboard: idempotency under the pinned clock"
 # The seam's global extension (amendment 4): TASKS_TEST_CLOCK arms without
@@ -7727,7 +7897,7 @@ while IFS= read -r sweep_tgt; do
 	[[ "$sweep_tgt" == "#"* ]] && continue
 	[[ -e "$sweep_store/$sweep_tgt" ]] || { sweep_dead_links=1; break; }
 done < <(grep -oP '\]\(\K[^)]+' "$sweep_store/dashboard.md" | LC_ALL=C sort -u)
-if ((sweep_dead_links == 0)); then ok "the sweep's final parent state carries zero dead links"; else bad "the sweep's final parent state carries zero dead links"; fi
+if [[ -f "$sweep_store/dashboard.md" ]] && ((sweep_dead_links == 0)); then ok "the sweep's final parent state carries zero dead links"; else bad "the sweep's final parent state carries zero dead links"; fi
 sweep_rc=0
 sweep_out="$(cd "$REPO_ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$sweep_devroot" make -s BOARDS="$sweep_store/alpha $sweep_store/beta" 2>&1)" || sweep_rc=$?
 if ((sweep_rc == 0)); then ok "bare make runs the render sweep as the default target"; else bad "bare make runs the render sweep as the default target"; fi
@@ -7735,6 +7905,57 @@ sweep_alpha_line="$(grep -n 'rendering .*alpha' <<<"$sweep_out" | head -1 | cut 
 sweep_global_line="$(grep -n 'Rendering the store-root global dashboard' <<<"$sweep_out" | head -1 | cut -d: -f1)"
 if [[ -n "$sweep_alpha_line" && -n "$sweep_global_line" ]] && ((sweep_alpha_line < sweep_global_line)); then ok "the default-target sweep still orders children before the parent"; else bad "the default-target sweep still orders children before the parent"; fi
 rm -rf "$sweep_root"
+
+section "global dashboard: the repair path warns on absent child dashboards"
+# The parent's per-project index links every enumerated slice's
+# dashboard.md unconditionally; the standalone render --global (the
+# make global-dashboard repair path) surfaces each enumerated slice
+# whose dashboard.md is absent with exactly one stderr warning naming
+# the missing target (the DASH-1-8 review's folded advisory: the
+# dead-link state becomes visible at creation), without repairing it or
+# refusing. The cadence hook and the read verb stay quiet: the hook
+# runs on every write (rendering children is its own cadence), and the
+# read neither writes nor repairs.
+warn_root="$(mktemp -d)"
+warn_devroot="$warn_root/dev"
+warn_store="$warn_devroot/tasks"
+mkdir -p "$warn_store/alpha/current" "$warn_store/epsilon/current"
+cat >"$warn_store/alpha/current/WA-1-20260610-0800-warn-alpha.md" <<'EOF'
+# Task: Warn Alpha
+
+**Status:** Triage
+**Priority:** Low
+**Progress:** 0%
+**Created:** 2026-06-10 08:00
+**Updated:** 2026-06-10 08:00
+
+## Objective
+EOF
+cat >"$warn_store/epsilon/current/WE-1-20260610-0830-warn-epsilon.md" <<'EOF'
+# Task: Warn Epsilon
+
+**Status:** Triage
+**Priority:** Low
+**Progress:** 0%
+**Created:** 2026-06-10 08:30
+**Updated:** 2026-06-10 08:30
+
+## Objective
+EOF
+env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$warn_devroot" "$TASKS_BIN" render --dir "$warn_store/alpha" >/dev/null
+warn_rc=0
+warn_err="$(env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$warn_devroot" "$TASKS_BIN" render --global 2>&1 >/dev/null)" || warn_rc=$?
+if ((warn_rc == 0)); then ok "render --global exits 0 with an absent child dashboard"; else bad "render --global exits 0 with an absent child dashboard"; fi
+warn_hits="$(grep -c 'epsilon/dashboard.md' <<<"$warn_err" || true)"
+assert_eq "the repair path emits exactly one missing-child warning naming the absent dashboard" "1" "$warn_hits"
+assert_contains "the missing-child warning names the repair verb" "$warn_err" "tasks render"
+assert_contains "the standing parent still carries the absent slice's index link" "$(cat "$warn_store/dashboard.md")" "[epsilon](epsilon/dashboard.md)"
+env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$warn_devroot" "$TASKS_BIN" render --dir "$warn_store/epsilon" >/dev/null
+warn_rc=0
+warn_err="$(env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$warn_devroot" "$TASKS_BIN" render --global 2>&1 >/dev/null)" || warn_rc=$?
+if ((warn_rc == 0)); then ok "the re-render after the child dashboard exists exits 0"; else bad "the re-render after the child dashboard exists exits 0"; fi
+assert_eq "the re-render with both dashboards present emits no warning" "" "$warn_err"
+rm -rf "$warn_root"
 
 section "global dashboard read verb: the human view is fresh and read-only"
 # The read verb prints a fresh in-memory assembly (the board_walk preview
@@ -7777,12 +7998,14 @@ f_ral2="$(read_clock_t "$read_store/alpha" "2026-06-10 09:00" new --id AL-2 --na
 read_clock_t "$read_store/alpha" "2026-06-10 09:00" set "$f_ral2" Status=Blocked "Status Reason=waiting on the upstream contract" >/dev/null
 f_ral3="$(read_clock_t "$read_store/alpha" "2026-06-13 08:00" new --id AL-3 --name "Read Alpha High Triage" --priority High)"
 f_ral5="$(read_clock_t "$read_store/alpha" "2026-05-01 09:00" new --id AL-5 --name "Read Alpha Aged" --priority Low)"
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_ral5"
 f_ral6="$(read_clock_t "$read_store/alpha" "2026-06-11 08:00" new --id AL-6 --name "Read Alpha Cancelled")"
 read_clock_t "$read_store/alpha" "2026-06-11 08:00" set "$f_ral6" Status=Cancelled "Status Reason=obsolete approach" >/dev/null
 f_rbe1="$(read_clock_t "$read_store/beta" "2026-06-12 10:00" new --id BE-1 --name "Read Beta High Ready" --status Ready --priority High)"
 f_rbe2="$(read_clock_t "$read_store/beta" "2026-06-14 11:00" new --id BE-2 --name "Read Beta In Progress" --status "In Progress")"
 f_rbe3="$(read_clock_t "$read_store/beta" "2026-05-10 08:00" new --id BE-3 --name "Read Beta Old Blocked")"
 read_clock_t "$read_store/beta" "2026-05-10 08:00" set "$f_rbe3" Status=Blocked "Status Reason=stale upstream contract" >/dev/null
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_rbe3"
 read_rc=0
 read_dash_t >"$read_root/read.out" 2>/dev/null || read_rc=$?
 if ((read_rc == 0)); then ok "a pinned clock arms on a --global dashboard read without TASKS_DIR"; else bad "a pinned clock arms on a --global dashboard read without TASKS_DIR"; fi
