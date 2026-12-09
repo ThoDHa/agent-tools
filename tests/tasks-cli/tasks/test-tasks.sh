@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1872
+EXPECTED_ASSERTIONS=1875
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -7011,6 +7011,7 @@ else
 fi
 assert_contains "the grammar refusal names the flat-name rule" "$pin_err" "a project name is one flat store-slice name"
 assert_not_contains "the grammar refusal enumerates no projects" "$pin_err" "the store's project boards are"
+assert_contains "the grammar refusal names the first-character rule" "$pin_err" "first character a letter or digit"
 pin_rc=0
 pin_err="$(pin_t "$pin_root/foreign" list --project=a/b </dev/null 2>&1 >/dev/null)" || pin_rc=$?
 assert_contains "a slash-carrying project name refuses as a grammar error" "$pin_err" "a project name is one flat store-slice name"
@@ -7062,6 +7063,8 @@ pin_usage="$(pin_t "$pin_root/foreign" help)"
 assert_contains "the list verb line carries the selector" "$pin_usage" "list [--dir DIR] [--project NAME]"
 assert_contains "the init verb line carries the selector" "$pin_usage" "init [--dir DIR] [--project NAME]"
 assert_contains "show's line carries both spellings" "$pin_usage" "show [--dir DIR] [--project NAME] [--project]"
+assert_contains "the claim verb line carries the selector" "$pin_usage" "  claim [--dir DIR] [--project NAME] <taskfile>"
+assert_contains "the release verb line carries the selector" "$pin_usage" "release [--dir DIR] [--project NAME] <taskfile>"
 assert_contains "the board-location paragraph names the structural chain" "$pin_usage" "project's .tasksrc config naming its project, then the project's"
 assert_contains "the paragraph documents the deprecated alias" "$pin_usage" "'namespace:' key still binds as a deprecated alias"
 assert_not_contains "the paragraph carries no registry sentence" "$pin_usage" "registry"

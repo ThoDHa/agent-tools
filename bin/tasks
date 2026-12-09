@@ -1137,7 +1137,8 @@ Commands:
                                        elsewhere; lays out dashboard.md,
                                        current/, and archive/ (see the board
                                        location paragraph).
-  render [--dir DIR] [--project NAME]  Rebuild dashboard.md from the task files (locked).
+  render [--dir DIR] [--project NAME] [--global]
+                                       Rebuild dashboard.md from the task files (locked).
   dashboard --global [--json] [--aging-days N]
                                        Read-only store-wide attention view assembled
                                        fresh at invocation: never the standing
@@ -1356,7 +1357,8 @@ Commands:
                                        hard errors only (the doctor's contract); a flag
                                        escalates to a one-shot scout investigation by
                                        manager convention, never an automatic action.
-  claim <taskfile> [--owner ID]        Atomically claim a task (O_EXCL sidecar carrying a
+  claim [--dir DIR] [--project NAME] <taskfile> [--owner ID]
+                                       Atomically claim a task (O_EXCL sidecar carrying a
                                        generation token), render. A live foreign claim
                                        refuses; an expired one routes recovery to the
                                        manager surface (claims/reclaim). With neither
@@ -1366,7 +1368,7 @@ Commands:
                                        cannot refresh that claim's heartbeat, so
                                        harness callers export a stable TASKS_SESSION
                                        per session.
-  release <taskfile> --generation T [--outcome fail|error]
+  release [--dir DIR] [--project NAME] <taskfile> --generation T [--outcome fail|error]
                                        Release the caller's own claim and clear Owner, render.
                                        T is required on a generation-token claim (the ABA
                                        guard: identity strings replay, so a tokenless
@@ -1628,7 +1630,7 @@ project_tasks_config() {
 				return 1
 			fi
 			if ! [[ "$ns" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-				die "$TASKS_CONFIG_FILE at $dir names '$ns': a project name is one flat store-slice name (letters, digits, dots, dashes, underscores; no leading dot or slash)"
+				die "$TASKS_CONFIG_FILE at $dir names '$ns': a project name is one flat store-slice name (letters, digits, dots, dashes, underscores; first character a letter or digit)"
 			fi
 			MARKER_NAMESPACE="$ns"
 			MARKER_DIR="$dir"
@@ -1686,7 +1688,7 @@ project_board_pin() { # <project-name> <dir-value> <verb> [create] [flag-label]
 		diec "$CODE_USAGE" "$verb: --project and --dir are competing board selectors; pass one of them"
 	fi
 	if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-		diec "$CODE_USAGE" "$verb: $flag '$name': a project name is one flat store-slice name (letters, digits, dots, dashes, underscores; no leading dot or slash)"
+		diec "$CODE_USAGE" "$verb: $flag '$name': a project name is one flat store-slice name (letters, digits, dots, dashes, underscores; first character a letter or digit)"
 	fi
 	slice="$TASKS_DEV_ROOT/tasks/$name"
 	if [[ "$create" != "create" ]]; then
