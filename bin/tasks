@@ -1156,6 +1156,26 @@ Commands:
                                        refused). --global refuses --dir and
                                        --project, and an exported TASKS_DIR scopes
                                        no --global invocation.
+  projects [--json] [--limit N] [--offset N]
+                                       Store-level project discovery from any cwd
+                                       with no board resolution: lists every
+                                       structurally existing project (a slice
+                                       directory under the store root carrying
+                                       current/), one tab-separated row per project
+                                       with its name, store path, and the one-line
+                                       description from its description.txt
+                                       ("-" when absent); an empty store prints
+                                       "no projects". --json emits the
+                                       schema_version 1 projects envelope with
+                                       project_row entries and --limit/--offset
+                                       paging. projects --describe <project>
+                                       "<text>" sets or replaces that description
+                                       under the target slice's board lock (unknown
+                                       or malformed project names, empty text, and
+                                       embedded newlines are refused; no dashboard,
+                                       no task file). Refuses --dir and --project,
+                                       and an exported TASKS_DIR scopes no projects
+                                       invocation.
   new --id ID --name NAME [opts]       Create a task file with canonical header fields.
                                        opts: --status S (Triage or Ready; a test board
                                        pinning the clock seam may set deeper states)
@@ -1650,15 +1670,19 @@ structural_slices() { # -> slice names on stdout
 # current/) enumerates as absent: a name is targetable exactly when its
 # board exists structurally.
 PROJECT_PIN_DIR=""
-project_board_pin() { # <project-name> <dir-value> <verb> [create]
-	local name="$1" dir="$2" verb="$3" create="${4:-}" slice list
+project_board_pin() { # <project-name> <dir-value> <verb> [create] [flag-label]
+	# The optional fifth argument names the refusing flag in the messages
+	# (default --project): the projects verb's --describe mode validates its
+	# target name through this same validator, so the grammar and
+	# structural-existence refusals stay one definition across both flags.
+	local name="$1" dir="$2" verb="$3" create="${4:-}" flag="${5:---project}" slice list
 	PROJECT_PIN_DIR=""
 	[[ -n "$name" ]] || return 0
 	if [[ -n "$dir" ]]; then
 		diec "$CODE_USAGE" "$verb: --project and --dir are competing board selectors; pass one of them"
 	fi
 	if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-		diec "$CODE_USAGE" "$verb: --project '$name': a project name is one flat store-slice name (letters, digits, dots, dashes, underscores; no leading dot or slash)"
+		diec "$CODE_USAGE" "$verb: $flag '$name': a project name is one flat store-slice name (letters, digits, dots, dashes, underscores; no leading dot or slash)"
 	fi
 	slice="$TASKS_DEV_ROOT/tasks/$name"
 	if [[ "$create" != "create" ]]; then
@@ -3511,6 +3535,109 @@ cmd_dashboard() {
 	((global)) || diec "$CODE_USAGE" "dashboard: usage: tasks dashboard --global [--json] [--aging-days N] (the sanctioned store-wide read; per-board dashboards are written by 'tasks render')"
 	[[ -z "$dir" && -z "$project" ]] || diec "$CODE_USAGE" "dashboard: --global refuses --dir and --project (the global dashboard read assembles every slice under the store root; pin nothing)"
 	cmd_dashboard_global "$json" "$aging_days"
+}
+
+# Store-level project discovery: the read mode lists every structurally
+# existing project — the same structural_slices definition the --project
+# unknown-project refusal and the lint consult ride, so the listing, the
+# refusal, and the consult cannot drift — with each project's name, its
+# store path, and the one-line description read from the slice's
+# description.txt. Like dashboard --global it resolves the store root
+# from TASKS_DEV_ROOT alone and never resolves a board: the command-line
+# board selectors refuse loudly, while the env pins (TASKS_DIR, .tasksrc)
+# simply never participate because no board resolution happens. --json
+# wraps the rows in the schema_version 1 envelope with --limit/--offset
+# paging over the name-sorted set (limit 0 and offset 0 mean unbounded);
+# the human view prints tab-separated rows and "no projects" on an empty
+# store. --describe switches to the sanctioned write: it sets or
+# replaces the description under the target slice's board lock through
+# one beside-target staged temp and mv, refusing unknown names through
+# the same structural-existence rule (the enumerated refusal), name
+# grammar violations through the shared project_board_pin validator
+# (its flag-label parameter names the refusing flag), and text that is
+# empty or carries an embedded newline. No task file, no dashboard, and
+# no store-root parent rebuild is touched: the write renders nothing.
+project_description_of() { # <slice-path> -> the description or "-"
+	local f="$1/description.txt" desc=""
+	[[ -f "$f" ]] && desc="$(cat "$f")"
+	[[ -n "$desc" ]] || desc="-"
+	printf '%s\n' "$desc"
+}
+cmd_projects() {
+	local dir="" project="" json=0 limit=0 offset=0 paging_seen=0 describe=0 describe_name=""
+	local -a args=()
+	while (($#)); do
+		case "$1" in
+			--json) json=1; shift ;;
+			--limit) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "projects: --limit requires a value"; limit="$2"; paging_seen=1; shift 2 ;;
+			--limit=*) limit="${1#*=}"; paging_seen=1; shift ;;
+			--offset) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "projects: --offset requires a value"; offset="$2"; paging_seen=1; shift 2 ;;
+			--offset=*) offset="${1#*=}"; paging_seen=1; shift ;;
+			--describe) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "projects: --describe requires a value"; describe=1; describe_name="$2"; shift 2 ;;
+			--describe=*) describe=1; describe_name="${1#*=}"; shift ;;
+			--dir) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "projects: --dir requires a value"; dir="$2"; shift 2 ;;
+			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "projects: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
+			--*) diec "$CODE_USAGE" "projects: unknown argument: $1" ;;
+			*) args+=("$1"); shift ;;
+		esac
+	done
+	[[ -z "$dir" && -z "$project" ]] || diec "$CODE_USAGE" "projects: --dir and --project are board selectors; the projects verb resolves the store root from TASKS_DEV_ROOT alone; pin nothing"
+	[[ "$limit" =~ ^[0-9]+$ ]] || diec "$CODE_USAGE" "projects: --limit expects a non-negative integer, got: $limit"
+	[[ "$offset" =~ ^[0-9]+$ ]] || diec "$CODE_USAGE" "projects: --offset expects a non-negative integer, got: $offset"
+	if ((describe == 1)); then
+		((json == 0 && paging_seen == 0)) \
+			|| diec "$CODE_USAGE" "projects: --describe is the write mode; --json, --limit, and --offset page the read-mode listing"
+		[[ -n "$describe_name" ]] || diec "$CODE_USAGE" "projects: --describe requires a project name"
+		((${#args[@]} == 1)) \
+			|| diec "$CODE_USAGE" 'projects: usage: tasks projects --describe <project> "<text>" (the description is the single trailing argument)'
+		local text="${args[0]}"
+		project_board_pin "$describe_name" "" projects "" "--describe"
+		local slice="$PROJECT_PIN_DIR"
+		[[ "$text" != *$'\n'* && "$text" != *$'\r'* ]] \
+			|| diec "$CODE_USAGE" "projects: --describe: the description must be a single line"
+		[[ -n "$text" ]] || diec "$CODE_USAGE" "projects: --describe: the description must be a non-empty single line"
+		acquire_board_lock "$slice"
+		local tmp
+		tmp="$(mktemp "$slice/description.txt.XXXXXX")"
+		arm_tmp_cleanup_trap "$tmp"
+		printf '%s\n' "$text" >"$tmp"
+		mv -f "$tmp" "$slice/description.txt"
+		trap - EXIT
+		printf '%s\n' "$slice/description.txt"
+		return 0
+	fi
+	((${#args[@]} == 0)) || diec "$CODE_USAGE" "projects: usage: tasks projects [--json] [--limit N] [--offset N]"
+
+	local -a names=()
+	mapfile -t names < <(structural_slices | LC_ALL=C sort)
+	local total=${#names[@]}
+	local -a selected=()
+	local i name path desc
+	for ((i = 0; i < total; i++)); do
+		((i + 1 > offset)) || continue
+		((limit == 0 || i + 1 <= offset + limit)) || continue
+		selected+=("${names[i]}")
+	done
+	if ((json == 1)); then
+		local joined=""
+		for name in "${selected[@]+${selected[@]}}"; do
+			path="$TASKS_DEV_ROOT/tasks/$name"
+			desc="$(project_description_of "$path")"
+			joined+="{\"schema_version\":$SCHEMA_VERSION,\"type\":\"project_row\",\"project\":$(jqstr_bash "$name"),\"path\":$(jqstr_bash "$path"),\"description\":$(jqstr_bash "$desc")},"
+		done
+		joined="${joined%,}"
+		printf '{"schema_version":%d,"type":"projects","total":%d,"count":%d,"offset":%d,"limit":%d,"projects":[%s]}\n' \
+			"$SCHEMA_VERSION" "$total" "${#selected[@]}" "$offset" "$limit" "$joined"
+	else
+		for name in "${selected[@]+${selected[@]}}"; do
+			path="$TASKS_DEV_ROOT/tasks/$name"
+			desc="$(project_description_of "$path")"
+			printf '%s\t%s\t%s\n' "$name" "$path" "$desc"
+		done
+		((${#selected[@]} > 0)) || printf 'no projects\n'
+	fi
 }
 
 cmd_new() {
@@ -8910,6 +9037,7 @@ main() {
 		init) cmd_init "$@" ;;
 		render) cmd_render "$@" ;;
 		dashboard) cmd_dashboard "$@" ;;
+		projects) cmd_projects "$@" ;;
 		new) cmd_new "$@" ;;
 		set) cmd_set "$@" ;;
 		claim) cmd_claim "$@" ;;

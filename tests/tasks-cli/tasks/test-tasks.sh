@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1766
+EXPECTED_ASSERTIONS=1851
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -7906,6 +7906,74 @@ sweep_global_line="$(grep -n 'Rendering the store-root global dashboard' <<<"$sw
 if [[ -n "$sweep_alpha_line" && -n "$sweep_global_line" ]] && ((sweep_alpha_line < sweep_global_line)); then ok "the default-target sweep still orders children before the parent"; else bad "the default-target sweep still orders children before the parent"; fi
 rm -rf "$sweep_root"
 
+section "make clean: the derived-dashboard round-trip"
+
+# The clean round-trip pin (the Makefile's clean target): eight scratch
+# slices mirror the real store's slice count, the nine derived
+# dashboards are hand-planted so the two removal assertions run against
+# existing files (an unseeded store would leave them vacuous green),
+# the orphaned staging temps are hand-planted at the store root and in
+# a slice (a successful render removes its own, so residue only exists
+# outside a render window), and the .lock sidecars are claim state
+# clean must keep. make clean strips every derived dashboard and the
+# residue; the sweep (bare make) regenerates all nine.
+clean_root="$(mktemp -d)"
+clean_devroot="$clean_root/dev"
+clean_store="$clean_devroot/tasks"
+clean_boards=""
+for clean_n in 1 2 3 4 5 6 7 8; do
+	mkdir -p "$clean_store/clean-slice$clean_n/current"
+	cat >"$clean_store/clean-slice$clean_n/current/SC-$clean_n-20260611-0800-clean-slice$clean_n.md" <<EOF
+# Task: Clean Slice $clean_n
+
+**Status:** Triage
+**Priority:** Low
+**Progress:** 0%
+**Created:** 2026-06-11 08:00
+**Updated:** 2026-06-11 08:00
+
+## Objective
+EOF
+	printf '# Dashboard: clean slice %s (planted seed)\n' "$clean_n" >"$clean_store/clean-slice$clean_n/dashboard.md"
+	clean_boards+=" $clean_store/clean-slice$clean_n"
+done
+clean_boards="${clean_boards# }"
+printf '# Dashboard: the clean scratch store parent (planted seed)\n' >"$clean_store/dashboard.md"
+: >"$clean_store/dashboard.md.ca11fed"
+: >"$clean_store/dashboard.md.0ddba11"
+: >"$clean_store/clean-slice1/dashboard.md.beefca"
+: >"$clean_store/clean-slice1/.lock"
+: >"$clean_store/.lock"
+if (cd "$REPO_ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$clean_devroot" make -s clean BOARDS="$clean_boards") >/dev/null 2>&1; then
+	ok "make clean exits 0 over the scratch slices"
+else
+	bad "make clean exits 0 over the scratch slices"
+fi
+clean_leftover=0
+for clean_n in 1 2 3 4 5 6 7 8; do
+	[[ -f "$clean_store/clean-slice$clean_n/dashboard.md" ]] && { clean_leftover=1; break; }
+done
+if ((clean_leftover == 0)); then ok "make clean removes every slice dashboard"; else bad "make clean removes every slice dashboard"; fi
+[[ -f "$clean_store/dashboard.md" ]] && bad "make clean removes the store-root parent dashboard" || ok "make clean removes the store-root parent dashboard"
+if compgen -G "$clean_store/dashboard.md.*" >/dev/null || compgen -G "$clean_store/clean-slice1/dashboard.md.*" >/dev/null; then
+	bad "make clean sweeps the orphaned staging temps at the store root and in the slices"
+else
+	ok "make clean sweeps the orphaned staging temps at the store root and in the slices"
+fi
+[[ -f "$clean_store/clean-slice1/.lock" && -f "$clean_store/.lock" ]] && ok "make clean leaves the .lock claim state in place" || bad "make clean leaves the .lock claim state in place"
+if (cd "$REPO_ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$clean_devroot" make -s BOARDS="$clean_boards") >/dev/null 2>&1; then
+	ok "the round-trip's regeneration sweep exits 0"
+else
+	bad "the round-trip's regeneration sweep exits 0"
+fi
+clean_missing=0
+for clean_n in 1 2 3 4 5 6 7 8; do
+	[[ -f "$clean_store/clean-slice$clean_n/dashboard.md" ]] || { clean_missing=1; break; }
+done
+if ((clean_missing == 0)); then ok "the regeneration sweep restores all eight slice dashboards"; else bad "the regeneration sweep restores all eight slice dashboards"; fi
+[[ -f "$clean_store/dashboard.md" ]] && ok "the regeneration sweep restores the store-root parent dashboard" || bad "the regeneration sweep restores the store-root parent dashboard"
+rm -rf "$clean_root"
+
 section "global dashboard: the repair path warns on absent child dashboards"
 # The parent's per-project index links every enumerated slice's
 # dashboard.md unconditionally; the standalone render --global (the
@@ -8193,6 +8261,217 @@ if ((read_rc == 0)); then ok "the JSON read over the padded fixture exits 0"; el
 read_padded_row="$(grep -oP '\{"id":"DE-1"[^}]*\}' <<<"$read_padded" | head -1)"
 assert_eq "the padded row's JSON fields match the list verb's trimmed shapes exactly" '{"id":"DE-1","name":"Delta Padded Row","file":"current/DE-1-20260611-0800-delta-padded-row.md","subdir":"current","lane":"In Progress","status":"In Progress","priority":"High","progress":"0%","created":"2026-06-11 08:00","updated":"2026-05-20 08:00","completed":"","duration":"","owner":"","claim_owner":"","project":"delta"}' "$read_padded_row"
 rm -rf "$read_root"
+
+section "projects verb: the structural listing and its human shape"
+# The store-level discovery verb: from any cwd with no board resolution
+# it lists every structurally existing slice (a directory under the
+# scratch store carrying current/), one tab-separated row per project
+# with its name, store path, and the description read from the slice's
+# description.txt ("-" when the file is absent). A staging slice (a
+# directory without current/) enumerates as absent, the same structural
+# rule the --project refusal and the lint consult ride. An exported
+# TASKS_DIR scopes no projects invocation (no board resolution happens),
+# and the read touches nothing: no description file materializes, no
+# .lock sidecar appears on a lockless slice, no dashboard is written
+# anywhere.
+pj_root="$(mktemp -d)"
+pj_devroot="$pj_root/dev"
+pj_store="$pj_devroot/tasks"
+pj_elsewhere="$pj_root/elsewhere-board"
+mkdir -p "$pj_elsewhere" "$pj_store/s-beta/current" "$pj_store/s-alpha/current" "$pj_store/s-delta/current" "$pj_store/s-staging"
+printf 'Alpha board for the API tests\n' >"$pj_store/s-alpha/description.txt"
+pj_t() { # <cwd> <args...>: run the CLI from <cwd> under the scratch dev root
+	local cwd="$1"; shift
+	(cd "$cwd" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$pj_devroot" "$TASKS_BIN" "$@")
+}
+pj_rc=0
+pj_out="$(pj_t "$pj_root" projects 2>/dev/null)" || pj_rc=$?
+if ((pj_rc == 0)); then ok "a foreign-cwd projects listing exits 0"; else bad "a foreign-cwd projects listing exits 0"; fi
+pj_alpha_row="$(printf '%s\t%s\t%s' "s-alpha" "$pj_store/s-alpha" "Alpha board for the API tests")"
+assert_contains "the listing carries the described project's full row" "$pj_out" "$pj_alpha_row"
+assert_contains "the listing carries a description-less project with the dash placeholder" "$pj_out" "$(printf '%s\t%s\t%s' "s-beta" "$pj_store/s-beta" "-")"
+pj_alpha_line="$(grep -n '^s-alpha' <<<"$pj_out" | cut -d: -f1)"
+pj_beta_line="$(grep -n '^s-beta' <<<"$pj_out" | cut -d: -f1)"
+if [[ -n "$pj_alpha_line" && -n "$pj_beta_line" ]] && ((pj_alpha_line < pj_beta_line)); then ok "the listing sorts by project name"; else bad "the listing sorts by project name"; fi
+assert_not_contains "a staging slice (a directory without current/) enumerates as absent" "$pj_out" "s-staging"
+pj_row_count="$(grep -c . <<<"$pj_out")"
+assert_eq "the listing carries exactly one row per structurally existing project" "3" "$pj_row_count"
+pj_rc=0
+pj_out="$(pj_t "$pj_store" projects 2>/dev/null)" || pj_rc=$?
+if ((pj_rc == 0)); then ok "a projects listing from the store root itself exits 0"; else bad "a projects listing from the store root itself exits 0"; fi
+assert_contains "the store-root-cwd listing still enumerates every slice" "$pj_out" "$pj_alpha_row"
+pj_rc=0
+pj_out="$(pj_t "$pj_store/s-beta" projects 2>/dev/null)" || pj_rc=$?
+if ((pj_rc == 0)); then ok "a projects listing from inside a slice exits 0"; else bad "a projects listing from inside a slice exits 0"; fi
+pj_rc=0
+pj_out="$(cd "$pj_root" && env -u TASKS_TEST_CLOCK TASKS_DIR="$pj_elsewhere" TASKS_DEV_ROOT="$pj_devroot" "$TASKS_BIN" projects 2>/dev/null)" || pj_rc=$?
+if ((pj_rc == 0)); then ok "a projects listing exits 0 with TASKS_DIR exported"; else bad "a projects listing exits 0 with TASKS_DIR exported"; fi
+assert_contains "an exported TASKS_DIR does not scope a projects listing" "$pj_out" "$pj_alpha_row"
+if [[ -f "$pj_store/s-beta/description.txt" ]]; then bad "the read creates no description file where none exists"; else ok "the read creates no description file where none exists"; fi
+if [[ -e "$pj_store/s-alpha/.lock" ]]; then bad "the read leaves no .lock sidecar on a lockless slice"; else ok "the read leaves no .lock sidecar on a lockless slice"; fi
+if [[ -e "$pj_store/s-alpha/dashboard.md" || -e "$pj_store/dashboard.md" ]]; then bad "the read writes no dashboard anywhere"; else ok "the read writes no dashboard anywhere"; fi
+pj_empty_root="$(mktemp -d)"
+pj_rc=0
+pj_out="$(cd "$pj_empty_root" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$pj_empty_root" "$TASKS_BIN" projects 2>/dev/null)" || pj_rc=$?
+if ((pj_rc == 0)); then ok "a projects listing over a dev root with no store exits 0"; else bad "a projects listing over a dev root with no store exits 0"; fi
+assert_eq "a dev root with no store directory lists no projects" "no projects" "$pj_out"
+mkdir -p "$pj_empty_root/tasks"
+pj_out="$(cd "$pj_empty_root" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$pj_empty_root" "$TASKS_BIN" projects 2>/dev/null)"
+assert_eq "an empty store directory lists no projects" "no projects" "$pj_out"
+rm -rf "$pj_empty_root"
+
+section "projects verb: the JSON envelope and paging"
+# --json emits the schema_version 1 envelope following the list/reports
+# conventions: type projects, total/count/offset/limit, and project rows
+# typed project_row, each carrying the project name, its store path, and
+# the description verbatim (the JSON escaping makes even hand-planted
+# multi-line or quote-and-backslash files lossless). --limit/--offset
+# page the name-sorted set with limit 0 meaning unbounded, and the
+# empty store's envelope carries the zero counts with an empty array.
+printf 'first line\nsecond line\n' >"$pj_store/s-beta/description.txt"
+printf 'He said "hi" \\ done\n' >"$pj_store/s-delta/description.txt"
+pj_rc=0
+pj_json="$(pj_t "$pj_root" projects --json 2>/dev/null)" || pj_rc=$?
+if ((pj_rc == 0)); then ok "a --json projects listing exits 0"; else bad "a --json projects listing exits 0"; fi
+assert_contains "the JSON envelope carries schema_version 1 and the projects type" "$pj_json" '"schema_version":1,"type":"projects"'
+assert_contains "the envelope counts every project with unbounded paging defaults" "$pj_json" '"total":3,"count":3,"offset":0,"limit":0'
+assert_contains "the projects array opens with the first name-sorted row" "$pj_json" '"projects":[{"schema_version":1,"type":"project_row","project":"s-alpha"'
+pj_alpha_json="$(printf '%s' "$pj_json" | grep -oP '\{"schema_version":1,"type":"project_row","project":"s-alpha"[^}]*\}' | head -1)"
+assert_eq "the alpha row's typed fields carry name, path, and description exactly" "$(printf '{"schema_version":1,"type":"project_row","project":"s-alpha","path":"%s","description":"Alpha board for the API tests"}' "$pj_store/s-alpha")" "$pj_alpha_json"
+assert_contains "a hand-planted multi-line description is carried verbatim (newline-escaped)" "$pj_json" '"project":"s-beta","path":"'"$pj_store"'/s-beta","description":"first line\nsecond line"}'
+assert_contains "quote and backslash descriptions are JSON-escaped losslessly" "$pj_json" '"description":"He said \"hi\" \\ done"}'
+pj_parse_rc=0
+if command -v python3 >/dev/null 2>&1; then
+	printf '%s\n' "$pj_json" | python3 -c 'import json, sys; json.load(sys.stdin)' 2>/dev/null || pj_parse_rc=1
+else
+	pj_parse_rc=1
+fi
+if ((pj_parse_rc == 0)); then ok "the projects envelope parses as one complete JSON document"; else bad "the projects envelope parses as one complete JSON document"; fi
+pj_out="$(pj_t "$pj_root" projects 2>/dev/null)"
+assert_contains "the multi-line description prints verbatim in the human form" "$pj_out" "first line"
+assert_contains "the human form carries the multi-line description's second line" "$pj_out" "second line"
+pj_rc=0
+pj_page="$(pj_t "$pj_root" projects --json --limit 1 2>/dev/null)" || pj_rc=$?
+if ((pj_rc == 0)); then ok "a --limit 1 page exits 0"; else bad "a --limit 1 page exits 0"; fi
+assert_contains "the page reports the full total with a bounded count" "$pj_page" '"total":3,"count":1,"offset":0,"limit":1'
+assert_contains "the page opens at the first name-sorted row" "$pj_page" '"projects":[{"schema_version":1,"type":"project_row","project":"s-alpha"'
+assert_not_contains "the page omits the rows past its window" "$pj_page" '"project":"s-delta"'
+pj_page="$(pj_t "$pj_root" projects --json --offset 1 --limit 1)"
+assert_contains "the offset window slides to the second row" "$pj_page" '"total":3,"count":1,"offset":1,"limit":1,"projects":[{"schema_version":1,"type":"project_row","project":"s-beta"'
+pj_page="$(pj_t "$pj_root" projects --json --offset 1)"
+assert_contains "an offset with unbounded limit carries the rest of the set" "$pj_page" '"total":3,"count":2,"offset":1,"limit":0'
+pj_page="$(pj_t "$pj_root" projects --json --offset 9)"
+assert_contains "an offset past the total carries the zero count and the intact total" "$pj_page" '"total":3,"count":0,"offset":9'
+pj_page="$(pj_t "$pj_root" projects --json --limit 0)"
+assert_contains "a zero limit means unbounded" "$pj_page" '"total":3,"count":3,"offset":0,"limit":0'
+pj_out="$(pj_t "$pj_root" projects --limit 1)"
+assert_eq "the human form pages too (one row out)" "1" "$(grep -c . <<<"$pj_out")"
+pj_empty_root="$(mktemp -d)"
+mkdir -p "$pj_empty_root/tasks"
+pj_json="$(cd "$pj_empty_root" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$pj_empty_root" "$TASKS_BIN" projects --json 2>/dev/null)"
+assert_eq "the empty store's JSON envelope carries the zero counts and the empty array" '{"schema_version":1,"type":"projects","total":0,"count":0,"offset":0,"limit":0,"projects":[]}' "$pj_json"
+rm -rf "$pj_empty_root"
+
+section "projects verb: the describe write path"
+# tasks projects --describe <project> "<text>" sets or replaces the
+# one-line description at <store-slice>/description.txt: from any cwd,
+# under the target slice's board lock (the .lock sidecar is the visible
+# trace), staged through a beside-target temp and moved into place so a
+# killed writer cannot leave a half-written file. The write touches no
+# task file, no dashboard (slice or store-root parent), and performs no
+# render; a file that already exists is replaced, not appended, and the
+# staging temp is gone on success.
+printf '# Dashboard: alpha (planted)\n' >"$pj_store/s-alpha/dashboard.md"
+printf '# Parent (planted)\n' >"$pj_store/dashboard.md"
+pj_rc=0
+pj_out="$(pj_t "$pj_root" projects --describe s-beta "Beta board, discovered and described" 2>/dev/null)" || pj_rc=$?
+if ((pj_rc == 0)); then ok "a foreign-cwd describe exits 0"; else bad "a foreign-cwd describe exits 0"; fi
+assert_eq "the describe output names the file it wrote" "$pj_store/s-beta/description.txt" "$pj_out"
+assert_eq "the describe wrote the exact text" "Beta board, discovered and described" "$(cat "$pj_store/s-beta/description.txt")"
+pj_rc=0
+if [[ "$(wc -l <"$pj_store/s-beta/description.txt")" == "1" ]]; then ok "the description file carries the one line plus its newline"; else bad "the description file carries the one line plus its newline"; fi
+assert_contains "the listing round-trips the freshly described project" "$(pj_t "$pj_root" projects)" "$(printf '%s\t%s\t%s' "s-beta" "$pj_store/s-beta" "Beta board, discovered and described")"
+pj_out="$(pj_t "$pj_store/s-beta" projects --describe s-beta "Beta replacement line")"
+assert_eq "a second describe replaces (not appends) the description" "Beta replacement line" "$(cat "$pj_store/s-beta/description.txt")"
+pj_rc=0
+pj_json="$(pj_t "$pj_root" projects --json 2>/dev/null)" || pj_rc=$?
+if ((pj_rc == 0)); then ok "the JSON listing still exits 0 after the describes"; else bad "the JSON listing still exits 0 after the describes"; fi
+assert_contains "the JSON row carries the replaced description" "$pj_json" '"project":"s-beta","path":"'"$pj_store"'/s-beta","description":"Beta replacement line"}'
+if [[ -e "$pj_store/s-beta/.lock" ]]; then ok "the describe write takes the target slice's board lock"; else bad "the describe write takes the target slice's board lock"; fi
+pj_residue="$(cd "$pj_store" && ls s-beta/description.txt.* 2>/dev/null || true)"
+if [[ -z "$pj_residue" ]]; then ok "the describe leaves no staging temp beside the description file"; else bad "the describe leaves no staging temp beside the description file"; fi
+assert_eq "the describe never renders the target slice's dashboard" "# Dashboard: alpha (planted)" "$(cat "$pj_store/s-alpha/dashboard.md")"
+if [[ ! -e "$pj_store/s-beta/dashboard.md" ]]; then ok "the describe creates no dashboard on the written slice"; else bad "the describe creates no dashboard on the written slice"; fi
+assert_eq "the describe never rebuilds the store-root parent" "# Parent (planted)" "$(cat "$pj_store/dashboard.md")"
+pj_task_count="$(ls "$pj_store/s-beta/current/" 2>/dev/null | grep -c . || true)"
+if [[ "$pj_task_count" == "0" ]]; then ok "the describe touches no task file"; else bad "the describe touches no task file"; fi
+rm -rf "$pj_root"
+
+section "projects verb: the read-mode and describe refusals"
+# Every refusal is loud and USAGE-coded, and every refused describe
+# writes nothing: the unknown-name refusal is the structural-existence
+# rule the --project pin rides (enumerating the real projects), the
+# name-grammar refusal names the --describe flag, the text must be one
+# non-empty line, the write mode refuses the read-mode flags, the board
+# selectors refuse for the whole verb, and the read mode refuses
+# positionals and malformed paging values.
+pj_root="$(mktemp -d)"
+pj_devroot="$pj_root/dev"
+pj_store="$pj_devroot/tasks"
+mkdir -p "$pj_store/s-alpha/current" "$pj_store/s-beta/current"
+printf 'Alpha board for the API tests\n' >"$pj_store/s-alpha/description.txt"
+pj_t() { # <cwd> <args...>: run the CLI from <cwd> under the scratch dev root
+	local cwd="$1"; shift
+	(cd "$cwd" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$pj_devroot" "$TASKS_BIN" "$@")
+}
+pj_rc=0
+pj_err="$(pj_t "$pj_root" projects --describe s-nosuch "some text" 2>&1 >/dev/null)" || pj_rc=$?
+if ((pj_rc != 0)); then ok "a describe naming an unknown project is refused"; else bad "a describe naming an unknown project is refused"; fi
+assert_contains "the unknown-name refusal names the unknown project" "$pj_err" "unknown project: 's-nosuch'"
+assert_contains "the unknown-name refusal enumerates the store's real projects" "$pj_err" "the store's project boards are: s-alpha, s-beta"
+assert_contains "the unknown-name refusal is USAGE-coded" "$pj_err" "(code: USAGE)"
+if [[ -e "$pj_store/s-nosuch" ]]; then bad "the refused describe creates no slice directory"; else ok "the refused describe creates no slice directory"; fi
+pj_err="$(pj_t "$pj_root" projects --describe 'bad/name' "some text" 2>&1 >/dev/null)"
+assert_contains "a describe naming a grammar-violating project is refused" "$pj_err" "--describe 'bad/name': a project name is one flat store-slice name"
+pj_err="$(pj_t "$pj_root" projects --describe '.hidden' "some text" 2>&1 >/dev/null)"
+assert_contains "a describe naming a leading-dot project is refused by the grammar" "$pj_err" "a project name is one flat store-slice name"
+pj_err="$(pj_t "$pj_root" projects --describe= "some text" 2>&1 >/dev/null)"
+assert_contains "a describe with an empty project name is refused" "$pj_err" "--describe requires a project name"
+pj_err="$(pj_t "$pj_root" projects --describe 2>&1 >/dev/null)"
+assert_contains "a describe with no value is refused" "$pj_err" "--describe requires a value"
+pj_err="$(pj_t "$pj_root" projects --describe s-alpha 2>&1 >/dev/null)"
+assert_contains "a describe without the description text is refused" "$pj_err" 'tasks projects --describe <project> "<text>"'
+pj_err="$(pj_t "$pj_root" projects --describe s-alpha "one" "two" 2>&1 >/dev/null)"
+assert_contains "a describe with two trailing arguments is refused" "$pj_err" 'tasks projects --describe <project> "<text>"'
+pj_err="$(pj_t "$pj_root" projects --describe s-alpha $'line one\nline two' 2>&1 >/dev/null)"
+assert_contains "a describe carrying an embedded newline is refused" "$pj_err" "the description must be a single line"
+assert_eq "the refused newline describe left the existing description untouched" "Alpha board for the API tests" "$(cat "$pj_store/s-alpha/description.txt")"
+pj_err="$(pj_t "$pj_root" projects --describe s-alpha $'line one\rline two' 2>&1 >/dev/null)"
+assert_contains "a describe carrying an embedded carriage return is refused" "$pj_err" "the description must be a single line"
+pj_err="$(pj_t "$pj_root" projects --describe s-alpha "" 2>&1 >/dev/null)"
+assert_contains "a describe carrying an empty description is refused" "$pj_err" "the description must be a non-empty single line"
+pj_err="$(pj_t "$pj_root" projects --describe s-alpha "some text" --json 2>&1 >/dev/null)"
+assert_contains "the write mode refuses the read mode's output flag" "$pj_err" "--describe is the write mode"
+pj_err="$(pj_t "$pj_root" projects --describe s-alpha "some text" --limit 2 2>&1 >/dev/null)"
+assert_contains "the write mode refuses the read mode's paging flags" "$pj_err" "--describe is the write mode"
+pj_err="$(pj_t "$pj_root" projects --describe s-alpha "some text" --limit 0 2>&1 >/dev/null)"
+assert_contains "the write mode refuses a zero-valued --limit" "$pj_err" "--describe is the write mode"
+pj_err="$(pj_t "$pj_root" projects --describe s-alpha "some text" --offset 0 2>&1 >/dev/null)"
+assert_contains "the write mode refuses a zero-valued --offset" "$pj_err" "--describe is the write mode"
+pj_err="$(pj_t "$pj_root" projects --dir "$pj_store/s-alpha" 2>&1 >/dev/null)"
+assert_contains "the projects verb refuses the --dir board selector" "$pj_err" "(code: USAGE)"
+assert_contains "the --dir refusal names the store-level resolution" "$pj_err" "board selector"
+pj_err="$(pj_t "$pj_root" projects --project s-alpha 2>&1 >/dev/null)"
+assert_contains "the projects verb refuses the --project board selector" "$pj_err" "board selector"
+pj_err="$(pj_t "$pj_root" projects --bogus 2>&1 >/dev/null)"
+assert_contains "an unknown projects argument is refused" "$pj_err" "unknown argument"
+pj_err="$(pj_t "$pj_root" projects --limit abc 2>&1 >/dev/null)"
+assert_contains "a malformed --limit value is refused" "$pj_err" "--limit expects a non-negative integer"
+pj_err="$(pj_t "$pj_root" projects "some text" 2>&1 >/dev/null)"
+assert_contains "a positional in read mode is refused by the usage line" "$pj_err" "tasks projects [--json] [--limit N] [--offset N]"
+pj_residue="$(cd "$pj_store" && ls s-*/description.txt.* 2>/dev/null || true)"
+if [[ -z "$pj_residue" ]]; then ok "every refused describe left no staging temp anywhere"; else bad "every refused describe left no staging temp anywhere"; fi
+rm -rf "$pj_root"
 
 section "doctor: the store-root parent divergence check"
 # Pass 10 re-derives the store-root parent through the landed global
