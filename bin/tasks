@@ -1249,13 +1249,17 @@ Commands:
                                        hygiene, commit reachability); exits 1 on hard
                                        findings. --verbose lists every advisory.
   doctor [--dir DIR] [--project NAME] [--json] [--all]
-                                       Read-only diagnostics for the eight stable problem-code
+                                       Read-only diagnostics for the nine stable problem-code
                                        classes (DUPLICATE_ID, FILE_NAMING, STATUS_REASON,
                                        STALE_CLAIM, MISSING_DEP, DEP_CYCLE, DEAD_REPORT_LINK,
-                                       DASHBOARD_DIVERGENCE), grandfathered to fire only on
-                                       the live working set; --all also lists the findings
-                                       grandfathered away under a GRANDFATHERED marker with
-                                       their own count; always exits 0 (lint enforces).
+                                       DASHBOARD_DIVERGENCE, PARENT_DIVERGENCE), grandfathered
+                                       to fire only on the live working set; PARENT_DIVERGENCE
+                                       fires only on store-slice invocations, comparing the
+                                       store-root parent against a fresh global assembly
+                                       ('tasks render --global' repairs it); --all also lists
+                                       the findings grandfathered away under a GRANDFATHERED
+                                       marker with their own count; always exits 0 (lint
+                                       enforces).
   frontier [--dir DIR] [--project NAME] [--json]
                                        Read-only dependency-ready frontier and graph over the
                                        shared dependency-token scan: a live Ready task whose
@@ -3026,6 +3030,14 @@ cmd_dashboard_global() { # <json> <aging-days>
 # to its target and fires exactly when that target is an immediate
 # child.
 #
+# Sweep suppression: with TASKS_PARENT_HOOK set to a non-empty value
+# the hook returns before any store-root work and the skip is silent.
+# The consumer is the Makefile's render-dashboards sweep, which renders
+# every slice under TASKS_PARENT_HOOK=off and then pays exactly one
+# parent assembly through its final explicit render --global; no other
+# call path sets the variable, so every ordinary write keeps its
+# per-write refresh.
+#
 # Lock ordering invariant: the caller holds the written board's
 # exclusive lock (fd 9) across this hook; the hook takes every other
 # board's shared snapshot WITHOUT the parent lock, then takes the
@@ -3051,6 +3063,7 @@ cmd_dashboard_global() { # <json> <aging-days>
 # never routes through render_unlocked, so the hook never re-enters
 # itself.
 global_render_maybe() { # <tasks_dir>: the board render_unlocked just committed
+	[[ -z "${TASKS_PARENT_HOOK:-}" ]] || return 0
 	local tasks_dir="$1" canon_board
 	canon_board="$(readlink -m "$tasks_dir" 2>/dev/null)" || return 0
 	[[ "$(dirname "$canon_board")" == "$RESERVED_STORE_ROOT_CANON" ]] || return 0
@@ -5863,6 +5876,9 @@ doctor_dependency_cycles() { # <succ-array-name>
 #                       (archived files are grandfathered)
 #   DASHBOARD_DIVERGENCE dashboard.md missing or differing from the
 #                       board_walk assembly (global check, no grandfathering)
+#   PARENT_DIVERGENCE   the store-root parent missing or differing from
+#                       a fresh global assembly (store-slice invocations
+#                       only; global check, no grandfathering)
 #
 # --all additionally evaluates the findings grandfathering suppresses and
 # emits them as a separate GRANDFATHERED list with their own count (the
@@ -5893,7 +5909,7 @@ cmd_doctor() {
 
 	local -a problems=() # "code\tfile\tdetail" records, sorted before emission
 	local -a gf_problems=() # the grandfathered equivalents, emitted only under --all
-	local -a DOCTOR_CODES=(DUPLICATE_ID FILE_NAMING STATUS_REASON STALE_CLAIM MISSING_DEP DEP_CYCLE DEAD_REPORT_LINK DASHBOARD_DIVERGENCE)
+	local -a DOCTOR_CODES=(DUPLICATE_ID FILE_NAMING STATUS_REASON STALE_CLAIM MISSING_DEP DEP_CYCLE DEAD_REPORT_LINK DASHBOARD_DIVERGENCE PARENT_DIVERGENCE)
 
 	local -a files=()
 	board_files "$tasks_dir" files
@@ -6072,6 +6088,47 @@ cmd_doctor() {
 		fi
 		trap - EXIT
 		rm -f "$rows_file" "$out_file"
+	fi
+
+	# ---- pass 10: store-root parent divergence (store slices only)
+	# The cadence hook's guard shape: canonicalize the resolved board and
+	# require its dirname to equal RESERVED_STORE_ROOT_CANON, so a
+	# symlinked slice fires, a nested pin stays inert, and a scratch board
+	# outside the store never reaches the real store root. The verdict
+	# subshell owns the re-derivation (the ambient aging resolution, the
+	# read-path assembly, cmp) and its temp through its own EXIT trap: a
+	# die or internal failure inside exits nonzero, the parent shell maps
+	# that to a warn note and a skipped check (unprovable divergence never
+	# fires, exit stays 0), and no trap outside the subshell is touched.
+	local canon_board pdiv_verdict pdiv_rc
+	if canon_board="$(readlink -m "$tasks_dir" 2>/dev/null)" && [[ "$(dirname "$canon_board")" == "$RESERVED_STORE_ROOT_CANON" ]]; then
+		pdiv_rc=0
+		# The assembly never prints to stdout (output lands in the temp
+		# file; warn goes to stderr), so the verdict token is the only
+		# stdout content this capture can hold; the validation below
+		# treats any other token as an internal verdict error.
+		pdiv_verdict="$(
+			pdiv_tmp="$(mktemp "${TMPDIR:-/tmp}/tasks-doctor.XXXXXX")" || exit 1
+			arm_tmp_cleanup_trap "$pdiv_tmp"
+			pdiv_aging="$(aging_threshold "" "doctor: --aging-days")" || exit 1
+			assemble_global_dashboard "$RESERVED_STORE_ROOT_CANON" "$pdiv_tmp" "" "$pdiv_aging" || exit 1
+			if [[ ! -e "$RESERVED_STORE_ROOT_CANON/$DASHBOARD_NAME" ]]; then
+				printf 'missing\n'
+			elif ! cmp -s "$pdiv_tmp" "$RESERVED_STORE_ROOT_CANON/$DASHBOARD_NAME"; then
+				printf 'differs\n'
+			else
+				printf 'match\n'
+			fi
+		)" || pdiv_rc=$?
+		if ((pdiv_rc != 0)); then
+			warn "doctor: the store-root parent check skipped (the re-derivation failed; the standing parent is as-of its last good write)"
+		elif [[ "$pdiv_verdict" == "missing" ]]; then
+			problems+=("PARENT_DIVERGENCE"$'\t'"dashboard.md"$'\t'"the store-root parent is missing (tasks render --global would create it)")
+		elif [[ "$pdiv_verdict" == "differs" ]]; then
+			problems+=("PARENT_DIVERGENCE"$'\t'"dashboard.md"$'\t'"the store-root parent differs from the current global assembly (the standing parent is as-of its last good write; tasks render --global repairs it)")
+		elif [[ "$pdiv_verdict" != "match" ]]; then
+			warn "doctor: the store-root parent check skipped (internal verdict error)"
+		fi
 	fi
 
 	# ---- emission: sorted records, fixed-order counts, exit 0 always

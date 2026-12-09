@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1745
+EXPECTED_ASSERTIONS=1766
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -5501,8 +5501,8 @@ assert_not_contains "doctor stays quiet when a cycle token resolves" "$doc_out" 
 section "doctor: --json envelope"
 doc_json="$(t doctor --dir "$doc_dir" --json)"
 assert_contains "doctor --json carries the schema_version 1 marker" "$doc_json" '{"schema_version":1,"type":"doctor"'
-assert_eq "doctor --json counts all eight codes in fixed order" \
-	'"counts":{"DUPLICATE_ID":1,"FILE_NAMING":1,"STATUS_REASON":1,"STALE_CLAIM":2,"MISSING_DEP":1,"DEP_CYCLE":1,"DEAD_REPORT_LINK":1,"DASHBOARD_DIVERGENCE":0}' \
+assert_eq "doctor --json counts all nine codes in fixed order" \
+	'"counts":{"DUPLICATE_ID":1,"FILE_NAMING":1,"STATUS_REASON":1,"STALE_CLAIM":2,"MISSING_DEP":1,"DEP_CYCLE":1,"DEAD_REPORT_LINK":1,"DASHBOARD_DIVERGENCE":0,"PARENT_DIVERGENCE":0}' \
 	"$(printf '%s' "$doc_json" | grep -o '"counts":{[^}]*}')"
 assert_eq "doctor --json pins the total" '"total":8' "$(printf '%s' "$doc_json" | grep -o '"total":[0-9]*')"
 assert_contains "doctor --json records carry code, file, and detail" "$doc_json" \
@@ -8194,6 +8194,105 @@ read_padded_row="$(grep -oP '\{"id":"DE-1"[^}]*\}' <<<"$read_padded" | head -1)"
 assert_eq "the padded row's JSON fields match the list verb's trimmed shapes exactly" '{"id":"DE-1","name":"Delta Padded Row","file":"current/DE-1-20260611-0800-delta-padded-row.md","subdir":"current","lane":"In Progress","status":"In Progress","priority":"High","progress":"0%","created":"2026-06-11 08:00","updated":"2026-05-20 08:00","completed":"","duration":"","owner":"","claim_owner":"","project":"delta"}' "$read_padded_row"
 rm -rf "$read_root"
 
+section "doctor: the store-root parent divergence check"
+# Pass 10 re-derives the store-root parent through the landed global
+# assembly (the read verb's shape) and byte-compares it against the
+# standing $TASKS_DEV_ROOT/tasks/dashboard.md, reporting PARENT_DIVERGENCE
+# with the hook-mirrored remediation. The guard fires only on a
+# canonicalized immediate-child slice of the store root (the cadence
+# hook's shape), so scratch boards outside every store root stay inert.
+# Dedicated dev root and the sanctioned clock seam throughout: the
+# parent's freshness is pinned by pdiv_render_t at the 2026-06-15 12:00
+# clock, and every doctor clock below names its relation to that write
+# clock. The PA-2 fixture (Updated 2026-06-10 09:00) is the crossing
+# probe: a doctor clock of 2026-06-25 12:00 puts the 14-day cutoff at
+# 2026-06-11 12:00, moving PA-2 into the aging and debris views while
+# the standing parent still shows them without it.
+pdiv_root="$(mktemp -d)"
+pdiv_devroot="$pdiv_root/dev"
+pdiv_store="$pdiv_devroot/tasks"
+pdiv_parent="$pdiv_store/dashboard.md"
+pdiv_t() {
+	env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$pdiv_devroot" "$TASKS_BIN" "$@"
+}
+pdiv_clock_t() { # <tasks_dir> <clock> <args...>: the CLI clock-pinned on one scratch slice
+	local dir="$1" clock="$2"; shift 2
+	env TASKS_DIR="$dir" TASKS_TEST_CLOCK="$clock" TASKS_DEV_ROOT="$pdiv_devroot" "$TASKS_BIN" "$@"
+}
+pdiv_render_t() { # render --global with the clock pinned through the seam's global extension
+	env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$pdiv_devroot" "$TASKS_BIN" render --global
+}
+mkdir -p "$pdiv_store/alpha" "$pdiv_store/beta"
+pdiv_t init --dir "$pdiv_store/alpha" >/dev/null
+pdiv_t init --dir "$pdiv_store/beta" >/dev/null
+pdiv_f_al1="$(pdiv_clock_t "$pdiv_store/alpha" "2026-06-14 10:00" new --id PA-1 --name "Parent Alpha In Progress" --priority High)"
+pdiv_clock_t "$pdiv_store/alpha" "2026-06-14 10:00" set "$pdiv_f_al1" Progress=40% >/dev/null
+pdiv_f_al2="$(pdiv_clock_t "$pdiv_store/alpha" "2026-06-10 09:00" new --id PA-2 --name "Parent Alpha Blocked Task")"
+pdiv_clock_t "$pdiv_store/alpha" "2026-06-10 09:00" set "$pdiv_f_al2" Status=Blocked "Status Reason=waiting on the upstream contract" >/dev/null
+pdiv_clock_t "$pdiv_store/beta" "2026-06-12 10:00" new --id PB-1 --name "Parent Beta High Ready" --status Ready --priority High >/dev/null
+pdiv_render_t >/dev/null
+
+# (1) the pinned-clock no-false-positive contract
+pdiv_rc=0
+pdiv_out="$(pdiv_clock_t "$pdiv_store/alpha" "2026-06-15 12:00" doctor)" || pdiv_rc=$?
+if ((pdiv_rc == 0)); then ok "a doctor run on a store slice under the parent's write clock exits 0"; else bad "a doctor run on a store slice under the parent's write clock exits 0"; fi
+assert_not_contains "a doctor clock matching the parent's write clock reports no parent finding" "$pdiv_out" "PARENT_DIVERGENCE"
+pdiv_json="$(pdiv_clock_t "$pdiv_store/alpha" "2026-06-15 12:00" doctor --json)"
+assert_contains "the doctor --json counts pin PARENT_DIVERGENCE at zero under the matching clock" "$pdiv_json" '"PARENT_DIVERGENCE":0'
+
+# (2) the missing parent
+rm -f "$pdiv_parent"
+pdiv_out="$(pdiv_clock_t "$pdiv_store/alpha" "2026-06-15 12:00" doctor)"
+assert_contains "a missing store-root parent reports the PARENT_DIVERGENCE missing finding" "$pdiv_out" 'PARENT_DIVERGENCE dashboard.md: the store-root parent is missing (tasks render --global would create it)'
+pdiv_render_t >/dev/null
+
+# (3) the hand-edited divergent parent
+printf '\nstray line\n' >>"$pdiv_parent"
+pdiv_out="$(pdiv_clock_t "$pdiv_store/alpha" "2026-06-15 12:00" doctor)"
+assert_contains "a hand-edited store-root parent reports the PARENT_DIVERGENCE differs finding" "$pdiv_out" 'PARENT_DIVERGENCE dashboard.md: the store-root parent differs from the current global assembly (the standing parent is as-of its last good write; tasks render --global repairs it)'
+pdiv_render_t >/dev/null
+
+# (4) the clock-crossing staleness (the by-design semantics)
+pdiv_out="$(pdiv_clock_t "$pdiv_store/alpha" "2026-06-25 12:00" doctor)"
+assert_contains "a doctor clock advanced past the aging threshold crossing reports the differs finding" "$pdiv_out" "PARENT_DIVERGENCE"
+
+# (5) the out-of-band task file (no child write, so the hook never fired)
+sed 's/PA-1/PA-9/' "$pdiv_f_al1" > "$pdiv_store/alpha/current/PA-9-20260610-1200-out-of-band.md"
+pdiv_out="$(pdiv_clock_t "$pdiv_store/alpha" "2026-06-15 12:00" doctor)"
+assert_contains "an out-of-band task file with no child write reports the differs finding" "$pdiv_out" "PARENT_DIVERGENCE"
+pdiv_render_t >/dev/null
+
+# (6) the scratch-board inertness (hermeticity)
+pdiv_out="$(t doctor)"
+assert_not_contains "a doctor run on a board outside every store root reports no parent finding" "$pdiv_out" "PARENT_DIVERGENCE"
+
+# (7) the symlinked-slice firing (the guard canonicalizes both sides)
+ln -s "$pdiv_store/alpha" "$pdiv_root/alpha-link"
+printf '\nstray line\n' >>"$pdiv_parent"
+pdiv_out="$(pdiv_clock_t "$pdiv_root/alpha-link" "2026-06-15 12:00" doctor)"
+assert_contains "a doctor run through a symlinked slice fires the parent check" "$pdiv_out" "PARENT_DIVERGENCE"
+pdiv_render_t >/dev/null
+
+# (8) the containment: a malformed TASKS_AGING_DAYS degrades to a stderr note
+pdiv_rc=0
+pdiv_cont_out="$(env TASKS_DIR="$pdiv_store/alpha" TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_AGING_DAYS=notanumber TASKS_DEV_ROOT="$pdiv_devroot" "$TASKS_BIN" doctor 2>"$pdiv_root/contain.err")" || pdiv_rc=$?
+if ((pdiv_rc == 0)); then ok "a malformed TASKS_AGING_DAYS on the doctor keeps exit 0"; else bad "a malformed TASKS_AGING_DAYS on the doctor keeps exit 0"; fi
+assert_not_contains "the malformed aging env emits no parent finding" "$pdiv_cont_out" "PARENT_DIVERGENCE"
+assert_contains "the malformed aging env degrades the parent check to a stderr note" "$(cat "$pdiv_root/contain.err")" "parent check skipped"
+
+# (9) the --json record shape
+printf '\nstray line\n' >>"$pdiv_parent"
+pdiv_json="$(pdiv_clock_t "$pdiv_store/alpha" "2026-06-15 12:00" doctor --json)"
+assert_contains "the --json problems array carries the parent record's code, file, and detail fields" "$pdiv_json" '{"code":"PARENT_DIVERGENCE","file":"dashboard.md","detail":"the store-root parent differs from the current global assembly (the standing parent is as-of its last good write; tasks render --global repairs it)"}'
+
+# (10) the always-exit-0 contract with a parent finding present
+pdiv_rc=0
+pdiv_clock_t "$pdiv_store/alpha" "2026-06-15 12:00" doctor >/dev/null 2>&1 || pdiv_rc=$?
+if ((pdiv_rc == 0)); then ok "the doctor keeps the always-exit-0 contract with a parent finding present"; else bad "the doctor keeps the always-exit-0 contract with a parent finding present"; fi
+pdiv_render_t >/dev/null
+
+rm -rf "$pdiv_root"
+
 section "global dashboard: the cadence hook fires on every child write"
 # Every child write rebuilds the store-root parent within the same
 # invocation, stays inert for boards outside the store and for depth-2
@@ -8217,6 +8316,10 @@ hook_clock_t() { # <tasks_dir> <clock> <args...>: the CLI clock-pinned on one sc
 hook_fault_t() { # <tasks_dir> <clock> <fault> <args...>: one faulted child write via the hook seam
 	local dir="$1" clock="$2" fault="$3"; shift 3
 	env TASKS_DIR="$dir" TASKS_TEST_CLOCK="$clock" TASKS_TEST_GLOBAL_FAULT="$fault" TASKS_DEV_ROOT="$hook_devroot" "$TASKS_BIN" "$@"
+}
+hook_suppressed_t() { # <tasks_dir> <clock> <args...>: one child write under the sweep's parent-hook suppression seam
+	local dir="$1" clock="$2"; shift 2
+	env TASKS_DIR="$dir" TASKS_TEST_CLOCK="$clock" TASKS_PARENT_HOOK=off TASKS_DEV_ROOT="$hook_devroot" "$TASKS_BIN" "$@"
 }
 hook_timeout_t() { # <tasks_dir> <clock> <args...>: the no-hang form, 20s ceiling
 	local dir="$1" clock="$2"; shift 2
@@ -8256,6 +8359,36 @@ hook_rc=0
 hook_clock_t "$hook_store/nested/deeper" "2026-06-14 15:00" render >/dev/null 2>&1 || hook_rc=$?
 if ((hook_rc == 0)); then ok "a render on a depth-2 nested pin exits 0"; else bad "a render on a depth-2 nested pin exits 0"; fi
 assert_eq "a depth-2 nested pin inside the store stays inert" "$hook_before" "$(cat "$hook_parent")"
+
+# The sweep suppression seam: the Makefile's children-then-global sweep
+# renders every slice under a set TASKS_PARENT_HOOK, and the hook then
+# skips its parent rebuild silently, so the sweep pays one parent
+# assembly (its final explicit render --global) instead of one per
+# child write. An unsuppressed write keeps the hook, and the standing
+# parent carries no trace of the suppressed write until that explicit
+# refresh lands. The fixture tasks go Blocked through new plus set so
+# they render in the parent's Blocked view (parent rows are the High
+# and Blocked lanes only) without moving the exact High-count pins the
+# alias family asserts below.
+hook_before_md5="$(md5sum "$hook_parent" | cut -d' ' -f1)"
+hook_suppress_err="$hook_root/suppress.err"
+: >"$hook_suppress_err"
+hook_rc=0
+hook_f_a4="$(hook_suppressed_t "$hook_store/alpha" "2026-06-14 19:00" new --id HA-4 --name "Hook Suppression Probe" 2>>"$hook_suppress_err")" || hook_rc=$?
+hook_suppressed_t "$hook_store/alpha" "2026-06-14 19:05" set "$hook_f_a4" Status=Blocked "Status Reason=suppression probe" 2>>"$hook_suppress_err" >/dev/null || hook_rc=$?
+if ((hook_rc == 0)); then ok "a suppressed child write exits 0"; else bad "a suppressed child write exits 0"; fi
+assert_eq "a suppressed child write leaves the parent's md5 standing" "$hook_before_md5" "$(md5sum "$hook_parent" | cut -d' ' -f1)"
+assert_eq "a suppressed child write skips the hook silently (no warning on stderr)" "" "$(cat "$hook_suppress_err")"
+assert_not_contains "the suppressed write's task is absent from the standing parent" "$(cat "$hook_parent")" "HA-4"
+
+hook_render_t >/dev/null
+assert_contains "the sweep's explicit render --global refreshes the parent with the suppressed write's task" "$(cat "$hook_parent")" "HA-4"
+
+hook_rc=0
+hook_f_b7="$(hook_clock_t "$hook_store/beta" "2026-06-14 20:30" new --id HB-7 --name "Hook Unsuppressed Probe")" || hook_rc=$?
+hook_clock_t "$hook_store/beta" "2026-06-14 20:35" set "$hook_f_b7" Status=Blocked "Status Reason=unsuppressed probe" >/dev/null 2>&1 || hook_rc=$?
+if ((hook_rc == 0)); then ok "an unsuppressed child write after a suppressed one exits 0"; else bad "an unsuppressed child write after a suppressed one exits 0"; fi
+assert_contains "an unsuppressed child write still rebuilds the parent with the change visible" "$(cat "$hook_parent")" "HB-7"
 
 hook_store_mode="$(stat -c %a "$hook_store")"
 hook_before="$(cat "$hook_parent")"
