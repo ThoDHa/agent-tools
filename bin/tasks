@@ -1247,12 +1247,16 @@ Commands:
                                        --json emits the same converged content
                                        as a schema_version 1 record. Strictly
                                        read-only.
-  list [--dir DIR] [--project NAME] [--json] [--lane NAME] [--limit N] [--offset N]
+  list [--dir DIR] [--project NAME] [--json] [--live] [--lane NAME] [--limit N] [--offset N]
                                        Read-only board listing in dashboard lane
                                        order. --json emits the schema_version 1
                                        payload (logical fields, owner and claim
-                                       restrictions included); --lane filters one
-                                       lane; --limit/--offset page the sorted set.
+                                       restrictions included); --live selects the
+                                       live working set (non-archived, Status
+                                       neither Completed nor Cancelled, the
+                                       doctor/frontier/stuck predicate); --lane
+                                       filters one lane; --limit/--offset page
+                                       the sorted set.
   reports [--dir DIR] [--project NAME] <taskfile> [--json] [--include-body] [--limit N] [--offset N]
                                        Read-only report index for one task with
                                        Work Log provenance (stamp, from, digest).
@@ -8572,11 +8576,12 @@ cmd_show() {
 # the segment-numeric ID key) with the shared header reader feeding the
 # logical fields, so the listing can never drift from the dashboard's row
 # source. --json wraps the selected rows in the schema_version 1 envelope;
-# the human view prints one tab-separated line per task. --lane filters to
-# one dashboard lane, --limit/--offset page the filtered set in sort order
+# the human view prints one tab-separated line per task; --live selects the
+# live working set. --lane filters to one dashboard lane,
+# --limit/--offset page the filtered set in sort order
 # (limit 0 and offset 0 mean unbounded). Strictly read-only.
 cmd_list() {
-	local dir="" project="" json=0 lane="" limit=0 offset=0 args=()
+	local dir="" project="" json=0 live=0 lane="" limit=0 offset=0 args=()
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "list: --dir requires a value"; dir="$2"; shift 2 ;;
@@ -8584,6 +8589,7 @@ cmd_list() {
 			--project) [[ $# -ge 2 && "$2" != --* ]] || die "list: --project requires a value"; project="$2"; shift 2 ;;
 			--project=*) project="${1#*=}"; shift ;;
 			--json) json=1; shift ;;
+			--live) live=1; shift ;;
 			--lane) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "list: --lane requires a value"; lane="$2"; shift 2 ;;
 			--lane=*) lane="${1#*=}"; shift ;;
 			--limit) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "list: --limit requires a value"; limit="$2"; shift 2 ;;
@@ -8593,7 +8599,7 @@ cmd_list() {
 			*) args+=("$1"); shift ;;
 		esac
 	done
-	((${#args[@]} == 0)) || diec "$CODE_USAGE" "list: usage: tasks list [--json] [--lane NAME] [--limit N] [--offset N]"
+	((${#args[@]} == 0)) || diec "$CODE_USAGE" "list: usage: tasks list [--json] [--live] [--lane NAME] [--limit N] [--offset N]"
 	[[ "$limit" =~ ^[0-9]+$ ]] || diec "$CODE_USAGE" "list: --limit expects a non-negative integer, got: $limit"
 	[[ "$offset" =~ ^[0-9]+$ ]] || diec "$CODE_USAGE" "list: --offset expects a non-negative integer, got: $offset"
 	local -A lane_ord=([Triage]=1 [Ready]=2 ["In Progress"]=3 ["Blocked/Cancelled"]=4 [Completed]=5 [Archive]=6)
@@ -8622,7 +8628,7 @@ cmd_list() {
 		AWK_READY="$STATUS_READY" AWK_IN_PROGRESS="$STATUS_IN_PROGRESS" \
 		AWK_BLOCKED="$STATUS_BLOCKED" AWK_CANCELLED="$STATUS_CANCELLED" \
 		AWK_COMPLETED="$STATUS_COMPLETED" \
-		AWK_LIST_JSON="$json" AWK_SCHEMA_VERSION="$SCHEMA_VERSION" \
+		AWK_LIVE="$live" AWK_LIST_JSON="$json" AWK_SCHEMA_VERSION="$SCHEMA_VERSION" \
 		awk "$AWK_ROW_HELPERS$AWK_HEADER_FIELDS$AWK_JSON_ESCAPE"'
 			function trimws(s) { sub(/[ \t\r]+$/, "", s); return s }
 			function emit_row(rel, fb, subdir, ord, lane, sortkey,    nb, id, status, created, claim, sc, obj) {
@@ -8665,6 +8671,7 @@ cmd_list() {
 				st_completed = ENVIRON["AWK_COMPLETED"]
 				undated_desc = ENVIRON["AWK_UNDATED_DESC"]
 				jmode = ENVIRON["AWK_LIST_JSON"] == "1"
+				live = ENVIRON["AWK_LIVE"] == "1"
 				schema = ENVIRON["AWK_SCHEMA_VERSION"]
 				for (argi = 1; argi < ARGC; argi++) {
 					file = ARGV[argi]
@@ -8683,6 +8690,7 @@ cmd_list() {
 					created = trimws(FLD["Created"])
 					if (created == "") created = trimws(FLD["DecoCreated"])
 					if (created == "") created = na
+					if (live && (arch || status == st_completed || status == st_cancelled)) continue
 					if (arch) emit_row(file, fb, subdir, 6, "Archive", (completed == "" ? undated_desc : descstamp(completed)))
 					else if (status == st_ready) emit_row(file, fb, subdir, 2, "Ready", (created == na ? undated : created))
 					else if (status == st_ip) emit_row(file, fb, subdir, 3, "In Progress", (created == na ? undated : created))

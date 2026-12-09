@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1851
+EXPECTED_ASSERTIONS=1872
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -3788,6 +3788,174 @@ assert_contains "the lane refusal carries USAGE" "$rdr_lst_err" "(code: USAGE)"
 rdr_human="$(t list --dir "$rdr_dir")"
 assert_contains "list human view prints tab-separated rows" "$rdr_human" \
 	"$(printf 'FIX-1\tIn Progress\tIn Progress\tcurrent/FIX-1-20260615-1200-reader-fixture.md')"
+
+section "list: --live selects the live working set"
+live_dir="$ROOT/live/.tasks"
+t init --dir "$live_dir" >/dev/null
+cat >"$live_dir/current/LIV-1-20260615-1200-triage-fixture.md" <<'LIV1EOF'
+# Task: Triage Fixture
+
+**Created:** 2026-06-15 12:00
+**Status:** Triage
+**Priority:** Low
+**Updated:** 2026-06-15 12:00
+
+## Objective
+
+triage body
+
+## Work Log
+
+## Execution Log
+
+- 2026-06-15 12:00 - triage fixture
+LIV1EOF
+cat >"$live_dir/current/LIV-2-20260615-1205-ready-fixture.md" <<'LIV2EOF'
+# Task: Ready Fixture
+
+**Created:** 2026-06-15 12:05
+**Status:** Ready
+**Priority:** Medium
+**Updated:** 2026-06-15 12:05
+
+## Objective
+
+ready body
+
+## Work Log
+
+## Execution Log
+
+- 2026-06-15 12:05 - ready fixture
+LIV2EOF
+cat >"$live_dir/current/LIV-3-20260615-1210-progress-fixture.md" <<'LIV3EOF'
+# Task: Progress Fixture
+
+**Created:** 2026-06-15 12:10
+**Status:** In Progress
+**Priority:** High
+**Updated:** 2026-06-15 12:10
+
+## Objective
+
+in progress body
+
+## Work Log
+
+## Execution Log
+
+- 2026-06-15 12:10 - progress fixture
+LIV3EOF
+cat >"$live_dir/current/LIV-4-20260615-1215-blocked-fixture.md" <<'LIV4EOF'
+# Task: Blocked Fixture
+
+**Created:** 2026-06-15 12:15
+**Status:** Blocked
+**Status Reason:** waiting on the upstream repair
+**Priority:** High
+**Updated:** 2026-06-15 12:15
+
+## Objective
+
+blocked body
+
+## Work Log
+
+## Execution Log
+
+- 2026-06-15 12:15 - blocked fixture
+LIV4EOF
+cat >"$live_dir/current/LIV-5-20260615-1220-cancelled-fixture.md" <<'LIV5EOF'
+# Task: Cancelled Fixture
+
+**Created:** 2026-06-15 12:20
+**Status:** Cancelled
+**Status Reason:** superseded by the requeue
+**Priority:** Low
+**Updated:** 2026-06-15 12:20
+
+## Objective
+
+cancelled body
+
+## Work Log
+
+## Execution Log
+
+- 2026-06-15 12:20 - cancelled fixture
+LIV5EOF
+cat >"$live_dir/current/LIV-6-20260615-1225-completed-fixture.md" <<'LIV6EOF'
+# Task: Completed Fixture
+
+**Created:** 2026-06-15 12:25
+**Status:** Completed
+**Priority:** Low
+**Updated:** 2026-06-15 12:30
+**Completed:** 2026-06-15 12:30
+
+## Objective
+
+completed body
+
+## Work Log
+
+## Execution Log
+
+- 2026-06-15 12:30 - completed fixture
+LIV6EOF
+cat >"$live_dir/archive/LIV-7-20260615-0900-archived-fixture.md" <<'LIV7EOF'
+# Task: Archived Fixture
+
+**Created:** 2026-06-15 09:00
+**Status:** Triage
+**Priority:** Low
+**Updated:** 2026-06-15 09:30
+**Completed:** 2026-06-15 09:30
+
+## Objective
+
+archived body
+
+## Work Log
+
+## Execution Log
+
+- 2026-06-15 09:30 - archived fixture
+LIV7EOF
+live_live="$(t list --dir "$live_dir" --json --live)"
+assert_contains "list --live counts only the live working set" "$live_live" '"total":4,"count":4'
+assert_contains "list --live keeps Triage rows" "$live_live" '"lane":"Triage"'
+assert_contains "list --live keeps Ready rows" "$live_live" '"lane":"Ready"'
+assert_contains "list --live keeps In Progress rows" "$live_live" '"lane":"In Progress"'
+assert_contains "list --live keeps Blocked rows" "$live_live" '"status":"Blocked"'
+assert_not_contains "list --live drops Cancelled rows" "$live_live" '"status":"Cancelled"'
+assert_not_contains "list --live drops Completed rows" "$live_live" '"status":"Completed"'
+assert_not_contains "list --live drops Archive rows" "$live_live" '"subdir":"archive"'
+live_human="$(t list --dir "$live_dir" --live)"
+assert_contains "list --live human view prints the blocked row" "$live_human" \
+	"$(printf 'LIV-4\tBlocked/Cancelled\tBlocked\tcurrent/LIV-4-20260615-1215-blocked-fixture.md')"
+assert_not_contains "list --live human view drops the cancelled row" "$live_human" "LIV-5"
+live_lane="$(t list --dir "$live_dir" --json --live --lane 'Blocked/Cancelled')"
+assert_contains "list --live --lane splits lane 4 at the terminal boundary" "$live_lane" '"total":1,"count":1'
+assert_eq "list --live --lane keeps the blocked half" "LIV-4" \
+	"$(rdr_jfield "$(printf '%s' "$live_lane" | grep -o '{"schema_version":1,"type":"task_row"[^}]*}' | head -1)" id)"
+assert_eq "list --live rows keep the lane field" "Blocked/Cancelled" \
+	"$(rdr_jfield "$(printf '%s' "$live_lane" | grep -o '{"schema_version":1,"type":"task_row"[^}]*}' | head -1)" lane)"
+assert_eq "list --live rows keep the status field" "Blocked" \
+	"$(rdr_jfield "$(printf '%s' "$live_lane" | grep -o '{"schema_version":1,"type":"task_row"[^}]*}' | head -1)" status)"
+live_page="$(t list --dir "$live_dir" --json --live --limit 2 --offset 1)"
+assert_contains "list --live pages the live set" "$live_page" '"total":4,"count":2,"offset":1,"limit":2'
+live_none="$(t list --dir "$live_dir" --json --live --lane Archive)"
+assert_eq "list --live on an empty live set emits the empty envelope" \
+	'{"schema_version":1,"type":"list","total":0,"count":0,"offset":0,"limit":0,"tasks":[]}' "$live_none"
+assert_eq "list --live on an empty live set prints nothing" "" "$(t list --dir "$live_dir" --live --lane Completed)"
+refuse "list refuses a --live value spelling" list --dir "$live_dir" --live=1
+live_usage_err="$(t list --dir "$live_dir" stray-arg 2>&1 >/dev/null || true)"
+assert_contains "the list usage refusal carries [--live]" "$live_usage_err" "tasks list [--json] [--live] [--lane NAME]"
+assert_contains "the list usage line carries [--live]" "$(t help)" \
+	"list [--dir DIR] [--project NAME] [--json] [--live] [--lane NAME]"
+live_help="$(t help | tr '\n' ' ' | sed 's/  */ /g')"
+assert_contains "the list usage text names the live predicate" "$live_help" "--live selects the live working set (non-archived, Status neither Completed nor Cancelled, the doctor/frontier/stuck predicate)"
 
 section "reports: --json provenance and bodies"
 printf 'deposit one body\n' | t report --dir "$rdr_dir" FIX-1-20260615-1200-reader-fixture.md --slug one --digest "first digest" >/dev/null
