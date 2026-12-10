@@ -122,6 +122,10 @@ readonly STUCK_TOKEN_BUDGET_VAR="TASKS_STUCK_TOKEN_BUDGET"
 readonly STUCK_METRICS_LEDGER_VAR="TASKS_STUCK_METRICS_LEDGER"
 # The most stamps one evidence line cites before a "+N more" tail.
 readonly STUCK_EVIDENCE_CAP=5
+# The display prefix every evidence line carries; the structured stalled
+# transport drops it so the record carries evidence text, not display
+# chrome.
+readonly STUCK_EVIDENCE_PREFIX="  evidence: "
 # H3's recency horizon: a failure run fires only while its newest stamp is
 # within this many absolute minutes of now, so stale failure history never
 # re-flags. Absolute minutes rather than a stall-floor multiple: the
@@ -986,6 +990,63 @@ claim_created_is_expired() { # created [now-ts]
 # mtime, the only creation evidence an owner-only sidecar carries.
 claim_mtime_stamp() { # claim-file
 	date -d "@$(stat -c %Y "$1")" '+%Y-%m-%d %H:%M'
+}
+
+# The claim-sidecar structural classification, the doctor's STALE_CLAIM
+# pass and the global debris scan's shared core (the stuck_flags_scan
+# precedent: one classification authority consumed by both surfaces, so
+# the two views cannot drift on the sidecar enumeration, the structural
+# classes, or the detail wording). One authority for the sidecar
+# enumeration (current/, archive/, and root-level *.md.claim, LC_ALL=C
+# sorted), the three structural classes in the doctor's precedence
+# (no-task-file, then archived-task, then terminal-task), the class
+# vocabulary, and the three detail strings. Emits one tab-separated
+# "class<TAB>claim_rel<TAB>detail" record per structural finding on
+# stdout; the classification's negative set (sidecars whose task file
+# exists and is neither archived nor terminal, the live claims the debris
+# scan's ttl-expired arm judges) travels in the STALE_CLAIM_LIVE global
+# indexed array, mirroring stuck_flags_scan's mixed transport of stdout
+# lines plus STUCK_* globals. The status and archive maps arrive by
+# nameref (the closure_gate_findings pattern: the nameref names must not
+# share their targets' names); a task file missing from the maps
+# classifies as live (status empty, arch 0), both callers' defaulting.
+stale_claim_scan() { # <tasks_dir> <status-map-name> <arch-map-name>
+	local tasks_dir="$1"
+	local -n sc_status="$2"
+	local -n sc_arch="$3"
+	STALE_CLAIM_LIVE=()
+	local -a sc_claims=() sc_sorted=()
+	local sc_sub sc_file sc_claim sc_task sc_st sc_arch_bit
+	for sc_sub in "$CURRENT_DIR" "$ARCHIVE_DIR"; do
+		[[ -d "$tasks_dir/$sc_sub" ]] || continue
+		for sc_file in "$tasks_dir/$sc_sub"/*.md.claim; do
+			[[ -e "$sc_file" ]] || continue
+			sc_claims+=("${sc_file#"$tasks_dir/"}")
+		done
+	done
+	for sc_file in "$tasks_dir"/*.md.claim; do
+		[[ -e "$sc_file" ]] || continue
+		sc_claims+=("${sc_file#"$tasks_dir/"}")
+	done
+	((${#sc_claims[@]} > 0)) && mapfile -t sc_sorted < <(printf '%s\n' "${sc_claims[@]}" | LC_ALL=C sort)
+	for sc_claim in "${sc_sorted[@]+${sc_sorted[@]}}"; do
+		sc_task="${sc_claim%.claim}"
+		if [[ ! -f "$tasks_dir/$sc_task" ]]; then
+			printf 'no-task-file\t%s\t%s\n' "$sc_claim" "claim sidecar with no task file"
+			continue
+		fi
+		sc_arch_bit="${sc_arch[$sc_task]:-0}"
+		if [[ "$sc_arch_bit" == "1" ]]; then
+			printf 'archived-task\t%s\t%s\n' "$sc_claim" "claim sidecar on archived task"
+			continue
+		fi
+		sc_st="${sc_status[$sc_task]:-}"
+		if is_terminal_status "$sc_st"; then
+			printf 'terminal-task\t%s\t%s\n' "$sc_claim" "stale claim sidecar on $sc_st task"
+			continue
+		fi
+		STALE_CLAIM_LIVE+=("$sc_claim")
+	done
 }
 
 # Atomically rewrite a claim sidecar (mktemp + mv in the sidecar's
@@ -2409,9 +2470,11 @@ global_select_aging() { # <slice> <enrich-file> <cutoff> <aging-cand-file>
 
 # The debris scan for one slice: the doctor's STALE_CLAIM structural
 # classes (a sidecar with no task file, one on an archived task, one on
-# a terminal-status task — the doctor's pass-8 order and wording) unioned
-# with claim-TTL-expired sidecars on non-terminal tasks (amendment 5,
-# reusing claim_created_is_expired so the claims verbs' TTL seam is the
+# a terminal-status task — the shared stale_claim_scan core, so the
+# doctor's pass-8 order and wording hold by construction) unioned
+# with claim-TTL-expired sidecars on live tasks (amendment 5,
+# iterating stale_claim_scan's STALE_CLAIM_LIVE set over
+# claim_created_is_expired so the claims verbs' TTL seam is the
 # one seam), plus unticked Success Criteria on tasks older than the aging
 # cutoff (the enrichment record's shared-counter count and Updated
 # stamp). Emits one "<slice><US><class><US><item-rel><US><detail>" record
@@ -2421,9 +2484,9 @@ global_select_aging() { # <slice> <enrich-file> <cutoff> <aging-cand-file>
 # debris).
 global_debris_scan() { # <slice> <tasks_dir> <enrich-file> <aging-cutoff> <now>
 	local slice="$1" tasks_dir="$2" enrich="$3" cutoff="$4" now="$5"
-	local claim_rel task_rel st arch rec
+	local rec sc_t sc_class sc_claim sc_detail
 	local CS_OWNER CS_GENERATION CS_CREATED CS_LEGACY
-	local -a claims=() sorted_claims=() enrich_recs=()
+	local -a enrich_recs=()
 	local -A arch_of=() status_of=()
 	if [[ -s "$enrich" ]]; then mapfile -t enrich_recs <"$enrich"; fi
 	for rec in "${enrich_recs[@]+${enrich_recs[@]}}"; do
@@ -2431,37 +2494,16 @@ global_debris_scan() { # <slice> <tasks_dir> <enrich-file> <aging-cutoff> <now>
 		arch_of["$e_rel"]="${e_arch:-0}"
 		status_of["$e_rel"]="$e_st"
 	done
-	for rec in "$CURRENT_DIR" "$ARCHIVE_DIR"; do
-		[[ -d "$tasks_dir/$rec" ]] || continue
-		for claim_rel in "$tasks_dir/$rec"/*.md.claim; do
-			[[ -e "$claim_rel" ]] || continue
-			claims+=("${claim_rel#"$tasks_dir/"}")
-		done
-	done
-	for claim_rel in "$tasks_dir"/*.md.claim; do
-		[[ -e "$claim_rel" ]] || continue
-		claims+=("${claim_rel#"$tasks_dir/"}")
-	done
-	((${#claims[@]} > 0)) && mapfile -t sorted_claims < <(printf '%s\n' "${claims[@]}" | LC_ALL=C sort)
-	for claim_rel in "${sorted_claims[@]+${sorted_claims[@]}}"; do
-		task_rel="${claim_rel%.claim}"
-		if [[ ! -f "$tasks_dir/$task_rel" ]]; then
-			printf '%s\034no-task-file\034%s\034claim sidecar names no task file\n' "$slice" "$claim_rel"
-			continue
-		fi
-		arch="${arch_of[$task_rel]:-0}"
-		if [[ "$arch" == "1" ]]; then
-			printf '%s\034archived-task\034%s\034claim sidecar on an archived task\n' "$slice" "$claim_rel"
-			continue
-		fi
-		st="${status_of[$task_rel]:-}"
-		if is_terminal_status "$st"; then
-			printf '%s\034terminal-task\034%s\034claim sidecar on a %s task\n' "$slice" "$claim_rel" "$st"
-			continue
-		fi
-		claim_sidecar_read "$tasks_dir/$claim_rel"
+	sc_t="$(mktemp "${TMPDIR:-/tmp}/tasks-debris.XXXXXX")" || return 1
+	stale_claim_scan "$tasks_dir" status_of arch_of >"$sc_t"
+	while IFS=$'\t' read -r sc_class sc_claim sc_detail; do
+		printf '%s\034%s\034%s\034%s\n' "$slice" "$sc_class" "$sc_claim" "$sc_detail"
+	done <"$sc_t"
+	rm -f "$sc_t"
+	for sc_claim in "${STALE_CLAIM_LIVE[@]+${STALE_CLAIM_LIVE[@]}}"; do
+		claim_sidecar_read "$tasks_dir/$sc_claim"
 		if claim_created_is_expired "${CS_CREATED:-}" "$now"; then
-			printf '%s\034ttl-expired\034%s\034claim sidecar expired past the claim TTL (created %s)\n' "$slice" "$claim_rel" "${CS_CREATED:-}"
+			printf '%s\034ttl-expired\034%s\034claim sidecar expired past the claim TTL (created %s)\n' "$slice" "$sc_claim" "${CS_CREATED:-}"
 		fi
 	done
 	for rec in "${enrich_recs[@]+${enrich_recs[@]}}"; do
@@ -2931,36 +2973,23 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice] [aging-days]
 	done
 	LC_ALL=C sort -o "$aging_t" "$aging_t" || return 1
 	LC_ALL=C sort -o "$blocked_t" "$blocked_t" || return 1
-	# The stalled records: the per-slice scan streams merge into one file,
-	# one awk pairs each flag with its evidence line and relinks both under
-	# the parent-relative link rule (the H2 digests embed ../reports/ forms),
-	# then one sort pins the view order. The debris records merge and sort
-	# the same way, no relink needed (the composer builds their links from
-	# the item rel itself).
+	# The stalled records: the per-slice scans emit one structured
+	# rel/flag/evidence record per flag (stuck_flags_scan's structured
+	# mode), the per-slice streams merge into one file, and one awk relinks
+	# the flag and evidence fields under the parent-relative link rule (the
+	# H2 digests embed ../reports/ forms), then one sort pins the view
+	# order. The debris records merge and sort the same way, no relink
+	# needed (the composer builds their links from the item rel itself).
 	: >"$stall_raw_t"
 	if ((${#slices[@]} > 0)); then cat "${stall_t[@]}" >"$stall_raw_t"; fi
 	awk "$AWK_RELINK_FORMS"'
 		BEGIN { sep = "\034" }
-		function flush() {
-			if (flag == "") return
-			print sl sep rel sep relink_forms(flag, sl) sep relink_forms(evidence, sl)
-			flag = ""; evidence = ""; rel = ""
-		}
 		{
 			i = index($0, "\t")
 			sl = substr($0, 1, i - 1)
-			text = substr($0, i + 1)
-			if (text ~ /^H[123] /) {
-				flush()
-				flag = text
-				rel = substr(text, 4)
-				p = index(rel, ": ")
-				if (p > 0) rel = substr(rel, 1, p - 1)
-			} else if (text ~ /^  evidence: /) {
-				evidence = substr(text, 13)
-			}
+			if (split(substr($0, i + 1), rf, sep) != 3) next
+			print sl sep rf[1] sep relink_forms(rf[2], sl) sep relink_forms(rf[3], sl)
 		}
-		END { flush() }
 	' "$stall_raw_t" >"$stalled_t" || return 1
 	LC_ALL=C sort -o "$stalled_t" "$stalled_t" || return 1
 	: >"$debris_all_t"
@@ -6171,36 +6200,17 @@ cmd_doctor() {
 	done
 
 	# ---- pass 8: claim-sidecar staleness (archived-task sidecars grandfathered)
-	local -a claims=()
-	local subdir file claim_rel task_rel
-	for subdir in "$CURRENT_DIR" "$ARCHIVE_DIR"; do
-		[[ -d "$tasks_dir/$subdir" ]] || continue
-		for file in "$tasks_dir/$subdir"/*.md.claim; do
-			[[ -e "$file" ]] || continue
-			claims+=("${file#"$tasks_dir/"}")
-		done
-	done
-	for file in "$tasks_dir"/*.md.claim; do
-		[[ -e "$file" ]] || continue
-		claims+=("${file#"$tasks_dir/"}")
-	done
-	local -a sorted_claims=()
-	((${#claims[@]} > 0)) && mapfile -t sorted_claims < <(printf '%s\n' "${claims[@]}" | LC_ALL=C sort)
-	for claim_rel in "${sorted_claims[@]}"; do
-		task_rel="${claim_rel%.claim}"
-		if [[ ! -f "$tasks_dir/$task_rel" ]]; then
-			problems+=("STALE_CLAIM"$'\t'"$claim_rel"$'\t'"claim sidecar with no task file")
-			continue
+	# The shared stale_claim_scan classification; the doctor keeps the
+	# routing: archived-task records land in gf_problems (emitted only
+	# under --all), no-task-file and terminal-task in problems.
+	local sc_class sc_claim_rel sc_detail
+	while IFS=$'\t' read -r sc_class sc_claim_rel sc_detail; do
+		if [[ "$sc_class" == "archived-task" ]]; then
+			gf_problems+=("STALE_CLAIM"$'\t'"$sc_claim_rel"$'\t'"$sc_detail")
+		else
+			problems+=("STALE_CLAIM"$'\t'"$sc_claim_rel"$'\t'"$sc_detail")
 		fi
-		arch="${arch_of[$task_rel]:-0}"
-		if [[ "$arch" == "1" ]]; then
-			gf_problems+=("STALE_CLAIM"$'\t'"$claim_rel"$'\t'"claim sidecar on archived task")
-			continue
-		fi
-		st="${status_of[$task_rel]:-}"
-		is_terminal_status "$st" \
-			&& problems+=("STALE_CLAIM"$'\t'"$claim_rel"$'\t'"stale claim sidecar on $st task")
-	done
+	done < <(stale_claim_scan "$tasks_dir" status_of arch_of)
 
 	# ---- pass 9: dashboard divergence (global)
 	local dash="$tasks_dir/$DASHBOARD_NAME"
@@ -6703,7 +6713,7 @@ stuck_threshold() { # <env-var> <default> <flag-value> <flag-label>
 stuck_evidence_line() { # <label> <stamps...>
 	local label="$1"; shift
 	local -a stamps=("$@") shown=("${stamps[@]:0:$STUCK_EVIDENCE_CAP}")
-	local out="  evidence: $label ${shown[*]}"
+	local out="$STUCK_EVIDENCE_PREFIX$label ${shown[*]}"
 	(( ${#stamps[@]} > STUCK_EVIDENCE_CAP )) && out+=", +$(( ${#stamps[@]} - STUCK_EVIDENCE_CAP )) more"
 	printf '%s' "$out"
 }
@@ -6712,9 +6722,14 @@ stuck_evidence_line() { # <label> <stamps...>
 # and the global render's Stalled view so the two surfaces can never
 # drift on what fires: the L0 pass (stuck_scan_files), the L1 pass
 # (stuck_events_scan through the torn-tail protocol), the claim-window
-# classification for H1/H2, and the ledger classification for H3. Flags
-# and their evidence lines print to stdout verbatim (one flag line, then
-# its evidence line); the counts and the L0 file count travel in the
+# classification for H1/H2, and the ledger classification for H3. In
+# human mode (the default, <mode> 0) flags and their evidence lines
+# print to stdout verbatim (one flag line, then its evidence line); in
+# structured mode (<mode> 1) each flag prints one rel/flag/evidence
+# record in the assembly's US grammar, the flag line verbatim and the
+# evidence line with its display prefix dropped, so the assembly's merge
+# reads fields instead of re-parsing the human lines' prefix shapes. The
+# counts and the L0 file count travel in the
 # STUCK_FLAG_COUNT, STUCK_LIVE_CLAIMS, STUCK_HAVE_LEDGER, and
 # STUCK_FILE_COUNT globals, and the per-unit H4 reference maps in the
 # STUCK_H4_* globals (collected only when <want-h4-refs> is 1, the
@@ -6723,11 +6738,12 @@ stuck_evidence_line() { # <label> <stamps...>
 # stderr); the caller maps that to its own EVENT_CORRUPT refusal with
 # its own label, so the single-board verb and the global assembly keep
 # their own error wording.
-stuck_flags_scan() { # <tasks_dir> <now> <now-epoch> <logged> <stall> <repeat> <unchanged> <horizon> <want-h4-refs> <ledger-note-label>
+stuck_flags_scan() { # <tasks_dir> <now> <now-epoch> <logged> <stall> <repeat> <unchanged> <horizon> <want-h4-refs> <ledger-note-label> [mode]
 	local tasks_dir="$1" now="$2" now_epoch="$3"
 	local logged_events="$4" stall_minutes="$5" repeat_identical="$6" unchanged_failure="$7" horizon_minutes="$8"
-	local want_h4="${9:-0}" ledger_label="${10:-stuck}"
+	local want_h4="${9:-0}" ledger_label="${10:-stuck}" mode="${11:-0}"
 	STUCK_FLAG_COUNT=0; STUCK_LIVE_CLAIMS=0; STUCK_HAVE_LEDGER=0; STUCK_FILE_COUNT=0
+	STUCK_H4_REFEPOCH_OF=(); STUCK_H4_REFSTAMP_OF=(); STUCK_H4_WSOF=(); STUCK_H4_RELOF=()
 	local -a files=()
 	board_files "$tasks_dir" files
 	STUCK_FILE_COUNT="${#files[@]}"
@@ -6779,7 +6795,7 @@ stuck_flags_scan() { # <tasks_dir> <now> <now-epoch> <logged> <stall> <repeat> <
 	fi
 
 	# ---- pass 3: classification -------------------------------------------------
-	local -a claims=() flag_out=() toks=()
+	local -a claims=() flag_out=() flag_rels=() toks=()
 	local live_claims=0 flag_count=0
 	local file claim_rel task_rel ws tok crel i h2_stamp_str newest_entry
 	local -a w_ts=() w_from=() w_dig=() h2_keys=() h2_stamps=() fired_rels=() h3_ev_stamps=()
@@ -6867,6 +6883,7 @@ stuck_flags_scan() { # <tasks_dir> <now> <now-epoch> <logged> <stall> <repeat> <
 					mstone_desc="no progress milestone inside the claim window, stall measured from the window open $ref ($age_min minutes; stall threshold $stall_minutes)"
 				fi
 				flag_out+=("H1 $task_rel: churn without progress: ${#w_ts[@]} work log entries in the claim window since $ws (owner ${owner_of[$task_rel]:-unknown}, generation ${CS_GENERATION:-none}); $mstone_desc")
+				flag_rels+=("$task_rel")
 				flag_out+=("$(stuck_evidence_line "entries at" "${w_ts[@]}")")
 				flag_count=$((flag_count + 1))
 			fi
@@ -6889,6 +6906,7 @@ stuck_flags_scan() { # <tasks_dir> <now> <now-epoch> <logged> <stall> <repeat> <
 			h2_prev="${h2_dig:0:60}"
 			(( ${#h2_dig} > 60 )) && h2_prev+="..."
 			flag_out+=("H2 $task_rel: ${h2_n[$key]} identical recorded actions by $h2_from in the claim window since $ws (digest \"$h2_prev\")")
+			flag_rels+=("$task_rel")
 			h2_stamp_str="${h2_st[$key]}"
 			h2_stamps=(); IFS=',' read -ra h2_stamps <<<"$h2_stamp_str"
 			flag_out+=("$(stuck_evidence_line "entries at" "${h2_stamps[@]}")")
@@ -6972,13 +6990,20 @@ stuck_flags_scan() { # <tasks_dir> <now> <now-epoch> <logged> <stall> <repeat> <
 		for h3_rel in "${fired_rels[@]+${fired_rels[@]}}"; do
 			IFS=$'\034' read -r h3_cnt h3_outc h3_chk h3_rep h3_stamps_str <<<"${h3_fire[$h3_rel]}"
 			flag_out+=("H3 $h3_rel: $h3_cnt failed attempts against an unchanged failure signature (outcome $h3_outc, checkpoint ${h3_chk:-none}, report ${h3_rep:-none})")
+			flag_rels+=("$h3_rel")
 			h3_ev_stamps=(); IFS=',' read -ra h3_ev_stamps <<<"$h3_stamps_str"
 			flag_out+=("$(stuck_evidence_line "failed attempts at" "${h3_ev_stamps[@]}")")
 			flag_count=$((flag_count + 1))
 		done
 	fi
 
-	for f in "${flag_out[@]+${flag_out[@]}}"; do printf '%s\n' "$f"; done
+	if ((mode)); then
+		for ((i = 0; i < ${#flag_rels[@]}; i++)); do
+			printf '%s\034%s\034%s\n' "${flag_rels[i]}" "${flag_out[2 * i]}" "${flag_out[2 * i + 1]#"$STUCK_EVIDENCE_PREFIX"}"
+		done
+	else
+		for f in "${flag_out[@]+${flag_out[@]}}"; do printf '%s\n' "$f"; done
+	fi
 	STUCK_FLAG_COUNT="$flag_count"
 	STUCK_LIVE_CLAIMS="$live_claims"
 	STUCK_HAVE_LEDGER="$have_ledger"
@@ -6988,8 +7013,10 @@ stuck_flags_scan() { # <tasks_dir> <now> <now-epoch> <logged> <stall> <repeat> <
 # the thresholds' env seams (stuck_threshold's flag slot stays empty;
 # the global surface has no flags), at the caller's evaluation time so
 # every slice of one assembly judges staleness at the same instant.
-# The scan output travels one slice-prefixed line per flag/evidence
-# line (the assembly merges the per-slice streams into one file).
+# The scan runs in its structured mode and the output travels one
+# slice-prefixed rel/flag/evidence record line per flag (the assembly
+# merges the per-slice streams into one file and reads the fields
+# directly, no dependence on the human lines' prefix shapes).
 global_stalled_scan() { # <slice> <tasks_dir> <now> <now-epoch>
 	local slice="$1" dir="$2" now="$3" now_epoch="$4" line
 	local logged_events stall_minutes repeat_identical unchanged_failure horizon_minutes
@@ -6998,7 +7025,7 @@ global_stalled_scan() { # <slice> <tasks_dir> <now> <now-epoch>
 	repeat_identical="$(stuck_threshold "$STUCK_REPEAT_IDENTICAL_VAR" "$STUCK_REPEAT_IDENTICAL_DEFAULT" "" "--repeat-identical")"
 	unchanged_failure="$(stuck_threshold "$STUCK_UNCHANGED_FAILURE_VAR" "$STUCK_UNCHANGED_FAILURE_DEFAULT" "" "--unchanged-failure")"
 	horizon_minutes="$(stuck_threshold "$STUCK_H3_HORIZON_MINUTES_VAR" "$STUCK_H3_HORIZON_MINUTES_DEFAULT" "" "--h3-horizon-minutes")"
-	stuck_flags_scan "$dir" "$now" "$now_epoch" "$logged_events" "$stall_minutes" "$repeat_identical" "$unchanged_failure" "$horizon_minutes" 0 "global-stalled" \
+	stuck_flags_scan "$dir" "$now" "$now_epoch" "$logged_events" "$stall_minutes" "$repeat_identical" "$unchanged_failure" "$horizon_minutes" 0 "global-stalled" 1 \
 		| while IFS= read -r line; do printf '%s\t%s\n' "$slice" "$line"; done
 }
 
@@ -7445,7 +7472,7 @@ cmd_stuck() {
 				h4_refdesc="the newest board mutation ${STUCK_H4_REFSTAMP_OF[$h4_unit]}"
 			fi
 			flag_out+=("H4 $h4_rel: ${h4_sum[$h4_unit]} tokens (input+output) accumulated with no board mutation since $h4_refdesc (budget $token_budget)")
-			flag_out+=("  evidence: ${h4_cnt[$h4_unit]} invocation record(s) attributed to $h4_unit since the reference, newest at ${h4_newest[$h4_unit]}")
+			flag_out+=("$STUCK_EVIDENCE_PREFIX${h4_cnt[$h4_unit]} invocation record(s) attributed to $h4_unit since the reference, newest at ${h4_newest[$h4_unit]}")
 			flag_count=$((flag_count + 1))
 		done
 	fi

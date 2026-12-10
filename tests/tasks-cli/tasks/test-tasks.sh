@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1875
+EXPECTED_ASSERTIONS=1878
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -7926,6 +7926,12 @@ assert_contains "the debris view lists the archived-task class" "$glob_debris_vi
 assert_contains "the debris view lists the terminal-task class" "$glob_debris_view" "terminal-task"
 assert_contains "the debris view lists the ttl-expired class" "$glob_debris_view" "ttl-expired"
 assert_contains "the debris view lists the unticked-criteria class" "$glob_debris_view" "unticked-criteria"
+# The sidecar-class detail cells carry the doctor's shared wording (one
+# classification authority feeds both surfaces, so the debris side pins
+# the doctor's strings and wording drift in either surface fails a pin).
+assert_contains "the debris orphan row carries the doctor's shared detail wording" "$glob_debris_view" "claim sidecar with no task file"
+assert_contains "the debris archived row carries the doctor's shared detail wording" "$glob_debris_view" "claim sidecar on archived task"
+assert_contains "the debris terminal row carries the doctor's shared detail wording" "$glob_debris_view" "stale claim sidecar on Completed task"
 assert_contains "the orphan-sidecar row links the sidecar itself" "$glob_debris_view" "[GHOST-9-20260614-1400-ghost-sidecar.md.claim](delta/current/GHOST-9-20260614-1400-ghost-sidecar.md.claim)"
 assert_contains "the unticked-criteria row carries the criteria count" "$glob_debris_view" "2 unticked Success Criteria"
 assert_not_contains "the active claim on the aged task is not debris" "$glob_debris_view" "AL-5"
