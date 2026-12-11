@@ -5986,7 +5986,7 @@ doctor_dependency_cycles() { # <succ-array-name>
 	done
 }
 
-# Read-only board doctor: the eight stable problem-code classes as pure
+# Read-only board doctor: the nine stable problem-code classes as pure
 # diagnostics. Always exits 0; lint stays the enforcement arm. The classes
 # the task protocol pins by name:
 #
@@ -6211,7 +6211,9 @@ cmd_doctor() {
 	# The cadence hook's guard shape: canonicalize the resolved board and
 	# require its dirname to equal RESERVED_STORE_ROOT_CANON, so a
 	# symlinked slice fires, a nested pin stays inert, and a scratch board
-	# outside the store never reaches the real store root. The verdict
+	# outside the store never reaches the real store root. The missing
+	# verdict short-circuits before the re-derivation: existence alone
+	# decides it, so an absent parent never pays the assembly. The verdict
 	# subshell owns the re-derivation (the ambient aging resolution, the
 	# read-path assembly, cmp) and its temp through its own EXIT trap: a
 	# die or internal failure inside exits nonzero, the parent shell maps
@@ -6225,13 +6227,15 @@ cmd_doctor() {
 		# stdout content this capture can hold; the validation below
 		# treats any other token as an internal verdict error.
 		pdiv_verdict="$(
+			if [[ ! -e "$RESERVED_STORE_ROOT_CANON/$DASHBOARD_NAME" ]]; then
+				printf 'missing\n'
+				exit 0
+			fi
 			pdiv_tmp="$(mktemp "${TMPDIR:-/tmp}/tasks-doctor.XXXXXX")" || exit 1
 			arm_tmp_cleanup_trap "$pdiv_tmp"
 			pdiv_aging="$(aging_threshold "" "doctor: --aging-days")" || exit 1
 			assemble_global_dashboard "$RESERVED_STORE_ROOT_CANON" "$pdiv_tmp" "" "$pdiv_aging" || exit 1
-			if [[ ! -e "$RESERVED_STORE_ROOT_CANON/$DASHBOARD_NAME" ]]; then
-				printf 'missing\n'
-			elif ! cmp -s "$pdiv_tmp" "$RESERVED_STORE_ROOT_CANON/$DASHBOARD_NAME"; then
+			if ! cmp -s "$pdiv_tmp" "$RESERVED_STORE_ROOT_CANON/$DASHBOARD_NAME"; then
 				printf 'differs\n'
 			else
 				printf 'match\n'
@@ -6722,11 +6726,41 @@ stuck_flags_scan() { # <tasks_dir> <now> <now-epoch> <logged> <stall> <repeat> <
 	board_files "$tasks_dir" files
 	STUCK_FILE_COUNT="${#files[@]}"
 
+	# ---- the claim rel set: the L0 gate's conservative superset ------------------
+	# Every current/*.md.claim whose task file exists: a superset of the
+	# claims loop's own live filter (terminal, archived, and TTL-expired
+	# sidecars still gate their task's entries in — extracted, parsed,
+	# never consulted, safe by construction), because the E records feed
+	# nothing outside that loop's classification.
+	local AWK_CLAIM_REL_SET="" claim_set_rel
+	local -a claim_set_rels=()
+	for claim_set_rel in "$tasks_dir/$CURRENT_DIR"/*.md.claim; do
+		[[ -e "$claim_set_rel" ]] || continue
+		claim_set_rel="${claim_set_rel#"$tasks_dir/"}"
+		claim_set_rel="${claim_set_rel%.claim}"
+		[[ -f "$tasks_dir/$claim_set_rel" ]] && claim_set_rels+=("$claim_set_rel")
+	done
+	if ((${#claim_set_rels[@]} > 0)); then
+		AWK_CLAIM_REL_SET="${claim_set_rels[0]}"
+		for claim_set_rel in "${claim_set_rels[@]:1}"; do
+			AWK_CLAIM_REL_SET+=$'\034'"$claim_set_rel"
+		done
+	fi
+
 	# ---- pass 1: L0 scan (one awk over every task file) -------------------------
 	local -A status_of=() arch_of=() owner_of=() completed_of=()
 	local -a entry_recs=() scan_recs=() # rel, ts, from, report, digest
 	if ((${#files[@]} > 0)); then
-		mapfile -t scan_recs < <(stuck_scan_files "$tasks_dir" "${files[@]}")
+		local scan_t
+		# The die, not a return: a return 1 from this scan means ledger
+		# corruption to its callers, and a staging failure is not that.
+		scan_t="$(mktemp "${TMPDIR:-/tmp}/tasks-scan.XXXXXX")" || die "stuck: cannot stage the classification output"
+		# The awk status is discarded by contract: a vanished or unreadable
+		# file is skipped whole, never a scan failure (the process
+		# substitution this temp replaces discarded the status the same way).
+		stuck_scan_files "$tasks_dir" "${files[@]}" >"$scan_t" || true
+		mapfile -t scan_recs <"$scan_t"
+		rm -f "$scan_t"
 	fi
 	local rec tag rel st arch own donest e_ts e_from e_rep e_dig ev_rel
 	for rec in "${scan_recs[@]+${scan_recs[@]}}"; do
@@ -7011,23 +7045,34 @@ global_stalled_scan() { # <slice> <tasks_dir> <now> <now-epoch>
 # entry, where digest is the entry's title plus body whitespace- and
 # case-collapsed into one line and report flags an entry carrying a
 # ../reports/ link (the report-deposit marker attempt_completed_fields
-# also keys on). Only the CLI-stamped
+# also keys on). E records emit only for rels in the claim set the
+# caller passes through AWK_CLAIM_REL_SET (the conservative live-claim
+# superset): the E records feed nothing but the claim-window
+# classification for claimed tasks, so an unclaimed file's entries are
+# never extracted while its H record stays ungated — every file still
+# reports its header. Only the CLI-stamped
 # "### <ts>: <from>: <title>" heading shape opens an entry; any other
 # Work Log line rides the current entry's body, so hand-edited headings
 # can never forge a separately counted action.
 stuck_scan_files() { # tasks_dir files...
 	local tasks_dir="$1"; shift
-	AWK_TASKS_DIR="$tasks_dir" AWK_ARCHIVE_DIR="$ARCHIVE_DIR" \
+	AWK_TASKS_DIR="$tasks_dir" AWK_ARCHIVE_DIR="$ARCHIVE_DIR" AWK_CLAIM_REL_SET="${AWK_CLAIM_REL_SET:-}" \
 		awk '
-		BEGIN { sep = sprintf("%c", 28); td = ENVIRON["AWK_TASKS_DIR"] "/" }
+		BEGIN {
+			sep = sprintf("%c", 28); td = ENVIRON["AWK_TASKS_DIR"] "/"
+			claim_n = split(ENVIRON["AWK_CLAIM_REL_SET"], claim_rel, sep)
+			for (claim_i = 1; claim_i <= claim_n; claim_i++) claimed[claim_rel[claim_i]] = 1
+		}
 		function flush_entry(    txt) {
 			if (ets == "") return
-			txt = etitle ebody
-			txt = tolower(txt)
-			gsub(/[[:space:]]+/, " ", txt)
-			sub(/^ /, "", txt)
-			sub(/ $/, "", txt)
-			print "E" sep erel sep ets sep efrom sep (ereport ? "1" : "0") sep txt
+			if (erel in claimed) {
+				txt = etitle ebody
+				txt = tolower(txt)
+				gsub(/[[:space:]]+/, " ", txt)
+				sub(/^ /, "", txt)
+				sub(/ $/, "", txt)
+				print "E" sep erel sep ets sep efrom sep (ereport ? "1" : "0") sep txt
+			}
 			ets = ""; etitle = ""; ebody = ""; ereport = 0
 		}
 		function init_file() {

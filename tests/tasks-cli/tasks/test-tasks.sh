@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1877
+EXPECTED_ASSERTIONS=1890
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -5744,6 +5744,22 @@ t doctor --dir "$doc_dir" --all --json >/dev/null
 doc_tree_after="$(find "$doc_dir" -type f -exec sha1sum {} \; | LC_ALL=C sort)"
 assert_eq "the doctor leaves the board tree untouched" "$doc_tree_before" "$doc_tree_after"
 
+section "doctor: the code-class count comment matches the DOCTOR_CODES list"
+# The header comment's count word introduces the DOCTOR_CODES list; the
+# PARENT_DIVERGENCE landing grew the list to nine and left the comment
+# reading eight, so the pair is pinned mechanically: the word parses to
+# a number and the number equals the list's entry count in the same
+# file.
+gate_comment="$(grep -m1 'stable problem-code classes' "$TASKS_BIN")"
+gate_word="$(printf '%s\n' "$gate_comment" | sed -E 's/^# Read-only board doctor: the ([a-z]+) stable problem-code classes.*/\1/')"
+gate_declared="$(grep -oP 'local -a DOCTOR_CODES=\(\K[^)]*' "$TASKS_BIN" | tr ' ' '\n' | grep -c .)"
+case "$gate_word" in
+	one) gate_n=1 ;; two) gate_n=2 ;; three) gate_n=3 ;; four) gate_n=4 ;; five) gate_n=5 ;;
+	six) gate_n=6 ;; seven) gate_n=7 ;; eight) gate_n=8 ;; nine) gate_n=9 ;; ten) gate_n=10 ;;
+	eleven) gate_n=11 ;; twelve) gate_n=12 ;; *) gate_n=-1 ;;
+esac
+assert_eq "the doctor comment's count word matches the DOCTOR_CODES entry count" "$gate_declared" "$gate_n"
+
 # --- shared dependency-token scan (ORCH-4-4-3) -------------------------------
 
 section "shared dependency-token scan: cross-consumer agreement"
@@ -6668,6 +6684,43 @@ assert_eq "a single-letter-prefix task id keeps the scan exit 0" "0" "$stuck_rc"
 assert_contains "a single-letter-prefix task takes its H4 flag" "$stuck_out" "H4 ${f_h4z#"$TASKS_DIR/"}: 3200000 tokens (input+output) accumulated with no board mutation since the claim window open 2026-06-15 09:00"
 rm -f "$H4LEDGER"
 
+section "stuck: the claim-gated L0 extraction ="
+# The L0 pass gates its E records on the conservative claim rel set
+# (every current/*.md.claim whose task file exists): an unclaimed
+# task's entries are never extracted and so can never reach the
+# claim-window classification, while a claimed task's entries still do
+# — the gate is output-neutral by construction, so the flags below
+# must match the ungated behavior exactly, on the shared core the
+# single-board verb and the global render both run. No threshold
+# reaches an unclaimed file's entries: the classification's only entry
+# source is the gated extraction.
+f_gate_u="$(t new --id STUCK-20 --name "Gate Unclaimed Churn" --status "In Progress")"
+t set "$f_gate_u" Created="2026-06-14 09:00" >/dev/null
+:>"$stuck_entries"
+for m in 09 10 11; do
+	printf '### 2026-06-14 %s:30: worker-gate-u: churning pass %s\n\nstill grinding %s\n\n' "$m" "$m" "$m" >>"$stuck_entries"
+done
+worklog_insert "$f_gate_u" "$stuck_entries"
+stuck_out="$(t stuck)"
+assert_not_contains "an unclaimed task's churn never fires H1" "$stuck_out" "H1 ${f_gate_u#"$TASKS_DIR/"}"
+assert_not_contains "an unclaimed task's churn never fires H2" "$stuck_out" "H2 ${f_gate_u#"$TASKS_DIR/"}"
+stuck_out="$(t stuck --logged-events 3)"
+assert_not_contains "no threshold reaches an unclaimed task's entries" "$stuck_out" "H1 ${f_gate_u#"$TASKS_DIR/"}"
+# The claimed counterpart: identical churn under a live claim crosses
+# the floor through the same gated core (the entry count in the flag
+# line pins the extraction's exact reach).
+f_gate_c="$(t new --id STUCK-21 --name "Gate Claimed Churn" --status "In Progress")"
+t set "$f_gate_c" Created="2026-06-14 09:00" >/dev/null
+claim_fixture "$f_gate_c" "worker-gate-c" "7777777777777777" "2026-06-15 08:00"
+stuck_ev "2026-06-14 09:00" "claim.acquired" "${f_gate_c#"$TASKS_DIR/"}" '"generation":"7777777777777777"'
+:>"$stuck_entries"
+for m in 09 10 11; do
+	printf '### 2026-06-14 %s:30: worker-gate-c: churning pass %s\n\nstill grinding %s\n\n' "$m" "$m" "$m" >>"$stuck_entries"
+done
+worklog_insert "$f_gate_c" "$stuck_entries"
+stuck_out="$(t stuck --logged-events 3)"
+assert_contains "the claimed counterpart's churn fires H1 through the gate" "$stuck_out" "H1 ${f_gate_c#"$TASKS_DIR/"}: churn without progress: 3 work log entries in the claim window"
+
 section "stuck: the H3 horizon seam"
 # The recency horizon is an absolute minute count (default 5760, 96h),
 # decoupled from the stall floor: the coupled form silently moved the
@@ -6728,6 +6781,33 @@ t stuck >/dev/null 2>&1 || stuck_rc=$?
 assert_eq "the corrupt ledger exits 1" "1" "$stuck_rc"
 sed -i '$d' "$TASKS_DIR/events.log"
 rm -f "$stuck_entries" "$tmp_mk"
+
+section "stuck: a staging failure never reads as ledger corruption"
+# The staging seam for the classification output (the verb's mktemp and
+# the scan's own inside stuck_flags_scan) dies with its own staging
+# message on an unwritable TMPDIR; the generic mapping naming EVENT_CORRUPT
+# is reserved for the scan's genuine corruption return, and a broken
+# TMPDIR must never ride it. Root is immune to mode bits, so the chmod
+# cannot provoke the mktemp failure and the assertions are skipped rather
+# than run as happy-path no-ops.
+stuck_stage_dir="$(mktemp -d)"
+chmod 000 "$stuck_stage_dir"
+if ((EUID == 0)); then
+	skip_test "an unwritable TMPDIR stages its own failure message (skipped under root)"
+	skip_test "a staging failure never reads as ledger corruption (skipped under root)"
+	skip_test "a staging failure never carries the corruption code (skipped under root)"
+	skip_test "the staging failure exits 1 (skipped under root)"
+else
+	stuck_stage_err="$(TMPDIR="$stuck_stage_dir" t stuck 2>&1 >/dev/null || true)"
+	assert_contains "an unwritable TMPDIR stages its own failure message" "$stuck_stage_err" "cannot stage the classification output"
+	assert_not_contains "a staging failure never reads as ledger corruption" "$stuck_stage_err" "invalid record"
+	assert_not_contains "a staging failure never carries the corruption code" "$stuck_stage_err" "EVENT_CORRUPT"
+	stuck_stage_rc=0
+	TMPDIR="$stuck_stage_dir" t stuck >/dev/null 2>&1 || stuck_stage_rc=$?
+	assert_eq "the staging failure exits 1" "1" "$stuck_stage_rc"
+fi
+chmod 700 "$stuck_stage_dir"
+rmdir "$stuck_stage_dir"
 
 section "metrics: the m_epoch century-correction pin"
 # H4's postdate ordering rides m_epoch, the shipped Fliegel-Van Flandern
@@ -7765,6 +7845,16 @@ printf 'deposit body\n' >"$glob_store/delta/reports/st-2-notes.md"
 printf '### 2026-06-14 10:00: worker-h2: identical probe\n\n[x](../reports/st-2-notes.md)\n\n' >>"$glob_entries"
 printf '### 2026-06-14 10:05: worker-h2: identical probe\n\n[x](../reports/st-2-notes.md)\n\n' >>"$glob_entries"
 worklog_insert "$f_st2" "$glob_entries"
+# The unclaimed churn counterpart: identical shape to ST-1's fixture
+# with no claim sidecar at all — the gate never extracts its entries,
+# so the stalled view must stay quiet about it under the same small
+# floors that make the claimed fixtures loud.
+f_st9="$(glob_clock_t "$glob_store/delta" "2026-06-14 09:45" new --id ST-9 --name "Stuck Nine Unclaimed" --status "In Progress" --priority Low)"
+:>"$glob_entries"
+for m in 09 10 11; do
+	printf '### 2026-06-14 %s:30: worker-st9: churning pass %s\n\nstill grinding %s\n\n' "$m" "$m" "$m" >>"$glob_entries"
+done
+worklog_insert "$f_st9" "$glob_entries"
 f_st3="$(glob_clock_t "$glob_store/delta" "2026-06-14 10:00" new --id ST-3 --name "Stuck Three Retries" --priority Low)"
 glob_stuck_ev "2026-06-15 10:00" "attempt.completed" "${f_st3#"$glob_store/delta/"}" '"worker":"w1"' '"branch":"main"' '"base_sha":"0123456789abcdef0123456789abcdef01234567"' '"checkpoint":"render-pass"' '"report":""' '"outcome":"fail"'
 glob_stuck_ev "2026-06-15 10:30" "attempt.completed" "${f_st3#"$glob_store/delta/"}" '"worker":"w1"' '"branch":"main"' '"base_sha":"0123456789abcdef0123456789abcdef01234567"' '"checkpoint":"render-pass"' '"report":""' '"outcome":"fail"'
@@ -7901,6 +7991,7 @@ assert_eq "the pipe-bearing owner leaves the stalled row at four cells" "4" "$gl
 glob_st3_row="$(grep -F 'ST-3' <<<"$glob_stalled_view")"
 [[ "$glob_st3_row" == "| delta | "* ]] && ok "the stalled view's retry row attributes its project" || bad "the stalled view's retry row attributes its project"
 assert_not_contains "the stalled view carries no sibling-slice rows" "$glob_stalled_view" "alpha"
+assert_not_contains "an unclaimed task's identical churn stays out of the stalled view" "$glob_stalled_view" "ST-9"
 assert_contains "the stalled view prints the H4 exclusion note" "$glob_stalled_view" "H4"
 assert_contains "the H4 exclusion note names the attribution gap" "$glob_stalled_view" "no board qualifier"
 assert_contains "the summary stalled count matches the view" "$glob_parent" "| [Stalled](#stalled) | 3 |"
@@ -8694,6 +8785,18 @@ assert_contains "the doctor --json counts pin PARENT_DIVERGENCE at zero under th
 rm -f "$pdiv_parent"
 pdiv_out="$(pdiv_clock_t "$pdiv_store/alpha" "2026-06-15 12:00" doctor)"
 assert_contains "a missing store-root parent reports the PARENT_DIVERGENCE missing finding" "$pdiv_out" 'PARENT_DIVERGENCE dashboard.md: the store-root parent is missing (tasks render --global would create it)'
+pdiv_render_t >/dev/null
+
+# (2b) the early-out: the missing verdict precedes the re-derivation, so
+# a broken aging seam (which fails inside the verdict subshell before
+# the assembly) cannot mask the missing finding — the existence check
+# answers before the subshell ever reaches the aging resolution.
+rm -f "$pdiv_parent"
+pdiv_rc=0
+pdiv_out="$(env TASKS_DIR="$pdiv_store/alpha" TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_AGING_DAYS=notanumber TASKS_DEV_ROOT="$pdiv_devroot" "$TASKS_BIN" doctor 2>"$pdiv_root/earlyout.err")" || pdiv_rc=$?
+if ((pdiv_rc == 0)); then ok "a missing parent keeps the doctor exit 0 with the aging seam broken"; else bad "a missing parent keeps the doctor exit 0 with the aging seam broken"; fi
+assert_contains "a missing parent reports its finding without the re-derivation (the broken aging seam cannot mask it)" "$pdiv_out" 'PARENT_DIVERGENCE dashboard.md: the store-root parent is missing (tasks render --global would create it)'
+assert_not_contains "the missing verdict runs no re-derivation to skip" "$(cat "$pdiv_root/earlyout.err")" "parent check skipped"
 pdiv_render_t >/dev/null
 
 # (3) the hand-edited divergent parent
