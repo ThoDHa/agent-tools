@@ -2343,10 +2343,12 @@ global_enrich_scan() { # <tasks_dir> <files...>
 				# path) is skipped whole, so the pass never dies on the
 				# vanished ARGV entry.
 				if ((getline line < file) <= 0) { close(file); continue }
-				inhdr = 1
+				# Header-only read (the assemble_rows shape): every F-record
+				# field is header- or sidecar-derived, so the walk past the
+				# first heading line is dead reads.
 				do {
-					if (line ~ /^## /) { inhdr = 0 }
-					else if (inhdr) hdr_feed(line)
+					if (line ~ /^## /) break
+					hdr_feed(line)
 				} while ((getline line < file) > 0)
 				close(file)
 				emit_record()
@@ -2471,16 +2473,41 @@ global_select_aging() { # <slice> <enrich-file> <cutoff> <aging-cand-file>
 # attention case, not debris).
 global_debris_scan() { # <slice> <tasks_dir> <enrich-file> <now>
 	local slice="$1" tasks_dir="$2" enrich="$3" now="$4"
-	local rec sc_t sc_class sc_claim sc_detail
+	local rec sc_t sc_class sc_claim sc_detail sc_sub sc_file
 	local CS_OWNER CS_GENERATION CS_CREATED CS_LEGACY
 	local -a enrich_recs=()
 	local -A arch_of=() status_of=()
-	if [[ -s "$enrich" ]]; then mapfile -t enrich_recs <"$enrich"; fi
-	for rec in "${enrich_recs[@]+${enrich_recs[@]}}"; do
-		IFS=$'\034' read -r tag e_rel e_st e_arch e_upd e_cr e_pri e_rsn e_nm e_ttl e_prg e_cmp e_dur e_own e_clm <<<"$rec"
-		arch_of["$e_rel"]="${e_arch:-0}"
-		status_of["$e_rel"]="$e_st"
+	# The sidecar gate: the maps built from the enrich file have exactly
+	# one reader set, stale_claim_scan's per-sidecar consults, so a board
+	# carrying no sidecar at all skips the mapfile and the parse loop
+	# (stale_claim_scan still runs and finds nothing, STALE_CLAIM_LIVE
+	# lands empty, and the TTL loop no-ops). The enumeration mirrors
+	# stale_claim_scan's own three globs exactly, so any sidecar anywhere
+	# pays the parse as today.
+	local sc_has_sidecar=0
+	for sc_sub in "$CURRENT_DIR" "$ARCHIVE_DIR"; do
+		[[ -d "$tasks_dir/$sc_sub" ]] || continue
+		for sc_file in "$tasks_dir/$sc_sub"/*.md.claim; do
+			[[ -e "$sc_file" ]] || continue
+			sc_has_sidecar=1
+			break 2
+		done
 	done
+	if ((sc_has_sidecar == 0)); then
+		for sc_file in "$tasks_dir"/*.md.claim; do
+			[[ -e "$sc_file" ]] || continue
+			sc_has_sidecar=1
+			break
+		done
+	fi
+	if ((sc_has_sidecar == 1)); then
+		if [[ -s "$enrich" ]]; then mapfile -t enrich_recs <"$enrich"; fi
+		for rec in "${enrich_recs[@]+${enrich_recs[@]}}"; do
+			IFS=$'\034' read -r tag e_rel e_st e_arch e_upd e_cr e_pri e_rsn e_nm e_ttl e_prg e_cmp e_dur e_own e_clm <<<"$rec"
+			arch_of["$e_rel"]="${e_arch:-0}"
+			status_of["$e_rel"]="$e_st"
+		done
+	fi
 	sc_t="$(mktemp "${TMPDIR:-/tmp}/tasks-debris.XXXXXX")" || return 1
 	stale_claim_scan "$tasks_dir" status_of arch_of >"$sc_t"
 	while IFS=$'\t' read -r sc_class sc_claim sc_detail; do
@@ -2921,13 +2948,24 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice] [aging-days]
 			global_lock_slice "$store/$slice" fd
 			snap_fds+=("$fd")
 		fi
-		local -a files=()
+		local -a files=() row_files=()
+		local row_file
 		board_files "$store/$slice" files
 		if ((${#files[@]} > 0)); then
 			# assemble_rows reads the caller's tasks_dir for its awk env; set
 			# it to the snapshotted slice for this loop's calls.
 			local tasks_dir="$store/$slice"
-			assemble_rows "${files[@]}" >"${rows_t[i]}" || return 1
+			# The rows pass feeds only the current files: the parent's five
+			# signal views keep the High lanes and the Blocked lane, so the
+			# lane-6 archive rows and the lane-7 newest record the selection
+			# drops are dead reads here. The enrich pass still reads every
+			# file (the Aging filter and the compose's newest stamp span the
+			# archive), and the child renders keep their archive lanes.
+			for row_file in "${files[@]}"; do
+				[[ "$row_file" == "$ARCHIVE_DIR/"* ]] && continue
+				row_files+=("$row_file")
+			done
+			assemble_rows "${row_files[@]+"${row_files[@]}"}" >"${rows_t[i]}" || return 1
 			if [[ -n "$held" && "$GLOBAL_FAULT" == "sort" ]]; then return 1; fi
 			LC_ALL=C sort -o "${rows_t[i]}" "${rows_t[i]}" || return 1
 			global_enrich_scan "$store/$slice" "${files[@]}" >"${enrich_t[i]}" || return 1
@@ -7100,7 +7138,14 @@ stuck_scan_files() { # tasks_dir files...
 			init_file()
 		}
 		{
-			if (inhdr && $0 ~ /^## /) inhdr = 0
+			if (inhdr && $0 ~ /^## /) {
+				inhdr = 0
+				# The body floor: the entries of an unclaimed rel are already
+				# gated off, so the Work Log walk is dead reads; nextfile leaves
+				# the H record untouched (finish_file runs on the FILENAME
+				# change and at END).
+				if (!(currel in claimed)) nextfile
+			}
 			if (inhdr) {
 				if (!hstatus && match($0, /^\*\*Status:\*\*[ \t]*/)) { status = substr($0, RSTART + RLENGTH); hstatus = 1 }
 				else if (!howner && match($0, /^\*\*Owner:\*\*[ \t]*/)) { owner = substr($0, RSTART + RLENGTH); howner = 1 }

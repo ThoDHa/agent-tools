@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1890
+EXPECTED_ASSERTIONS=1891
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -7889,6 +7889,12 @@ assert_contains "the mapping-absent beta slice renders in the per-project index"
 assert_not_contains "the current/-less directory is skipped whole" "$glob_parent" "gamma"
 assert_not_contains "the pending-link-set slot renders nothing until link sets exist" "$glob_parent" "Pending link sets"
 assert_contains "the parent footer carries the newest Updated stamp" "$glob_parent" "*Last updated:"
+# The archive fixture carries the store's newest Updated (its close stamp
+# at 13:30 beats every current fixture): the parent's newest stamp reads
+# the archive lane through the enrich pass, so a parent pass that drops
+# the archive files wholesale breaks this pin while the rows-pass archive
+# skip itself cannot (the rows selection never carried the stamp).
+assert_contains "the parent footer's newest stamp derives from the archive fixture's Updated" "$glob_parent" "*Last updated: 2026-06-14 13:30*"
 
 section "global dashboard: the amended layout (five views, project index, no subset tables)"
 # The 2026-12-07 layout ruling: the five signal views are the only task
