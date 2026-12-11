@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1901
+EXPECTED_ASSERTIONS=1904
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -8120,7 +8120,11 @@ section "global dashboard: the make sweep wires children then global"
 # default make command is that sweep (all: render-dashboards), so the
 # parent's jump links target freshly rendered child dashboards and the
 # sweep's final state is consistent (the zero-dead-links invariant holds
-# there). BOARDS is overridden to the scratch slices so the sweep never
+# there). The child renders launch in parallel, so the pinned order is
+# children-before-global only (the boards' relative order is
+# unconstrained) and a faulted child aborts the sweep before the parent
+# renders (the fault probe below pins the abort). BOARDS is overridden
+# to the scratch slices so the sweep never
 # touches the real store's boards; TASKS_DEV_ROOT scopes the parent
 # write to the scratch store.
 sweep_root="$(mktemp -d)"
@@ -8159,7 +8163,7 @@ assert_contains "the swept parent carries the freshly rendered boards' newest st
 sweep_alpha_line="$(grep -n 'rendering .*alpha' <<<"$sweep_out" | head -1 | cut -d: -f1)"
 sweep_beta_line="$(grep -n 'rendering .*beta' <<<"$sweep_out" | head -1 | cut -d: -f1)"
 sweep_global_line="$(grep -n 'Rendering the store-root global dashboard' <<<"$sweep_out" | head -1 | cut -d: -f1)"
-if [[ -n "$sweep_alpha_line" && -n "$sweep_beta_line" && -n "$sweep_global_line" ]] && ((sweep_alpha_line < sweep_beta_line && sweep_beta_line < sweep_global_line)); then ok "the sweep renders the boards before the parent (children-then-global)"; else bad "the sweep renders the boards before the parent (children-then-global)"; fi
+if [[ -n "$sweep_alpha_line" && -n "$sweep_beta_line" && -n "$sweep_global_line" ]] && ((sweep_alpha_line < sweep_global_line && sweep_beta_line < sweep_global_line)); then ok "the sweep renders every board before the parent (children-before-global; the boards' relative order unconstrained under parallelism)"; else bad "the sweep renders every board before the parent (children-before-global; the boards' relative order unconstrained under parallelism)"; fi
 sweep_dead_links=0
 while IFS= read -r sweep_tgt; do
 	[[ "$sweep_tgt" == "#"* ]] && continue
@@ -8172,6 +8176,36 @@ if ((sweep_rc == 0)); then ok "bare make runs the render sweep as the default ta
 sweep_alpha_line="$(grep -n 'rendering .*alpha' <<<"$sweep_out" | head -1 | cut -d: -f1)"
 sweep_global_line="$(grep -n 'Rendering the store-root global dashboard' <<<"$sweep_out" | head -1 | cut -d: -f1)"
 if [[ -n "$sweep_alpha_line" && -n "$sweep_global_line" ]] && ((sweep_alpha_line < sweep_global_line)); then ok "the default-target sweep still orders children before the parent"; else bad "the default-target sweep still orders children before the parent"; fi
+
+# The faulted-child abort: a BOARDS entry naming a nonexistent directory
+# fails its child render, the sweep exits non-zero, and the parent
+# dashboard is never rendered (the recipe's wait gates the global
+# render). A bare existing directory without current/ is not a fault:
+# its render succeeds as an empty board, so the faulted entry must be a
+# path that does not exist. A good board rides along so the abort is
+# pinned against a sweep that launches real children, not an empty
+# BOARDS.
+fault_root="$(mktemp -d)"
+fault_devroot="$fault_root/dev"
+fault_store="$fault_devroot/tasks"
+mkdir -p "$fault_store/good/current"
+cat >"$fault_store/good/current/SG-1-20260610-1000-sweep-good.md" <<'EOF'
+# Task: Sweep Good
+
+**Status:** Triage
+**Priority:** Low
+**Progress:** 0%
+**Created:** 2026-06-10 10:00
+**Updated:** 2026-06-10 10:00
+
+## Objective
+EOF
+fault_rc=0
+fault_out="$(cd "$REPO_ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$fault_devroot" make -s render-dashboards BOARDS="$fault_store/good $fault_store/no-such-board" 2>&1)" || fault_rc=$?
+if ((fault_rc != 0)); then ok "a faulted child render aborts the sweep non-zero"; else bad "a faulted child render aborts the sweep non-zero"; fi
+[[ ! -f "$fault_store/dashboard.md" ]] && ok "the faulted sweep leaves the parent dashboard unrendered" || bad "the faulted sweep leaves the parent dashboard unrendered"
+assert_not_contains "the faulted sweep never runs the parent render" "$fault_out" "Rendering the store-root global dashboard"
+rm -rf "$fault_root"
 rm -rf "$sweep_root"
 
 section "make clean: the derived-dashboard round-trip"
