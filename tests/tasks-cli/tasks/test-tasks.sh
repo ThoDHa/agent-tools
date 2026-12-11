@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1891
+EXPECTED_ASSERTIONS=1901
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -9089,6 +9089,68 @@ hook_md5_after="$(md5sum "$hook_parent" | cut -d' ' -f1)"
 assert_eq "the parent converges byte-identical with a fresh render after the churn quiesces" "$hook_md5_before" "$hook_md5_after"
 
 rm -rf "$hook_root"
+
+section "global dashboard: the parallel per-board jobs (the lock-span pin)"
+# The per-slice sub-assemblies run as concurrent background jobs, each
+# holding its board's shared lock for its own span only (released at the
+# job's exit), so a writer on one board is never frozen by another
+# board's scan. The probe parks a harness-held exclusive lock on the
+# late-sorting slice while the global render runs: the render's zeta job
+# blocks on the holder, while alpha's job runs to completion and
+# releases. An alpha write issued while the assembly is still blocked
+# must complete promptly, and that completion is pinned by the write
+# running under `timeout 10`: under the accumulate-and-release span the
+# write would block on alpha's snapshot until zeta releases (here,
+# forever), so the wrapper kills it at the 10s bound and the first gate
+# fails deterministically instead of riding the narrow post-release
+# race. The 10s bound stays generous against load variance while sitting
+# far inside the holder's 30s span, and the two fresh renders that close
+# the probe run unheld.
+ps3_root="$(mktemp -d)"
+ps3_devroot="$ps3_root/dev"
+ps3_store="$ps3_devroot/tasks"
+mkdir -p "$ps3_store/alpha" "$ps3_store/zeta"
+ps3_t() {
+	env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$ps3_devroot" "$TASKS_BIN" "$@"
+}
+ps3_clock_t() { # <tasks_dir> <clock> <args...>: the CLI clock-pinned on one scratch slice
+	local dir="$1" clock="$2"; shift 2
+	env TASKS_DIR="$dir" TASKS_TEST_CLOCK="$clock" TASKS_DEV_ROOT="$ps3_devroot" "$TASKS_BIN" "$@"
+}
+ps3_t init --dir "$ps3_store/alpha" >/dev/null
+ps3_t init --dir "$ps3_store/zeta" >/dev/null
+ps3_clock_t "$ps3_store/alpha" "2026-06-14 10:00" new --id PA-1 --name "Parallel Alpha Seed" --priority High >/dev/null
+ps3_clock_t "$ps3_store/zeta" "2026-06-14 11:00" new --id PZ-1 --name "Parallel Zeta Seed" --priority High >/dev/null
+flock -x "$ps3_store/zeta/.lock" sleep 30 &
+ps3_holder=$!
+sleep 0.5
+ps3_rc=0
+timeout 30 env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_TEST_CLOCK="2026-06-14 12:00" TASKS_DEV_ROOT="$ps3_devroot" "$TASKS_BIN" render --global >/dev/null 2>&1 &
+ps3_render=$!
+sleep 2
+ps3_rc=0
+timeout 10 env TASKS_DIR="$ps3_store/alpha" TASKS_TEST_CLOCK="2026-06-14 12:05" TASKS_DEV_ROOT="$ps3_devroot" "$TASKS_BIN" new --id PA-2 --name "Parallel Lock Span Probe" --priority High >/dev/null 2>&1 || ps3_rc=$?
+if ((ps3_rc == 0)); then ok "an early-slice write completes while the assembly is blocked on a late-slice holder"; else bad "an early-slice write completes while the assembly is blocked on a late-slice holder"; fi
+assert_contains "the early-slice write's task lands in the standing parent (its hook's busy-sibling unlocked read)" "$(cat "$ps3_store/dashboard.md")" "PA-2"
+if kill -0 "$ps3_render" 2>/dev/null; then ok "the blocked render is still waiting on the held late slice when the write completes"; else bad "the blocked render is still waiting on the held late slice when the write completes"; fi
+kill "$ps3_holder" 2>/dev/null
+wait "$ps3_holder" 2>/dev/null
+ps3_rc=0
+wait "$ps3_render" 2>/dev/null || ps3_rc=$?
+if ((ps3_rc == 0)); then ok "the released holder lets the blocked render finish"; else bad "the released holder lets the blocked render finish"; fi
+assert_contains "the parent the blocked render commits carries the late slice's row" "$(cat "$ps3_store/dashboard.md")" "PZ-1"
+ps3_rc=0
+ps3_t render --global >/dev/null 2>&1 || ps3_rc=$?
+if ((ps3_rc == 0)); then ok "a fresh render over the quiesced parallel store exits 0"; else bad "a fresh render over the quiesced parallel store exits 0"; fi
+ps3_md5_one="$(md5sum "$ps3_store/dashboard.md" | cut -d' ' -f1)"
+ps3_rc=0
+ps3_t render --global >/dev/null 2>&1 || ps3_rc=$?
+if ((ps3_rc == 0)); then ok "the repeat render behind the byte-stability pin exits 0"; else bad "the repeat render behind the byte-stability pin exits 0"; fi
+ps3_md5_two="$(md5sum "$ps3_store/dashboard.md" | cut -d' ' -f1)"
+assert_eq "two consecutive renders of the parallel assembly stay byte-identical (the slice-ordered merge determinism)" "$ps3_md5_one" "$ps3_md5_two"
+assert_contains "the converged fresh render carries the late slice's row" "$(cat "$ps3_store/dashboard.md")" "PZ-1"
+assert_contains "the converged fresh render carries the early slice's probe write too" "$(cat "$ps3_store/dashboard.md")" "PA-2"
+rm -rf "$ps3_root"
 
 section "harness self-pin controls"
 

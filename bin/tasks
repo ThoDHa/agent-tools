@@ -2267,12 +2267,6 @@ global_lock_slice() { # <tasks_dir> <fd-out-var-name>
 	out_fd="$snap_fd"
 }
 
-# Release every snapshot fd the caller collected from global_lock_slice.
-global_release_snapshots() {
-	local fd
-	for fd in "$@"; do exec {fd}>&-; done
-}
-
 # Try a shared (snapshot) flock on one slice's .lock without blocking,
 # assigning the fd into the caller's variable on success. A busy lock
 # means a writer is mid-flight on that slice, so the cadence hook reads
@@ -2809,15 +2803,67 @@ global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sor
 }
 
 # Assemble the parent document for the store root into <outfile>: the
-# structural slice sweep, the per-board shared-flock snapshots covering
-# enumeration and reads, the per-board rows assembly (board_files +
-# assemble_rows + one LC_ALL=C sort), the enrichment scan, the Stalled
-# and debris scans (both per board, inside that board's snapshot span),
-# the subset selection, and the composition. The snapshots release
-# before the commit so a writer never waits on the parent lock for
-# assembly time. Every fallible step returns non-zero so the cadence
-# hook's containment boundary can degrade any internal failure to its
-# warn.
+# structural slice sweep, the per-board sub-assemblies run as concurrent
+# background jobs (each job holds its board's shared-flock snapshot
+# across that board's own enumeration, rows assembly, enrichment scan,
+# and Stalled and debris scans, and releases it at the job's exit — the
+# fd closes with the subshell — so a board's writers freeze only for
+# that board's own scan span, never another board's), then the subset
+# selection, the merges, and the composition over the per-slice temp
+# files, serial under no locks. Every fallible step in a job returns
+# non-zero so the parent's wait can map any job's status to the abort,
+# and every fallible step after the merge returns non-zero so the
+# cadence hook's containment boundary can degrade any internal failure
+# to its warn.
+
+# One slice's sub-assembly, the body of one background job: the shared
+# snapshot for THIS board is taken here — the per-job lock policy
+# mirroring the serialized loop's per-slice policy exactly — and
+# released by the job's exit, so a board's writers are frozen only for
+# this board's own scan span. The four per-board passes write the
+# caller's per-slice temp files; every fallible step returns non-zero
+# so the parent's wait maps the job's status to the serialized loop's
+# abort contract.
+global_slice_pass() { # <store> <slice> <held> <held-lock-id> <now> <now-epoch> <rows-file> <enrich-file> <stall-file> <debris-file>
+	local store="$1" slice="$2" held="$3" held_lock_id="$4" now="$5" now_epoch="$6"
+	local rows_file="$7" enrich_file="$8" stall_file="$9" debris_file="${10}"
+	local slice_lock_id fd
+	slice_lock_id="$(stat -c '%d:%i' "$store/$slice/$LOCK_NAME" 2>/dev/null)" || slice_lock_id=""
+	if [[ -n "$held_lock_id" && "$slice_lock_id" == "$held_lock_id" ]]; then
+		: # the caller's held board: read under the caller's exclusive serialization
+	elif [[ -n "$held" ]]; then
+		global_try_lock_slice "$store/$slice" fd || fd="" # busy sibling: read unlocked under the existence-checked contract
+	elif [[ -z "$slice_lock_id" ]]; then
+		: # lockless slice: read unlocked; locking would create the sidecar a read must not write
+	else
+		global_lock_slice "$store/$slice" fd
+	fi
+	local -a files=() row_files=()
+	local row_file
+	board_files "$store/$slice" files
+	if ((${#files[@]} > 0)); then
+		# assemble_rows reads the caller's tasks_dir for its awk env; set
+		# it to this job's slice for the call.
+		local tasks_dir="$store/$slice"
+		# The rows pass feeds only the current files: the parent's five
+		# signal views keep the High lanes and the Blocked lane, so the
+		# lane-6 archive rows and the lane-7 newest record the selection
+		# drops are dead reads here. The enrich pass still reads every
+		# file (the Aging filter and the compose's newest stamp span the
+		# archive), and the child renders keep their archive lanes.
+		for row_file in "${files[@]}"; do
+			[[ "$row_file" == "$ARCHIVE_DIR/"* ]] && continue
+			row_files+=("$row_file")
+		done
+		assemble_rows "${row_files[@]+"${row_files[@]}"}" >"$rows_file" || return 1
+		if [[ -n "$held" && "$GLOBAL_FAULT" == "sort" ]]; then return 1; fi
+		LC_ALL=C sort -o "$rows_file" "$rows_file" || return 1
+		global_enrich_scan "$store/$slice" "${files[@]}" >"$enrich_file" || return 1
+		global_stalled_scan "$slice" "$store/$slice" "$now" "$now_epoch" >"$stall_file" || return 1
+		global_debris_scan "$slice" "$store/$slice" "$enrich_file" "$now" >"$debris_file" || return 1
+	fi
+}
+
 # <held-slice>, when given (the cadence hook's call), names the board
 # whose exclusive lock the CALLER already holds: its snapshot is skipped
 # (matched by lock-file identity, so a symlinked slice whose .lock
@@ -2922,58 +2968,37 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice] [aging-days]
 		[[ -s "$spec_t" ]] || return 1
 		[[ "$(wc -l < "$spec_t")" -eq ${#slices[@]} ]] || return 1
 	fi
-	# The snapshot span: shared flock per board covers enumeration plus
-	# reads; the parent lock is never held inside it. The hook's call
-	# skips its caller-held board (by lock-file identity) and takes the
-	# sibling snapshots non-blocking: a busy sibling is read unlocked
-	# under the existence-checked contract rather than blocked on, since
-	# blocking would deadlock hook-vs-hook (each writer holds its own
-	# exclusive while its hook wants the sibling's shared lock). The read
-	# path (no held board) skips a slice carrying no .lock sidecar (a
+	# The snapshot span: each board's shared flock covers that board's
+	# enumeration plus reads and is held by that board's own background
+	# job, released when the job exits (the fd closes with the subshell),
+	# so a board's writers freeze only for that board's own scan — no
+	# board waits on another board's span, and the parent lock is never
+	# held inside any job. The hook's call skips its caller-held board
+	# (by lock-file identity) and takes the sibling snapshots
+	# non-blocking: a busy sibling is read unlocked under the
+	# existence-checked contract rather than blocked on, since blocking
+	# would deadlock hook-vs-hook (each writer holds its own exclusive
+	# while its hook wants the sibling's shared lock). The read path (no
+	# held board) skips a slice carrying no .lock sidecar (a
 	# hand-created structural slice) entirely: locking would create the
 	# missing file, and a read writes nothing, so the slice is read
 	# unlocked under the same existence-checked contract.
-	local -a snap_fds=()
-	local fd slice_lock_id
+	local -a job_pids=()
 	for ((i = 0; i < ${#slices[@]}; i++)); do
-		slice="${slices[i]}"
-		slice_lock_id="$(stat -c '%d:%i' "$store/$slice/$LOCK_NAME" 2>/dev/null)" || slice_lock_id=""
-		if [[ -n "$held_lock_id" && "$slice_lock_id" == "$held_lock_id" ]]; then
-			:
-		elif [[ -n "$held" ]]; then
-			global_try_lock_slice "$store/$slice" fd && snap_fds+=("$fd")
-		elif [[ -z "$slice_lock_id" ]]; then
-			: # lockless slice: read unlocked; locking would create the sidecar a read must not write
-		else
-			global_lock_slice "$store/$slice" fd
-			snap_fds+=("$fd")
-		fi
-		local -a files=() row_files=()
-		local row_file
-		board_files "$store/$slice" files
-		if ((${#files[@]} > 0)); then
-			# assemble_rows reads the caller's tasks_dir for its awk env; set
-			# it to the snapshotted slice for this loop's calls.
-			local tasks_dir="$store/$slice"
-			# The rows pass feeds only the current files: the parent's five
-			# signal views keep the High lanes and the Blocked lane, so the
-			# lane-6 archive rows and the lane-7 newest record the selection
-			# drops are dead reads here. The enrich pass still reads every
-			# file (the Aging filter and the compose's newest stamp span the
-			# archive), and the child renders keep their archive lanes.
-			for row_file in "${files[@]}"; do
-				[[ "$row_file" == "$ARCHIVE_DIR/"* ]] && continue
-				row_files+=("$row_file")
-			done
-			assemble_rows "${row_files[@]+"${row_files[@]}"}" >"${rows_t[i]}" || return 1
-			if [[ -n "$held" && "$GLOBAL_FAULT" == "sort" ]]; then return 1; fi
-			LC_ALL=C sort -o "${rows_t[i]}" "${rows_t[i]}" || return 1
-			global_enrich_scan "$store/$slice" "${files[@]}" >"${enrich_t[i]}" || return 1
-			global_stalled_scan "${slices[i]}" "$store/$slice" "$now" "$now_epoch" >"${stall_t[i]}" || return 1
-			global_debris_scan "${slices[i]}" "$store/$slice" "${enrich_t[i]}" "$now" >"${debris_t[i]}" || return 1
-		fi
+		global_slice_pass "$store" "${slices[i]}" "$held" "$held_lock_id" "$now" "$now_epoch" \
+			"${rows_t[i]}" "${enrich_t[i]}" "${stall_t[i]}" "${debris_t[i]}" &
+		job_pids+=("$!")
 	done
-	global_release_snapshots "${snap_fds[@]+${snap_fds[@]}}"
+	# wait collects every job's exit status before any abort: a failed
+	# slice job maps to the same abort the serialized loop's
+	# `|| return 1` produced (a non-zero verb exit, the last-good parent
+	# standing, no partial merge into the compose), and no job can still
+	# be writing its temps when the cleanup trap fires.
+	local job_pid job_failed=0
+	for job_pid in "${job_pids[@]+${job_pids[@]}}"; do
+		wait "$job_pid" || job_failed=1
+	done
+	((job_failed == 0)) || return 1
 	: >"$subsets_t"; : >"$aging_t"; : >"$blocked_t"
 	for ((i = 0; i < ${#slices[@]}; i++)); do
 		[[ -s "${rows_t[i]}" ]] || continue
