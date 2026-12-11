@@ -1471,11 +1471,31 @@ Commands:
                                        lock. Idempotent (no claim is a no-op); uncertain
                                        liveness is the manager's decision, the CLI never
                                        breaks a claim on its own.
+  link [--dir DIR] [--project NAME] <taskfile> <project/TASK-ID>...
+                                       Declare a link set: every member's file
+                                       gains the Linked field naming the other
+                                       members with project-qualified tokens,
+                                       written symmetrically in one slice-ordered
+                                       multi-board operation (locked), with a Work
+                                       Log entry and a Latest Update refresh per
+                                       member. Members live on any store slices;
+                                       every validation precedes any write
+                                       (unknown project, unknown task ID,
+                                       self-link, duplicate or malformed token,
+                                       terminal or archived target, and the
+                                       --project/--dir competition refuse
+                                       together). Unlinking rides the edit channel:
+                                       the field is body prose the manager removes
+                                       directly.
   archive [--dir DIR] [--project NAME] <taskfile>
                                        Move a terminal (Completed or Cancelled) task
                                        from current/ into archive/, dropping any
-                                       claim sidecar; render.
-  close [--dir DIR] [--project NAME] <taskfile>
+                                       claim sidecar; render. The link gate refuses
+                                       a task whose linked siblings are non-terminal
+                                       (the set resolves first; archived siblings
+                                       resolve by header status; no --force
+                                       escape).
+  close [--dir DIR] [--project NAME] <taskfile> [--with-linked]
                                        Stamp and transition to Completed: Status, Completed
                                        (CLI clock), elapsed Duration (first-to-last Work
                                        Log anchors), Updated; drops Status Reason and
@@ -1497,7 +1517,14 @@ Commands:
                                        --cancelled transitions to Cancelled instead: Status,
                                        Duration, Updated (no Completed stamp); keeps the
                                        Status Reason already on file (refused without one),
-                                       drops any claim; render.
+                                       drops any claim; render. --with-linked closes the
+                                       whole linked set instead of one task: the symmetric
+                                       component reachable from the named member's Linked
+                                       field, prechecked all-or-nothing (every member's
+                                       own closure gates and claim state; one failing
+                                       member refuses the set with no member closed),
+                                       then each member closes on its own board in slice
+                                       order with full closure stamping.
   stamp [--dir DIR] [--project NAME] <taskfile>
                                        Re-stamp Completed and the elapsed Duration (first
                                        to last Work Log anchor) on an already Completed
@@ -2156,6 +2183,37 @@ acquire_board_lock() {
 	exec 9>"$1/$LOCK_NAME"
 	flock 9
 	if [[ -n "$LOCK_HOLD_SECS" ]]; then sleep "$LOCK_HOLD_SECS" 9>&-; fi
+}
+
+# Acquire every named board's lock, one bash-auto-allocated fd per board
+# (lowest free fd of 10 or above, so multi-board writers never collide
+# with the single-board lock's fd 9), in LC_ALL=C board-path order: the
+# deterministic total order that makes concurrent multi-board writers
+# (the link verb, the joint close) deadlock-free, because every
+# multi-board writer sorts its lock set the same way and so serializes
+# instead of cycling. Released when the process exits, like
+# acquire_board_lock. The lock-hold test seam sleeps once in a subshell
+# that closes every locked fd first, each through its own brace-form
+# redirection (parameter expansion cannot mint redirections, so the fd
+# list cannot ride the sleep command line), mirroring the single-board
+# form's 9>&- discipline of leaving a forked sleep child no lock-fd
+# reference.
+acquire_board_locks() { # <board-dir>...
+	(($# > 0)) || return 0
+	local -a sorted
+	mapfile -t sorted < <(printf '%s\n' "$@" | LC_ALL=C sort -u)
+	local dir fd hold_fds=""
+	for dir in "${sorted[@]}"; do
+		exec {fd}>"$dir/$LOCK_NAME"
+		flock "$fd"
+		hold_fds+=" $fd"
+	done
+	if [[ -n "$LOCK_HOLD_SECS" ]]; then
+		(
+			for fd in $hold_fds; do exec {fd}>&-; done
+			sleep "$LOCK_HOLD_SECS"
+		)
+	fi
 }
 
 # The crash-window seam pause for the edit section-write path: sleeps only
@@ -4604,6 +4662,147 @@ cmd_stamp() {
 # untouched: deposits are keyed by the task filename, whose basename the
 # move preserves, so every ../reports/ link keeps resolving from the new
 # directory.
+# Declare a link set: tasks link <taskfile> <project/TASK-ID>... Every
+# member's file gains the Linked field naming the other members with
+# project-qualified tokens, written symmetrically in one slice-ordered
+# multi-board operation (every involved board under one exclusive lock,
+# acquired in LC_ALL=C slice order through acquire_board_locks, the
+# deterministic total order that makes concurrent multi-board writers
+# deadlock-free), with a Work Log entry and a Latest Update refresh per
+# member, mirroring the close verb's own Work Log anchor discipline.
+# This is the manager-owned sanctioned declaration writer (unlinking
+# rides the edit channel: the field is body prose, and every consumer
+# parses it regardless of writer - the grammar is the contract, the
+# verb is the sanctioned writer). Every validation precedes every
+# write: the declaring board must carry a project identity (a store
+# slice), the token grammar must match LINK_TOKEN_RE, self-links and
+# duplicates refuse, each target's project must be a structurally
+# existing slice (project_board_pin's own refusal names the enumerated
+# projects), and the target ID must resolve to a live non-terminal
+# board file on it (filename-prefix glob plus task_id_of_basename
+# equality, the child check's own mechanics); one bad target refuses
+# the whole verb before any member is touched.
+cmd_link() {
+	local dir="" project="" args=()
+	while (($#)); do
+		case "$1" in
+			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "link: --dir requires a value"; dir="$2"; shift 2 ;;
+			--dir=*) dir="${1#*=}"; shift ;;
+			--project) [[ $# -ge 2 && "$2" != --* ]] || die "link: --project requires a value"; project="$2"; shift 2 ;;
+			--project=*) project="${1#*=}"; shift ;;
+			*) args+=("$1"); shift ;;
+		esac
+	done
+	((${#args[@]} >= 2)) || die "link: usage: tasks link <taskfile> <project/TASK-ID>..."
+
+	local tasks_dir; project_board_pin "$project" "$dir" link; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
+	require_tasks_dir "$tasks_dir"
+
+	# The declaring member resolves on the invocation's board; its own
+	# token needs the board's project identity, so a non-slice board
+	# refuses before anything else.
+	local decl_file decl_id decl_proj decl_tok
+	decl_file="$(resolve_task_file "$tasks_dir" "${args[0]}")"
+	decl_id="$(task_id_of_basename "${decl_file##*/}")"
+	[[ -n "$decl_id" ]] || die "link: cannot derive the declaring task's ID from ${decl_file##*/}"
+	decl_proj="$(board_project_name "$tasks_dir")"
+	[[ -n "$decl_proj" ]] || die "link: the declaring board $tasks_dir is not a store slice; links name every member as project/TASK-ID, so the declaring board needs its own project (declare from a --project or store-slice board)"
+	decl_tok="$decl_proj/$decl_id"
+
+	# Token validation before any lock or write: grammar, self-link,
+	# duplicates.
+	local -a toks=()
+	local tok
+	local -A tok_seen=()
+	for tok in "${args[@]:1}"; do
+		[[ "$tok" =~ $LINK_TOKEN_RE ]] \
+			|| die "link: malformed link token: $tok (a link token is project/TASK-ID: one flat store-slice name, a slash, and a task ID)"
+		[[ "$tok" != "$decl_tok" ]] || die "link: refusing self-link: $tok (it names the declaring task)"
+		[[ -z "${tok_seen[$tok]+x}" ]] || die "link: duplicate link token: $tok"
+		tok_seen[$tok]=1
+		toks+=("$tok")
+	done
+
+	# Resolve every target member before any lock or write: the project
+	# must be a structurally existing slice and the ID must resolve to a
+	# live non-terminal board file on it.
+	local proj t_id found t_status
+	local -a m_tok=() m_file=() m_proj=()
+	for tok in "${toks[@]}"; do
+		proj="${tok%%/*}"
+		t_id="${tok#*/}"
+		project_board_pin "$proj" "" link
+		found="$(link_token_file "$proj" "$t_id")"
+		[[ -n "$found" ]] || die "link: no board file for $tok (no task ID $t_id on project $proj)"
+		[[ "$found" == *"/$ARCHIVE_DIR/"* ]] \
+			&& die "link: refusing archived target: $tok (resolves to ${found#"$TASKS_DEV_ROOT/tasks/"}; archived tasks cannot join a link set)"
+		t_status="$(header_status "$found")"
+		is_terminal_status "$t_status" \
+			&& die "link: refusing terminal target: $tok (Status: ${t_status:-missing}; a link set couples open work)"
+		m_tok+=("$tok"); m_file+=("$found"); m_proj+=("$proj")
+	done
+
+	# The member set: the declarer plus every target. Every member's
+	# Linked field names all the OTHER members, so the gate's pairwise
+	# check couples every member of the set.
+	local -a all_tok=("$decl_tok") all_file=("$decl_file") all_proj=("$decl_proj")
+	local i
+	for ((i = 0; i < ${#m_tok[@]}; i++)); do
+		all_tok+=("${m_tok[$i]}"); all_file+=("${m_file[$i]}"); all_proj+=("${m_proj[$i]}")
+	done
+
+	# The multi-board lock: every involved board under one exclusive
+	# hold, acquired in LC_ALL=C slice order. The board list carries one
+	# entry per member (duplicates included): acquire_board_locks
+	# deduplicates, and the same list sorted unique is the render list.
+	local -a board_paths=()
+	for ((i = 0; i < ${#all_proj[@]}; i++)); do
+		board_paths+=("$TASKS_DEV_ROOT/tasks/${all_proj[$i]}")
+	done
+	acquire_board_locks "${board_paths[@]}"
+
+	# Re-verify every target under the locks: validation ran before the
+	# lock, and a concurrent closer could have made a target terminal in
+	# between. Nothing has been written yet, so this refusal is still
+	# the all-or-nothing contract.
+	for ((i = 1; i < ${#all_file[@]}; i++)); do
+		[[ -e "${all_file[$i]}" ]] || die "link: target vanished while resolving: ${all_tok[$i]}"
+		t_status="$(header_status "${all_file[$i]}")"
+		is_terminal_status "$t_status" \
+			&& die "link: refusing terminal target: ${all_tok[$i]} (Status: ${t_status:-missing}; a concurrent closure landed while resolving the set)"
+	done
+
+	local ts entry linked_value
+	ts="$(now)"
+	for ((i = 0; i < ${#all_file[@]}; i++)); do
+		local -a others=()
+		local j
+		for ((j = 0; j < ${#all_tok[@]}; j++)); do
+			[[ $j -ne $i ]] && others+=("${all_tok[$j]}")
+		done
+		mapfile -t others < <(printf '%s\n' "${others[@]}" | LC_ALL=C sort)
+		linked_value="$(IFS=' '; printf '%s' "${others[*]}")"
+		write_header_fields "${all_file[$i]}" "Linked"$'\034'"**Linked:** $linked_value" \
+			|| die "link: failed to write the Linked field on ${all_tok[$i]}"
+		printf -v entry '### %s: link: declared the %d-member link set\n\n%s\n\n' "$ts" "${#all_tok[@]}" "$linked_value"
+		append_work_log_entry "${all_file[$i]}" "$entry" "$ts" "[$ts] Link set declared: $linked_value" \
+			|| die "link: failed to record the declaration in ${all_tok[$i]}"
+	done
+
+	# Render every involved board once, in slice order (the standing
+	# per-write cadence-hook discipline: the same parent-rebuild cost as
+	# the N separate single-board writes).
+	local -a render_boards=()
+	mapfile -t render_boards < <(printf '%s\n' "${board_paths[@]}" | LC_ALL=C sort -u)
+	local rb
+	for rb in "${render_boards[@]}"; do
+		render_unlocked "$rb"
+	done
+	local -a out_toks=()
+	mapfile -t out_toks < <(printf '%s\n' "${all_tok[@]}" | LC_ALL=C sort)
+	printf 'linked set of %d: %s\n' "${#out_toks[@]}" "$(IFS=' '; printf '%s' "${out_toks[*]}")"
+}
+
 cmd_archive() {
 	local dir="" project="" target=""
 	while (($#)); do
@@ -4626,6 +4825,22 @@ cmd_archive() {
 	status="$(header_status "$file")"
 	is_terminal_status "$status" \
 		|| die "archive: $(basename "$file") is not terminal (status: ${status:-missing}); only Completed or Cancelled tasks archive (use 'tasks close')"
+
+	# The link gate, ahead of the move: a task whose linked siblings are
+	# non-terminal cannot archive, so a force-closed member's residue
+	# stays visible on current/ until its set resolves. Archived
+	# siblings resolve by header status. There is no --force escape: the
+	# residue staying visible is the attention case's point, and the
+	# sanctioned remedies are closing or cancelling the siblings, or
+	# unlinking through the edit channel.
+	local -a arch_link_blockers=()
+	link_gate_findings arch_link_blockers "$tasks_dir" "$file"
+	if ((${#arch_link_blockers[@]} > 0)); then
+		local arch_lmsg arch_blocker
+		arch_lmsg="archive: $(basename "$file") has non-terminal linked task(s):"
+		for arch_blocker in "${arch_link_blockers[@]}"; do arch_lmsg+=$'\n'"  - $arch_blocker"; done
+		die "$arch_lmsg"
+	fi
 
 	local dest="$tasks_dir/$ARCHIVE_DIR/${file##*/}"
 	[[ -e "$dest" ]] && die "archive: refusing to overwrite existing archive file: $ARCHIVE_DIR/${dest##*/}"
@@ -4694,7 +4909,7 @@ report_target_live() { # <tasks_dir> <target>
 # record per match in match order so a dead second citation cannot hide
 # behind a live first (the liveness verdict is the findings pass's job:
 # it resolves each target through the shared report_target_live guard
-# exactly as the doctor's DEAD_REPORT_LINK class does), and one
+# exactly as the doctor's DEAD_REPORT_LINK class does), one
 # "I<TAB>token" per task-ID-shaped token carried by a
 # dedicated dependency surface. The dedicated surfaces are the ##
 # Dependencies section body, the template's **Dependencies:** field
@@ -4702,7 +4917,15 @@ report_target_live() { # <tasks_dir> <target>
 # forms bind only before the ## Work Log heading, because Work Log
 # entries and report digests quote those field forms as prose. Prose
 # citations in Work Log entries, risk notes, and report digests are not
-# dependency surfaces and yield no tokens (citation is not dependency).
+# dependency surfaces and yield no tokens (citation is not dependency),
+# and one "L<TAB>project/TASK-ID" per link token carried by the
+# dedicated link surface, **Linked:** field lines, bound only before
+# the ## Work Log heading exactly like the dependency field forms. The
+# token grammar is a project-qualified form whose project segment
+# matches the flat store-slice charset project_board_pin validates and
+# whose ID segment matches the task-ID shape, so a link token can never
+# collide with a bare dependency token and the two grammars stay
+# disjoint by surface and by shape.
 closure_gate_scan() { # <file>
 	awk "$AWK_HEADING_LEVEL$AWK_CRITERIA_COUNTER"'
 		/^## / {
@@ -4739,6 +4962,13 @@ closure_gate_scan() { # <file>
 					rest = substr(rest, RSTART + RLENGTH)
 				}
 			}
+			if (!inwork && $0 ~ /^[ \t]*\*\*Linked:\*\*/) {
+				rest = $0
+				while (match(rest, /[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z]+(-[0-9]+)+/)) {
+					print "L\t" substr(rest, RSTART, RLENGTH)
+					rest = substr(rest, RSTART + RLENGTH)
+				}
+			}
 		}
 		END { print "U\t" unticked + 0 }
 	' "$1"
@@ -4759,6 +4989,69 @@ dependency_tokens() { # <file>
 	done < <(closure_gate_scan "$1")
 }
 
+# The link-token grammar: project/TASK-ID. The project segment matches
+# the flat store-slice charset project_board_pin validates; the ID
+# segment matches the task-ID shape the assembler's taskid() extracts.
+# This is the bash-side anchor of the one grammar the scan's L records
+# carry (the matcher inside closure_gate_scan is its scan-side form),
+# so the verb's validation and the scan's binding cannot drift apart:
+# a link token can never collide with a bare dependency token and the
+# two grammars stay disjoint by surface and by shape.
+readonly LINK_TOKEN_RE='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z]+(-[0-9]+)+$'
+
+# The link-token projection of the closure gate's scan: exactly the
+# gate's L records (one project/TASK-ID token per Linked-field-line
+# token, in file order). The closure gate reads the full scan's L
+# records through the shared link-gate findings pass, and the read-side
+# consumers (the doctor, the frontier, and the global assembly) join
+# through this projection, so a grammar change lands in
+# closure_gate_scan alone and every consumer sees it together (the
+# battery's cross-consumer agreement pin extends to the L records).
+link_tokens() { # <file>
+	local rec
+	while IFS=$'\t' read -r tag rec; do
+		[[ "$tag" == "L" ]] && printf '%s\n' "$rec"
+	done < <(closure_gate_scan "$1")
+}
+
+# Resolve one project/TASK-ID link token to its board file: the
+# filename-prefix glob plus task_id_of_basename equality over the named
+# slice's current/ then archive/ under the store root, first match wins
+# (the three link consumers share this one mechanics so they cannot
+# disagree on resolution; the child check keeps its own form because it
+# resolves on the invocation's board, not across the store root).
+# Prints the path, nothing when the token names no board file: the
+# caller owns the refusal or the ignore.
+link_token_file() { # <project> <task-id>
+	local probe probe_id
+	for probe in "$TASKS_DEV_ROOT/tasks/$1/$CURRENT_DIR/$2"*.md \
+		"$TASKS_DEV_ROOT/tasks/$1/$ARCHIVE_DIR/$2"*.md; do
+		[[ -e "$probe" ]] || continue
+		probe_id="$(task_id_of_basename "${probe##*/}")"
+		[[ "$probe_id" == "$2" ]] || continue
+		printf '%s\n' "$probe"
+		return 0
+	done
+	return 0
+}
+
+# The project name of a board directory: the flat slice name when the
+# board is a store slice under $TASKS_DEV_ROOT/tasks (exactly one path
+# segment; the reserved store root itself never resolves as a board),
+# empty otherwise. The link feature's one project-identity verdict: the
+# link verb needs the declaring member's own project/TASK-ID token and
+# the link gate needs the declarer's project to recognize a self-link
+# token. The literal-string comparison mirrors lint_reach_repo's
+# store-slice extraction, so the two consumers cannot disagree on what
+# counts as a slice.
+board_project_name() { # <tasks_dir>
+	local rel
+	[[ "$1" == "$TASKS_DEV_ROOT/tasks/"* ]] || return 0
+	rel="${1#"$TASKS_DEV_ROOT/tasks/"}"
+	[[ -n "$rel" && "$rel" != */* ]] || return 0
+	printf '%s\n' "$rel"
+}
+
 # The superseded-criteria fragment of a closure note: "<n> superseded
 # Success Criteria: <text>; <text>" from the gate scan's S records (file
 # order), empty when the file carries none. A ~-marked criterion counts
@@ -4776,7 +5069,7 @@ superseded_note() { # <array-name>
 # Closure gate findings for a task about to be completed: every refusal
 # finding, appended to the named findings array (an empty array means the
 # closure may proceed), plus the file's superseded criteria appended to
-# the named superseded array for the closure note. Four finding classes:
+# the named superseded array for the closure note. Five finding classes:
 # the unticked Success Criteria boxes count, every criterion carrying an
 # unverifiable verdict without a documented exception (see the scan's V
 # records; the finding lists the criteria in file order), every criterion
@@ -4788,13 +5081,20 @@ superseded_note() { # <array-name>
 # advisory resolve it, so the three consumers cannot disagree on
 # resolution - their detection grammars differ by design: the gate
 # classifies criteria claim lines, lint scans every non-fenced line
-# outside code spans), and every child task declared on a
+# outside code spans), every child task declared on a
 # dedicated dependency surface (see closure_gate_scan)
-# that is still open. A declared child is matched when the token resolves
+# that is still open, and every linked sibling declared on the
+# **Linked:** field surface (see link_gate_findings) that is still
+# non-terminal. A declared child is matched when the token resolves
 # to a board file whose leading Task ID equals the token; the file's own ID and
 # tokens naming no board file are ignored, and a child blocks unless its
-# status is terminal (Completed/Cancelled).
-closure_gate_findings() { # <findings-array> <superseded-array> <tasks_dir> <file>
+# status is terminal (Completed/Cancelled). The optional fifth argument
+# discharges the link class for the one caller that enforces it
+# separately: the joint close's all-or-nothing precheck closes every
+# member of the set in the same operation, so the link gate is what
+# that operation itself discharges, while the criteria, children, and
+# evidence gates still apply per member.
+closure_gate_findings() { # <findings-array> <superseded-array> <tasks_dir> <file> [discharge-links]
 	# The namerefs must not share their targets' names: a `local -n
 	# findings` pointed at the caller's array of the same name is a
 	# circular self reference, and bash resolves it to an empty local
@@ -4802,6 +5102,7 @@ closure_gate_findings() { # <findings-array> <superseded-array> <tasks_dir> <fil
 	local -n gate_findings="$1"
 	local -n gate_superseded="$2"
 	local tasks_dir="$3" file="$4"
+	local discharge_links="${5:-0}"
 	local rec tag unticked=0 tgt exc etext
 	local -a child_tokens=() unverifiable=() dead_evidence=()
 	while IFS=$'\t' read -r tag rec; do
@@ -4847,7 +5148,216 @@ closure_gate_findings() { # <findings-array> <superseded-array> <tasks_dir> <fil
 		done < <(printf '%s\n' "${child_tokens[@]}" | LC_ALL=C sort -u)
 	fi
 	((${#children[@]} > 0)) && gate_findings+=("unfinished named child task(s): ${children[*]}")
+	if [[ "$discharge_links" != "1" ]]; then
+		link_gate_findings gate_findings "$tasks_dir" "$file"
+	fi
 	return 0
+}
+
+# The link-gate finding class for one task file: every project/TASK-ID
+# token on the file's Linked surface (closure_gate_scan's L records)
+# that resolves on its named project's slice to a board file whose
+# leading Task ID equals the token and whose header status is
+# non-terminal. One finding, mirroring the child check's shape: the
+# declarer's own token and tokens naming no board file are ignored (a
+# self-link names nothing else; an unknown member is the doctor's
+# MISSING_MEMBER class, not a closure refusal), and archived siblings
+# resolve by header status exactly as the child check resolves archived
+# children. Shared verbatim by the completion close path
+# (closure_gate_findings) and the archive path (cmd_archive), so the
+# two gates cannot disagree on one declaration. Sets the named array
+# and returns 0.
+link_gate_findings() { # <findings-array> <tasks_dir> <file>
+	local -n lg_findings="$1"
+	local tasks_dir="$2" file="$3"
+	local rec tok proj t_id own_id own_proj probe probe_status probe_rel
+	local -a lrecs=() links=()
+	while IFS=$'\t' read -r tag rec; do
+		[[ "$tag" == "L" ]] && lrecs+=("$rec")
+	done < <(closure_gate_scan "$file")
+	((${#lrecs[@]} > 0)) || return 0
+	own_id="$(task_id_of_basename "${file##*/}")"
+	own_proj="$(board_project_name "$tasks_dir")"
+	while IFS= read -r tok; do
+		[[ -n "$tok" ]] || continue
+		proj="${tok%%/*}"
+		t_id="${tok#*/}"
+		[[ "$proj" != "$own_proj" || "$t_id" != "$own_id" ]] || continue
+		probe="$(link_token_file "$proj" "$t_id")"
+		[[ -n "$probe" ]] || continue
+		probe_status="$(header_status "$probe")"
+		is_terminal_status "$probe_status" && continue
+		probe_rel="${probe#"$TASKS_DEV_ROOT/tasks/$proj/"}"
+		links+=("$tok ($proj/$probe_rel, Status: ${probe_status:-missing})")
+	done < <(printf '%s\n' "${lrecs[@]}" | LC_ALL=C sort -u)
+	((${#links[@]} > 0)) && lg_findings+=("non-terminal linked task(s): ${links[*]}")
+	return 0
+}
+
+# The symmetric connected component reachable from one task file's
+# Linked field: the member itself plus every transitive
+# project/TASK-ID member its edges reach, read through the one scan
+# (link_tokens, the projection every link consumer shares) with bounded
+# per-edge reads and a seen-file fixpoint, so chains compose
+# transitively while a closed loop terminates. Sets JC_FILES (canonical
+# member paths, the starting member first) and JC_BOARDS (each member's
+# board directory at the same index).
+link_component_files() { # <file>
+	JC_FILES=()
+	JC_BOARDS=()
+	local -A jc_seen_file=() jc_seen_tok=()
+	local -a jc_queue=("$1") jc_next=()
+	local cur dir board l_tok proj t_id probe resolved
+	while ((${#jc_queue[@]} > 0)); do
+		cur="$(readlink -f "${jc_queue[0]}" 2>/dev/null)" || cur="${jc_queue[0]}"
+		jc_queue=("${jc_queue[@]:1}")
+		[[ -z "${jc_seen_file[$cur]+x}" ]] || continue
+		jc_seen_file["$cur"]=1
+		JC_FILES+=("$cur")
+		dir="${cur%/*}"
+		board="$dir"
+		[[ "${dir##*/}" == "$CURRENT_DIR" || "${dir##*/}" == "$ARCHIVE_DIR" ]] && board="${dir%/*}"
+		JC_BOARDS+=("$board")
+		jc_next=()
+		while IFS= read -r l_tok; do
+			[[ -z "${jc_seen_tok[$l_tok]+x}" ]] || continue
+			jc_seen_tok["$l_tok"]=1
+			proj="${l_tok%%/*}"
+			t_id="${l_tok#*/}"
+			resolved="$(link_token_file "$proj" "$t_id")"
+			[[ -n "$resolved" ]] || continue
+			probe="$(readlink -f "$resolved" 2>/dev/null)" && resolved="$probe"
+			[[ -z "${jc_seen_file[$resolved]+x}" ]] || continue
+			jc_next+=("$resolved")
+		done < <(link_tokens "$cur")
+		jc_queue=("${jc_queue[@]}" "${jc_next[@]}")
+	done
+}
+
+# The joint close: close the whole linked set in one operation, the
+# sanctioned answer to the symmetric gate's deadlock (no member can
+# close first while its siblings are open). Resolves the set as the
+# symmetric connected component reachable from the named member's
+# Linked field, acquires every involved board's exclusive lock in
+# LC_ALL=C slice order (the deterministic total order that makes
+# concurrent multi-board writers deadlock-free), re-resolves under the
+# locks, prechecks every member's own gates and claim state
+# all-or-nothing (the link class discharged: closing together is what
+# discharges it; the criteria, children, evidence, and ownership gates
+# still apply per member), then closes each pending member on its own
+# board in slice order with full closure stamping. Already-terminal
+# members are skipped (their status satisfies the set; the named
+# member's own already-Completed refusal stays); one failing member
+# refuses the whole set with no member closed. A mid-sequence write
+# failure can still leave earlier members closed: the precheck
+# minimizes, not eliminates, that window, and the residue stays visible
+# on the boards.
+joint_close() { # <file> <tasks_dir> <generation>
+	local named="$1" generation="$3"
+	local ts base b i f fbase fproj status gen msg finding entry w_board w_base w_idx w_f w_sup w_duration
+
+	# Pre-resolve the component from unlocked reads (file writes are
+	# rename-atomic, so a read sees pre- or post-state, never torn) to
+	# learn the lock set, then take every involved board's lock in one
+	# slice-ordered pass.
+	link_component_files "$named"
+	named="${JC_FILES[0]}"
+	base="${named##*/}"
+	local -A jc_board_seen=()
+	local -a lock_boards=()
+	for i in "${!JC_BOARDS[@]}"; do
+		b="${JC_BOARDS[$i]}"
+		[[ -z "${jc_board_seen[$b]+x}" ]] || continue
+		jc_board_seen["$b"]=1
+		lock_boards+=("$b")
+	done
+	acquire_board_locks "${lock_boards[@]}"
+
+	# Re-resolve under the locks: the resolution is a pure function of
+	# the files, so this is the serialized truth. If the set now names a
+	# board the pre-resolution did not (a concurrent link declaration
+	# landed inside the window), the lock discipline cannot be repaired
+	# mid-flight without breaking the total order, so the close refuses
+	# loudly and retries cleanly.
+	link_component_files "$named"
+	for b in "${JC_BOARDS[@]}"; do
+		[[ -z "${jc_board_seen[$b]+x}" ]] || continue
+		die "close: the link set changed while resolving the joint close (a board named by the set was not locked); retry"
+	done
+
+	# The all-or-nothing precheck: every member's own claim state and
+	# closure gates (the link class discharged for this operation). The
+	# array names must not collide with the helpers' nameref targets
+	# (findings/sup are taken: a nameref pointed at a same-named variable
+	# is a circular self reference).
+	ts="$(now)"
+	local -a jc_findings=() jc_sup=() jc_supjoin=() jc_pending=() jc_rows=()
+	for i in "${!JC_FILES[@]}"; do
+		f="${JC_FILES[$i]}"
+		fbase="${f##*/}"
+		b="${JC_BOARDS[$i]}"
+		fproj="$(board_project_name "$b")"
+		status="$(header_status "$f")"
+		if [[ "$f" == "$named" ]]; then
+			[[ "$status" == "$STATUS_COMPLETED" ]] \
+				&& die "close: $base is already Completed (use 'tasks stamp' to re-stamp)"
+		elif is_terminal_status "$status"; then
+			continue
+		fi
+		[[ "$f" == *"/$ARCHIVE_DIR/"* ]] \
+			&& die "close: the joint close refuses $fbase (project ${fproj:-unknown}): the member is archived and non-terminal; resolve it on its board first"
+		# Ownership: the named member may present the claim's generation
+		# token; every other member is checked tokenless, so a foreign
+		# live claim on any member refuses the whole set (the same
+		# ownership rule the solo close enforces).
+		gen=""
+		[[ "$f" == "$named" ]] && gen="$generation"
+		verify_release_claim "$f" "$b" "close" "$gen"
+		jc_findings=()
+		jc_sup=()
+		closure_gate_findings jc_findings jc_sup "$b" "$f" 1
+		if ((${#jc_findings[@]} > 0)); then
+			msg="close: the joint close refuses $fbase (project ${fproj:-unknown}):"
+			for finding in "${jc_findings[@]}"; do msg+=$'\n'"  - $finding"; done
+			msg+=$'\n'"the all-or-nothing precheck closed no member"
+			die "$msg"
+		fi
+		jc_supjoin+=("$(superseded_note jc_sup)")
+		jc_pending+=("$f")
+		jc_rows+=("$(printf '%s\t%s\t%d' "$b" "$fbase" "$(( ${#jc_pending[@]} - 1 ))")")
+	done
+
+	# The write phase: pending members in board order (LC_ALL=C on the
+	# board path, then basename), each with the full closure stamping
+	# machinery, one outcome line per member.
+	while IFS=$'\t' read -r w_board w_base w_idx; do
+		[[ -n "$w_idx" ]] || continue
+		w_f="${jc_pending[$w_idx]}"
+		w_sup="${jc_supjoin[$w_idx]}"
+		if [[ -n "$w_sup" ]]; then
+			printf -v entry '### %s: close: %s\n\n' "$ts" "$w_sup"
+			append_work_log_entry "$w_f" "$entry" "" "" \
+				|| die "close: failed to record the superseded criteria in $w_base"
+		fi
+		w_duration="$(derive_duration "$w_f")"
+		write_header_fields "$w_f" \
+			"Status"$'\034'"**Status:** $STATUS_COMPLETED" \
+			"Completed"$'\034'"**Completed:** $ts" \
+			"Duration"$'\034'"**Duration:** $w_duration" \
+			"Updated"$'\034'"**Updated:** $ts" \
+			"$STATUS_REASON_KEY"$'\034' \
+			"$CLAIM_RELEASE_WRITE" \
+			|| die "close: failed to stamp the closure on $w_base"
+		release_claim "$w_f" "$w_board" "$w_f" "$OUTCOME_PASS"
+		printf 'closed %s (Completed %s, elapsed Duration %s)\n' "$w_base" "$ts" "$w_duration"
+	done < <(printf '%s\n' "${jc_rows[@]}" | LC_ALL=C sort)
+
+	# One render per involved board, in slice order.
+	local -a render_boards=()
+	mapfile -t render_boards < <(printf '%s\n' "${JC_BOARDS[@]}" | LC_ALL=C sort -u)
+	for b in "${render_boards[@]}"; do
+		render_unlocked "$b"
+	done
 }
 
 # Close a task: transition to Completed with the header timeline stamped
@@ -4867,7 +5377,7 @@ closure_gate_findings() { # <findings-array> <superseded-array> <tasks_dir> <fil
 # assembler and dashboard formats are the locked write path's own, so
 # closure rows render byte-compatibly.
 cmd_close() {
-	local dir="" project="" cancelled=0 force=0 generation="" args=()
+	local dir="" project="" cancelled=0 force=0 withlinked=0 generation="" args=()
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "close: --dir requires a value"; dir="$2"; shift 2 ;;
@@ -4876,19 +5386,32 @@ cmd_close() {
 			--project=*) project="${1#*=}"; shift ;;
 			--cancelled) cancelled=1; shift ;;
 			--force) force=1; shift ;;
+			--with-linked) withlinked=1; shift ;;
 			--generation) [[ $# -ge 2 && "$2" != --* ]] || die "close: --generation requires a value"; generation="$2"; shift 2 ;;
 			--generation=*) generation="${1#*=}"; shift ;;
 			*) args+=("$1"); shift ;;
 		esac
 	done
-	((${#args[@]} == 1)) || die "close: usage: tasks close <taskfile> [--cancelled] [--force] [--generation TOKEN]"
+	((${#args[@]} == 1)) || die "close: usage: tasks close <taskfile> [--cancelled] [--force] [--with-linked] [--generation TOKEN]"
 	((cancelled == 1 && force == 1)) \
 		&& die "close: --force gates the completion path only; --cancelled closure already requires a deliberate Status Reason"
+	((withlinked == 1 && cancelled == 1)) \
+		&& die "close: --with-linked closes the completion path only; --cancelled is one task's own exit and does not joint-close"
+	((withlinked == 1 && force == 1)) \
+		&& die "close: --with-linked runs every member's own gates; --force overrides one task's gate and does not joint-close"
 
 	local tasks_dir; project_board_pin "$project" "$dir" close; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
+	local file
+	# The joint close dispatches before the single-board lock: it holds
+	# every involved board's lock in one slice-ordered span instead.
+	if ((withlinked == 1)); then
+		file="$(resolve_task_file "$tasks_dir" "${args[0]}")"
+		joint_close "$file" "$tasks_dir" "$generation"
+		return
+	fi
 	acquire_board_lock "$tasks_dir"
-	local file; file="$(resolve_task_file "$tasks_dir" "${args[0]}")"
+	file="$(resolve_task_file "$tasks_dir" "${args[0]}")"
 
 	# The G15 narrowing on the closure arm: a live claim owned by another
 	# session refuses the closure before any write it would make (including
@@ -9173,6 +9696,7 @@ main() {
 		events) cmd_events "$@" ;;
 		archive) cmd_archive "$@" ;;
 		close) cmd_close "$@" ;;
+		link) cmd_link "$@" ;;
 		stamp) cmd_stamp "$@" ;;
 		report) cmd_report "$@" ;;
 		log) cmd_log "$@" ;;

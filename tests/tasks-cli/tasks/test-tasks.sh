@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1904
+EXPECTED_ASSERTIONS=1991
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -5886,6 +5886,427 @@ assert_not_contains "doctor projects no MISSING_DEP for the resolved child" "$ag
 agr_gate_err="$(t close --dir "$agr_dir" AG-1-20260615-1200-agreement.md 2>&1 >/dev/null || true)"
 assert_contains "the gate consumes the same scan: the declared child refuses" "$agr_gate_err" "unfinished named child task(s): AG-2"
 assert_eq "the gate refusal carries exactly the one child finding" "1" "$(grep -c '^  - ' <<<"$agr_gate_err")"
+
+# --- link closure core (TASKS-15-1) ------------------------------------------
+
+# The cross-board link feature's core: the Linked field rides the one
+# closure_gate_scan (L records beside the I records, bound only before the
+# Work Log heading), the tasks link verb is the sanctioned symmetric
+# writer, the completion close path and the archive path refuse a linked
+# member while a linked sibling is non-terminal, and close --with-linked
+# closes the whole set atomically. The fixture store is a dedicated dev
+# root with three slices; lk_t pins the dev-root override with no
+# TASKS_DIR and no test clock (store-slice geometry, so the clock co-gate
+# requires both unset there, which also keeps the set-path refusals
+# direct: lk_t invocations run seam-closed).
+
+section "link: the shared scan grammar and cross-consumer agreement"
+
+lk_devroot="$ROOT/linkdev"
+mkdir -p "$lk_devroot"
+lk_t() { (cd "$lk_devroot" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$lk_devroot" "$TASKS_BIN" "$@"); }
+
+for lk_slice in alpha beta gamma; do lk_t init --project "$lk_slice" >/dev/null; done
+
+# The grammar fixture: the **Linked:** field line in the header region
+# binds both tokens; the same shape quoted inside a Work Log entry binds
+# nothing, and a bare token (no slash) on the Linked line binds no link
+# token either (the link and dependency grammars stay disjoint by
+# surface and by shape).
+cat >"$lk_devroot/tasks/alpha/current/LG-1-20260615-1200-grammar.md" <<'EOF'
+# Task: Link Grammar Fixture
+
+**Created:** 2026-06-15 12:00
+**Status:** Triage
+**Priority:** Medium
+**Progress:** 0%
+**Owner:**
+**Linked:** beta/LB-1 gamma/LG-9
+**Updated:** 2026-06-15 12:00
+
+## Objective
+
+grammar body
+
+## Work Log
+
+### 2026-06-15 13:00: probe: prose
+
+**Linked:** beta/LB-2 delta/DX-1 LB-3
+
+quoted field shape in a Work Log entry binds nothing
+
+## Execution Log
+
+- 2026-06-15 12:00 - Task file created
+EOF
+lk_t render --project alpha >/dev/null
+
+lk_grammar="$lk_devroot/tasks/alpha/current/LG-1-20260615-1200-grammar.md"
+lk_scan_l="$(
+	set -euo pipefail
+	source "$TASKS_BIN" help >/dev/null 2>&1
+	closure_gate_scan "$lk_grammar" | awk -F'\t' '$1 == "L" { print $2 }' | LC_ALL=C sort -u
+)"
+lk_projection_l="$(
+	set -euo pipefail
+	source "$TASKS_BIN" help >/dev/null 2>&1
+	link_tokens "$lk_grammar" | LC_ALL=C sort -u
+)"
+lk_scan_i="$(
+	set -euo pipefail
+	source "$TASKS_BIN" help >/dev/null 2>&1
+	closure_gate_scan "$lk_grammar" | awk -F'\t' '$1 == "I" { print $2 }' | LC_ALL=C sort -u
+)"
+lk_projection_i="$(
+	set -euo pipefail
+	source "$TASKS_BIN" help >/dev/null 2>&1
+	dependency_tokens "$lk_grammar" | LC_ALL=C sort -u
+)"
+assert_eq "the scan's L records carry exactly the Linked field's link tokens" \
+	"$(printf 'beta/LB-1\ngamma/LG-9')" "$lk_scan_l"
+assert_eq "link_tokens yields the identical token set from the one scan" "$lk_scan_l" "$lk_projection_l"
+assert_eq "the dependency projection stays empty over a link-only file" "" "$lk_projection_i"
+assert_eq "the scan yields no I records from a link-only file" "" "$lk_scan_i"
+
+section "link: the verb declares the set symmetrically"
+
+# The set members, created on three slices.
+lk_la1="$(lk_t new --project alpha --id LA-1 --name "Link Alpha One")"
+lk_lb1="$(lk_t new --project beta --id LB-1 --name "Link Beta One")"
+lk_lg1="$(lk_t new --project gamma --id LG-1 --name "Link Gamma One")"
+lk_lb2="$(lk_t new --project beta --id LB-2 --name "Link Archive Probe")"
+
+# The verb writes every member's Linked field naming the other members,
+# from a foreign cwd, with --project alone naming the declaring board.
+( cd "$ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$lk_devroot" \
+	"$TASKS_BIN" link --project alpha "$(basename "$lk_la1")" beta/LB-1 gamma/LG-1 ) >/dev/null
+assert_eq "the declarer's Linked field names the other members" "beta/LB-1 gamma/LG-1" \
+	"$(grep -oP '^\*\*Linked:\*\*\s+\K.*' "$lk_la1")"
+assert_eq "a far-side member's Linked field names the set back" "alpha/LA-1 gamma/LG-1" \
+	"$(grep -oP '^\*\*Linked:\*\*\s+\K.*' "$lk_lb1")"
+assert_eq "the third member's Linked field names the set" "alpha/LA-1 beta/LB-1" \
+	"$(grep -oP '^\*\*Linked:\*\*\s+\K.*' "$lk_lg1")"
+lk_log="$(awk '/^## Work Log/{f=1} f' "$lk_la1")"
+assert_contains "the declaration rides a Work Log entry on the declarer" "$lk_log" "declared the 3-member link set"
+assert_contains "the far side carries its own declaration entry" \
+	"$(awk '/^## Work Log/{f=1} f' "$lk_lb1")" "declared the 3-member link set"
+assert_contains "the declaration refreshes Latest Update" \
+	"$(grep -oP '^\*\*Latest Update:\*\*\s+\K.*' "$lk_la1")" "Link set declared"
+
+# The refusal family: every probe refuses before any write, so the
+# members' files stay byte-identical across the whole family.
+lk_before="$(cat "$lk_lb1")"
+lk_err="$(lk_t link --project alpha "$(basename "$lk_la1")" noslice/LB-1 </dev/null 2>&1 >/dev/null || true)"
+assert_contains "unknown project refuses by name" "$lk_err" "link: unknown project: 'noslice'"
+assert_contains "the refusal names the structurally enumerated projects" "$lk_err" "the store's project boards are: alpha, beta, gamma"
+lk_err="$(lk_t link --project alpha "$(basename "$lk_la1")" beta/NOPE-9 </dev/null 2>&1 >/dev/null || true)"
+assert_contains "unknown task ID on the named project refuses" "$lk_err" "no board file for beta/NOPE-9"
+lk_err="$(lk_t link --project alpha "$(basename "$lk_la1")" alpha/LA-1 </dev/null 2>&1 >/dev/null || true)"
+assert_contains "self-link refuses" "$lk_err" "refusing self-link: alpha/LA-1"
+lk_err="$(lk_t link --project alpha "$(basename "$lk_la1")" betaLB-1 </dev/null 2>&1 >/dev/null || true)"
+assert_contains "a malformed token refuses naming the grammar" "$lk_err" "malformed link token: betaLB-1"
+lk_err="$(lk_t link --project alpha --dir "$lk_devroot/tasks/beta" "$(basename "$lk_la1")" beta/LB-1 </dev/null 2>&1 >/dev/null || true)"
+assert_contains "the --project/--dir selector competition refuses" "$lk_err" "--project and --dir are competing board selectors"
+
+# A terminal target, then an archived one, both refuse.
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_lb2"
+lk_t close --project beta "$(basename "$lk_lb2")" >/dev/null
+lk_err="$(lk_t link --project alpha "$(basename "$lk_la1")" beta/LB-2 </dev/null 2>&1 >/dev/null || true)"
+assert_contains "a terminal target refuses" "$lk_err" "refusing terminal target: beta/LB-2"
+lk_t archive --project beta "$(basename "$lk_lb2")" >/dev/null
+lk_err="$(lk_t link --project alpha "$(basename "$lk_la1")" beta/LB-2 </dev/null 2>&1 >/dev/null || true)"
+assert_contains "an archived target refuses" "$lk_err" "refusing archived target: beta/LB-2"
+assert_eq "the refusal family leaves every member byte-identical" "$lk_before" "$(cat "$lk_lb1")"
+
+section "link: the closure gate on the completion close path"
+
+# Ticking the declarer's criteria leaves the linked siblings refusing
+# the completion close, with each blocking sibling named by project,
+# file, and status.
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_la1"
+lk_gate_before="$(cat "$lk_la1")"
+lk_gate_err="$(lk_t close --project alpha "$(basename "$lk_la1")" </dev/null 2>&1 >/dev/null || true)"
+assert_contains "the solo close of a linked member refuses" "$lk_gate_err" "fails the closure gate"
+assert_contains "the refusal names the link finding" "$lk_gate_err" "non-terminal linked task(s):"
+assert_contains "the refusal names a blocking sibling by project, file, and status" "$lk_gate_err" \
+	"beta/LB-1 (beta/current/$(basename "$lk_lb1"), Status: Triage)"
+assert_contains "the refusal names the second sibling too" "$lk_gate_err" \
+	"gamma/LG-1 (gamma/current/$(basename "$lk_lg1"), Status: Triage)"
+assert_contains "the refusal offers the --force route" "$lk_gate_err" "close anyway with --force"
+assert_eq "the refused closure leaves the member byte-identical" "$lk_gate_before" "$(cat "$lk_la1")"
+
+# Unknown members and self tokens stay inert for the gate: editing the
+# field (the edit channel is a sanctioned declaration input) to add a
+# ghost member and the declarer's own token changes nothing the gate
+# sees.
+sed -i 's|^\*\*Linked:\*\* beta/LB-1 gamma/LG-1$|**Linked:** beta/LB-1 gamma/LG-1 ghost/NX-9 alpha/LA-1|' "$lk_la1"
+lk_gate_err="$(lk_t close --project alpha "$(basename "$lk_la1")" </dev/null 2>&1 >/dev/null || true)"
+assert_contains "the gate still refuses on the real siblings after a prose field edit" "$lk_gate_err" "non-terminal linked task(s):"
+assert_not_contains "an unknown member token stays inert for the gate" "$lk_gate_err" "NX-9"
+assert_not_contains "a self-link token stays inert for the gate" "$lk_gate_err" "alpha/LA-1 ("
+
+# --force overrides the link gate like every other finding, recording
+# the override (with the link finding) as the Work Log anchor; the
+# forced closure touches the one member only.
+lk_force_out="$(lk_t close --project alpha --force "$(basename "$lk_la1")")"
+assert_contains "close --force closes past the link gate" "$lk_force_out" "closed $(basename "$lk_la1")"
+lk_force_log="$(awk '/^## Work Log/{f=1} f' "$lk_la1")"
+assert_contains "the override is recorded in the Work Log" "$lk_force_log" "closure gate overridden (--force)"
+assert_contains "the override note carries the blocking siblings" "$lk_force_log" "non-terminal linked task(s):"
+assert_eq "the forced member stamps Completed" "Completed" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$lk_la1")"
+assert_eq "the forced closure leaves the siblings open" "Triage" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$lk_lb1")"
+
+# The cancellation bypass: close --cancelled is one task's own exit, so
+# a linked member cancels past the gate; the cancelled member then
+# satisfies its far side's gate as terminal.
+lk_lb3="$(lk_t new --project beta --id LB-3 --name "Link Cancel Probe")"
+lk_lg2="$(lk_t new --project gamma --id LG-2 --name "Link Cancel Far Side")"
+lk_t link --project beta "$(basename "$lk_lb3")" gamma/LG-2 >/dev/null
+lk_t set --project beta "$(basename "$lk_lb3")" Status=Blocked "Status Reason=link probe" >/dev/null
+lk_cancel_out="$(lk_t close --project beta --cancelled "$(basename "$lk_lb3")")"
+assert_contains "close --cancelled bypasses the link gate" "$lk_cancel_out" "cancelled $(basename "$lk_lb3")"
+assert_eq "the cancelled member stamps Cancelled" "Cancelled" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$lk_lb3")"
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_lg2"
+lk_t close --project gamma "$(basename "$lk_lg2")" >/dev/null
+assert_eq "a cancelled sibling satisfies the far side's gate" "Completed" \
+	"$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$lk_lg2")"
+
+# The set path inherits the gate transitively: outside the test-clock
+# seam the CLI refuses terminal statuses through set, so closure cannot
+# bypass the close path the link gate rides (pinned, no code change).
+lk_set_err="$(lk_t set --project beta "$(basename "$lk_lb1")" Status=Completed </dev/null 2>&1 >/dev/null || true)"
+assert_contains "set Status=Completed stays refused for a linked member" "$lk_set_err" "must go through 'tasks close'"
+lk_set_err="$(lk_t set --project beta "$(basename "$lk_lb1")" Status=Cancelled </dev/null 2>&1 >/dev/null || true)"
+assert_contains "set Status=Cancelled stays refused for a linked member" "$lk_set_err" "must go through 'tasks close --cancelled'"
+
+section "link: the archive path gate"
+
+# The archive path runs the same terminality check ahead of its move:
+# a member with open linked siblings cannot archive (no --force
+# escape), and the gate admits it once the set resolves. Archived
+# siblings resolve by header status.
+lk_arch_err="$(lk_t archive --project alpha "$(basename "$lk_la1")" </dev/null 2>&1 >/dev/null || true)"
+assert_contains "the archive path refuses a member with open linked siblings" "$lk_arch_err" "has non-terminal linked task(s):"
+assert_contains "the archive refusal names the blocking sibling" "$lk_arch_err" \
+	"beta/LB-1 (beta/current/$(basename "$lk_lb1"), Status: Triage)"
+
+# An archived Completed sibling satisfies a live member's gate (header
+# status resolution): LB-2 was archived Completed above; a prose
+# declaration naming it closes clean.
+lk_la9="$(lk_t new --project alpha --id LA-9 --name "Link Archived Resolution Probe")"
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_la9"
+lk_t edit --project alpha "$(basename "$lk_la9")" --section Objective --append <<<"**Linked:** beta/LB-2" >/dev/null
+lk_t close --project alpha "$(basename "$lk_la9")" >/dev/null
+assert_eq "an archived Completed sibling satisfies the gate by header status" "Completed" \
+	"$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$lk_la9")"
+
+# The set resolves: once every sibling is terminal the last member
+# closes clean and each member archives.
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_lb1"
+lk_t close --project beta --force "$(basename "$lk_lb1")" >/dev/null
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_lg1"
+lk_t close --project gamma "$(basename "$lk_lg1")" >/dev/null
+assert_eq "the last member closes clean once every sibling is terminal" "Completed" \
+	"$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$lk_lg1")"
+lk_arch_out="$(lk_t archive --project alpha "$(basename "$lk_la1")")"
+assert_eq "the archive admits the member once the set is terminal" "archived $(basename "$lk_la1")" "$lk_arch_out"
+lk_arch_out="$(lk_t archive --project beta "$(basename "$lk_lb1")")"
+assert_eq "archiving reads an already-archived sibling by header status" "archived $(basename "$lk_lb1")" "$lk_arch_out"
+lk_arch_out="$(lk_t archive --project gamma "$(basename "$lk_lg1")")"
+assert_eq "the last member archives clean" "archived $(basename "$lk_lg1")" "$lk_arch_out"
+
+section "link: the joint close (--with-linked)"
+
+# A three-board set with one member failing its own gate: the
+# all-or-nothing precheck refuses the whole set and no member's header
+# changes.
+lk_ja1="$(lk_t new --project alpha --id JA-1 --name "Joint Alpha")"
+lk_jb1="$(lk_t new --project beta --id JB-1 --name "Joint Beta")"
+lk_jg1="$(lk_t new --project gamma --id JG-1 --name "Joint Gamma")"
+lk_t link --project alpha "$(basename "$lk_ja1")" beta/JB-1 gamma/JG-1 >/dev/null
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_ja1"
+lk_ja1_before="$(cat "$lk_ja1")"; lk_jb1_before="$(cat "$lk_jb1")"; lk_jg1_before="$(cat "$lk_jg1")"
+lk_joint_err="$(lk_t close --project alpha --with-linked "$(basename "$lk_ja1")" </dev/null 2>&1 >/dev/null || true)"
+assert_contains "one member's failing gate refuses the whole set" "$lk_joint_err" "the joint close refuses"
+assert_contains "the precheck names the failing member's project" "$lk_joint_err" "(project beta)"
+assert_contains "the precheck carries the member's own finding" "$lk_joint_err" "unchecked Success Criteria boxes: 1"
+assert_contains "the precheck names the all-or-nothing outcome" "$lk_joint_err" "the all-or-nothing precheck closed no member"
+assert_eq "the refusing set leaves the named member untouched" "$lk_ja1_before" "$(cat "$lk_ja1")"
+assert_eq "the refusing set leaves the failing member untouched" "$lk_jb1_before" "$(cat "$lk_jb1")"
+assert_eq "the refusing set leaves the third member untouched" "$lk_jg1_before" "$(cat "$lk_jg1")"
+
+# A foreign live claim on any member refuses the whole set.
+TASKS_SESSION=sess-linkforeign lk_t claim --project beta "$(basename "$lk_jb1")" >/dev/null
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_jb1"
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_jg1"
+lk_joint_err="$(lk_t close --project alpha --with-linked "$(basename "$lk_ja1")" </dev/null 2>&1 >/dev/null || true)"
+assert_contains "a foreign live claim on one member refuses the whole set" "$lk_joint_err" "claimed by 'sess-linkforeign'"
+assert_eq "the claim refusal still leaves every member open" "Triage" \
+	"$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$lk_ja1")"
+TASKS_SESSION=sess-linkforeign lk_t release --project beta "$(basename "$lk_jb1")" --generation "$(gen_of "$lk_jb1")" >/dev/null
+
+# The happy joint close: every member closes on its own board with full
+# closure stamping, one outcome line per member.
+lk_joint_out="$(lk_t close --project alpha --with-linked "$(basename "$lk_ja1")")"
+assert_contains "the joint close returns the named member's outcome line" "$lk_joint_out" "closed $(basename "$lk_ja1")"
+assert_contains "the joint close returns the beta member's outcome line" "$lk_joint_out" "closed $(basename "$lk_jb1")"
+assert_contains "the joint close returns the gamma member's outcome line" "$lk_joint_out" "closed $(basename "$lk_jg1")"
+assert_eq "joint close stamps Completed on the named member" "Completed" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$lk_ja1")"
+assert_eq "joint close stamps Completed on the beta member" "Completed" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$lk_jb1")"
+assert_eq "joint close stamps Completed on the gamma member" "Completed" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$lk_jg1")"
+lk_hdr="$(awk '/^## /{exit} {print}' "$lk_ja1")"
+assert_contains "joint closure stamps Completed on the named member" "$lk_hdr" "**Completed:**"
+assert_contains "joint closure stamps the elapsed Duration" "$lk_hdr" "**Duration:**"
+assert_contains "joint closure stamps Updated" "$lk_hdr" "**Updated:**"
+
+# The undefined flag combinations refuse: the joint close is the
+# completion path, and --force/--cancelled are one-task semantics.
+lk_jc2="$(lk_t new --project alpha --id JA-2 --name "Joint Combo Probe")"
+lk_joint_err="$(lk_t close --project alpha --cancelled --with-linked "$(basename "$lk_jc2")" </dev/null 2>&1 >/dev/null || true)"
+assert_contains "the joint close refuses --cancelled" "$lk_joint_err" "--with-linked closes the completion path only"
+lk_joint_err="$(lk_t close --project alpha --force --with-linked "$(basename "$lk_jc2")" </dev/null 2>&1 >/dev/null || true)"
+assert_contains "the joint close refuses --force" "$lk_joint_err" "--force overrides one task's gate"
+
+# A member with no links: the resolved set is the member alone, so the
+# joint close degenerates to the solo completion (all gates still
+# apply).
+lk_jx1="$(lk_t new --project alpha --id JX-1 --name "Joint Set of One")"
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_jx1"
+lk_joint_out="$(lk_t close --project alpha --with-linked "$(basename "$lk_jx1")")"
+assert_contains "a set of one closes through the joint path" "$lk_joint_out" "closed $(basename "$lk_jx1")"
+
+# Chains compose transitively: the set resolved from the named member
+# is the symmetric connected component, so closing the head closes the
+# member its edge names and the member THAT member names, while the
+# solo gate reaches only its own edge (the pairwise check).
+lk_ja3="$(lk_t new --project alpha --id JA-3 --name "Joint Chain A")"
+lk_jb9="$(lk_t new --project beta --id JB-9 --name "Joint Chain B")"
+lk_jg4="$(lk_t new --project gamma --id JG-4 --name "Joint Chain C")"
+lk_t link --project alpha "$(basename "$lk_ja3")" beta/JB-9 >/dev/null
+sed -i 's|^\*\*Linked:\*\* alpha/JA-3$|**Linked:** alpha/JA-3 gamma/JG-4|' "$lk_jb9"
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_ja3" "$lk_jb9" "$lk_jg4"
+lk_chain_err="$(lk_t close --project alpha "$(basename "$lk_ja3")" </dev/null 2>&1 >/dev/null || true)"
+assert_contains "the solo gate on a chain head names its own edge" "$lk_chain_err" \
+	"beta/JB-9 (beta/current/$(basename "$lk_jb9"), Status: Triage)"
+assert_not_contains "the solo gate does not reach the transitive member" "$lk_chain_err" "JG-4"
+lk_chain_out="$(lk_t close --project alpha --with-linked "$(basename "$lk_ja3")")"
+assert_contains "the joint close composes the chain: the head" "$lk_chain_out" "closed $(basename "$lk_ja3")"
+assert_contains "the joint close composes the chain: the middle member" "$lk_chain_out" "closed $(basename "$lk_jb9")"
+assert_contains "the joint close composes the chain: the far end" "$lk_chain_out" "closed $(basename "$lk_jg4")"
+assert_eq "the chain's far end stamps Completed" "Completed" \
+	"$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$lk_jg4")"
+
+# The slice-order lock discipline: two concurrent joint closes whose
+# sets share a board (but no member, each set its own component)
+# complete without deadlock (one shared helper holds every involved
+# board in LC_ALL=C order, so concurrent multi-board writers serialize
+# on the shared board lock instead of cycling).
+lk_pa1="$(lk_t new --project alpha --id KA-1 --name "Lock Race Set One A")"
+lk_pb1="$(lk_t new --project beta --id KB-1 --name "Lock Race Set One B")"
+lk_pg1="$(lk_t new --project gamma --id KG-1 --name "Lock Race Set Two G")"
+lk_pb2="$(lk_t new --project beta --id KB-2 --name "Lock Race Set Two B")"
+lk_t link --project alpha "$(basename "$lk_pa1")" beta/KB-1 >/dev/null
+lk_t link --project gamma "$(basename "$lk_pg1")" beta/KB-2 >/dev/null
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_pa1" "$lk_pb1" "$lk_pg1" "$lk_pb2"
+( lk_t close --project alpha --with-linked "$(basename "$lk_pa1")" >/dev/null 2>&1 ) &
+lk_pid1=$!
+( lk_t close --project gamma --with-linked "$(basename "$lk_pg1")" >/dev/null 2>&1 ) &
+lk_pid2=$!
+wait "$lk_pid1"; lk_rc1=$?
+wait "$lk_pid2"; lk_rc2=$?
+assert_eq "the first concurrent joint close completes without deadlock" "0" "$lk_rc1"
+assert_eq "the second concurrent joint close completes without deadlock" "0" "$lk_rc2"
+assert_eq "the first set's shared-board member closed through its own set" "Completed" \
+	"$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$lk_pb1")"
+assert_eq "the second set's shared-board member closed through its own set" "Completed" \
+	"$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$lk_pb2")"
+
+# One component raced from both ends: a single multi-target declaration
+# writes the symmetric three-member clique (every member's field names
+# the other two), so the two concurrent joint closes resolve the same
+# set whichever member names it; they serialize on the locks and the
+# loser refuses cleanly with the named member's own already-Completed
+# refusal (the designed no-re-close rule; no deadlock, no member closed
+# twice).
+lk_ra1="$(lk_t new --project alpha --id RA-1 --name "Race Same Set A")"
+lk_rb1="$(lk_t new --project beta --id RB-1 --name "Race Same Set B")"
+lk_rg1="$(lk_t new --project gamma --id RG-1 --name "Race Same Set G")"
+lk_t link --project alpha "$(basename "$lk_ra1")" beta/RB-1 gamma/RG-1 >/dev/null
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_ra1" "$lk_rb1" "$lk_rg1"
+( lk_t close --project alpha --with-linked "$(basename "$lk_ra1")" 2>"$ROOT/race-same-1.err" >/dev/null ) &
+lk_spid1=$!
+( lk_t close --project gamma --with-linked "$(basename "$lk_rg1")" 2>"$ROOT/race-same-2.err" >/dev/null ) &
+lk_spid2=$!
+wait "$lk_spid1"; lk_src1=$?
+wait "$lk_spid2"; lk_src2=$?
+assert_eq "the same-set race yields exactly one successful close" "1" "$(( lk_src1 + lk_src2 ))"
+if (( lk_src1 == 1 )); then
+	lk_sloser_err="$(cat "$ROOT/race-same-1.err")"
+else
+	lk_sloser_err="$(cat "$ROOT/race-same-2.err")"
+fi
+assert_contains "the same-set race loser refuses as already Completed" "$lk_sloser_err" "is already Completed"
+assert_eq "the same-set race closes the raced member exactly once" "Completed" \
+	"$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$lk_rb1")"
+
+# The armed multi-board seam turns the board-sharing race from scheduler
+# luck into a serialization proof, the way write parity proves the
+# single-board shape: both joint closes carry the test-only
+# TASKS_TEST_LOCK_HOLD_MS (the seam's TASKS_DIR co-gate is satisfied by
+# exporting each writer's own slice beside the dev root, while the
+# explicit --project pins keep the dev-root resolution), so every board
+# a writer locks is held for the window and the second writer provably
+# blocks on the shared beta flock. The wall clock proves the
+# serialization (two serialized 600ms holds plus startup, writes, and
+# renders cannot finish under 1100ms, while the lockless parallel shape
+# runs both holds concurrently), and both closes exiting 0 proves the
+# armed hold leaves the locks live and the verbs healthy.
+lk_lh1="$(lk_t new --project alpha --id LH-1 --name "Armed Lock Race A")"
+lk_lh2="$(lk_t new --project beta --id LH-2 --name "Armed Lock Race B")"
+lk_lh3="$(lk_t new --project gamma --id LH-3 --name "Armed Lock Race G")"
+lk_lh4="$(lk_t new --project beta --id LH-4 --name "Armed Lock Race B Two")"
+lk_t link --project alpha "$(basename "$lk_lh1")" beta/LH-2 >/dev/null
+lk_t link --project gamma "$(basename "$lk_lh3")" beta/LH-4 >/dev/null
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_lh1" "$lk_lh2" "$lk_lh3" "$lk_lh4"
+lk_ta() { # <slice> <hold-ms> <args...>: lk_t with the lock-hold seam armed (the TASKS_DIR co-gate satisfied by the writer's own slice; the clock stays unset so only this seam arms)
+	local slice="$1" ms="$2"; shift 2
+	( cd "$lk_devroot" && env -u TASKS_TEST_CLOCK TASKS_DIR="$lk_devroot/tasks/$slice" TASKS_DEV_ROOT="$lk_devroot" TASKS_TEST_LOCK_HOLD_MS="$ms" "$TASKS_BIN" "$@" )
+}
+lk_ah_t0="$EPOCHREALTIME"
+( lk_ta alpha 600 close --project alpha --with-linked "$(basename "$lk_lh1")" >/dev/null 2>&1 ) &
+lk_ah_pid1=$!
+( lk_ta gamma 600 close --project gamma --with-linked "$(basename "$lk_lh3")" >/dev/null 2>&1 ) &
+lk_ah_pid2=$!
+wait "$lk_ah_pid1"; lk_ah_rc1=$?
+wait "$lk_ah_pid2"; lk_ah_rc2=$?
+lk_ah_t1="$EPOCHREALTIME"
+lk_ah_ms="$(awk -v a="$lk_ah_t0" -v b="$lk_ah_t1" 'BEGIN { printf "%d", (b - a) * 1000 }')"
+assert_eq "the armed first concurrent joint close completes" "0" "$lk_ah_rc1"
+assert_eq "the armed second concurrent joint close completes" "0" "$lk_ah_rc2"
+((lk_ah_ms >= 1100)) \
+	&& ok "the armed holds serialize on the shared beta board lock (${lk_ah_ms}ms >= 1100ms)" \
+	|| bad "the armed holds serialize on the shared beta board lock (${lk_ah_ms}ms < 1100ms)"
+assert_eq "the armed first set's member closed through its own set" "Completed" \
+	"$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$lk_lh2")"
+assert_eq "the armed second set's member closed through its own set" "Completed" \
+	"$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$lk_lh4")"
+
+# Relinking a member declares that member's set absolutely: the second
+# declaration replaces the shared member's Linked field with its new
+# co-member (the plan's write-path ruling: extending a set rides the
+# edit channel, and the asymmetric residue is the read-side child's
+# LINK_ASYMMETRY class), leaving the far member's own field untouched.
+lk_rla="$(lk_t new --project alpha --id RA-2 --name "Relink Far A")"
+lk_rlb="$(lk_t new --project beta --id SB-1 --name "Relink Shared B")"
+lk_rlg="$(lk_t new --project gamma --id SG-1 --name "Relink New G")"
+lk_t link --project alpha "$(basename "$lk_rla")" beta/SB-1 >/dev/null
+lk_relink_out="$(lk_t link --project beta "$(basename "$lk_rlb")" gamma/SG-1)"
+assert_contains "the relink declares its own two-member set" "$lk_relink_out" "linked set of 2: beta/SB-1 gamma/SG-1"
+assert_eq "the relink replaces the shared member's Linked field" "**Linked:** gamma/SG-1" \
+	"$(grep -oP '^\*\*Linked:\*\*.*' "$lk_rlb")"
+assert_eq "the relink leaves the far member's Linked field untouched" "**Linked:** beta/SB-1" \
+	"$(grep -oP '^\*\*Linked:\*\*.*' "$lk_rla")"
 
 # --- frontier (ORCH-4-4-3) ---------------------------------------------------
 
