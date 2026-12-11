@@ -2314,17 +2314,12 @@ lane_table_header() { # <lane ordinal>
 # Progress, Completed, Duration, Owner, plus the claim sidecar's first
 # line), so the JSON envelope's rows follow it from the same single
 # read pass. Appended fields keep the positional indices the human
-# composer and the aging selector read stable. Field 16 is the shared
-# criteria counter's unticked Success Criteria count (the debris view's
-# fourth class input); the counter rides the same read with the same
-# fence and section discipline as the closure gate's own pass, and
-# criteria_box runs on every non-heading line exactly as the gate runs
-# it, so the two consumers cannot drift on what counts.
+# composer and the aging selector read stable.
 global_enrich_scan() { # <tasks_dir> <files...>
 	local tasks_dir="$1"; shift
 	AWK_TASKS_DIR="$tasks_dir" AWK_ARCHIVE_DIR="$ARCHIVE_DIR" \
 		AWK_NA="$NA" AWK_DEFAULT_PRIORITY="$DEFAULT_PRIORITY" \
-		awk "$AWK_ROW_HELPERS$AWK_HEADING_LEVEL$AWK_CRITERIA_COUNTER$AWK_HEADER_FIELDS"'
+		awk "$AWK_ROW_HELPERS$AWK_HEADER_FIELDS"'
 		function trimws(s) { sub(/[ \t\r]+$/, "", s); return s }
 		BEGIN {
 			sep = "\034"
@@ -2342,7 +2337,6 @@ global_enrich_scan() { # <tasks_dir> <files...>
 				nb = fb
 				sub(/\.md$/, "", nb)
 				hdr_reset()
-				fence = 0; SECNAME = ""; INSC = 0; unticked = 0
 				# The same existence-checked read assemble_rows runs: a
 				# file enumerated but moved, removed, or made unreadable
 				# before the read (the cadence-hook unlocked busy-sibling
@@ -2351,12 +2345,8 @@ global_enrich_scan() { # <tasks_dir> <files...>
 				if ((getline line < file) <= 0) { close(file); continue }
 				inhdr = 1
 				do {
-					if (line ~ /^## /) { inhdr = 0; track_criteria_section(line) }
-					else {
-						if (inhdr) hdr_feed(line)
-						box = criteria_box(line)
-						if (box == "unchecked") unticked++
-					}
+					if (line ~ /^## /) { inhdr = 0 }
+					else if (inhdr) hdr_feed(line)
 				} while ((getline line < file) > 0)
 				close(file)
 				emit_record()
@@ -2381,7 +2371,7 @@ global_enrich_scan() { # <tasks_dir> <files...>
 			claim = ""
 			while ((getline cl < (file ".claim")) > 0) { claim = trimws(cl); break }
 			close(file ".claim")
-			print "F" sep rel sep trimws(FLD["Status"]) sep arch sep trimws(FLD["Updated"]) sep created sep priority sep reason sep name sep title sep progress sep completed sep duration sep owner sep claim sep (unticked + 0)
+			print "F" sep rel sep trimws(FLD["Status"]) sep arch sep trimws(FLD["Updated"]) sep created sep priority sep reason sep name sep title sep progress sep completed sep duration sep owner sep claim
 		}
 	' "${@/#/$tasks_dir/}"
 }
@@ -2475,22 +2465,19 @@ global_select_aging() { # <slice> <enrich-file> <cutoff> <aging-cand-file>
 # with claim-TTL-expired sidecars on live tasks (amendment 5,
 # iterating stale_claim_scan's STALE_CLAIM_LIVE set over
 # claim_created_is_expired so the claims verbs' TTL seam is the
-# one seam), plus unticked Success Criteria on tasks older than the aging
-# cutoff (the enrichment record's shared-counter count and Updated
-# stamp). Emits one "<slice><US><class><US><item-rel><US><detail>" record
-# per finding; <item-rel> names the sidecar for the sidecar classes and
-# the task file for the criteria class. An active claim on an aged task
-# emits nothing here — the Aging signal owns it (the attention case, not
-# debris).
-global_debris_scan() { # <slice> <tasks_dir> <enrich-file> <aging-cutoff> <now>
-	local slice="$1" tasks_dir="$2" enrich="$3" cutoff="$4" now="$5"
+# one seam). Emits one "<slice><US><class><US><item-rel><US><detail>"
+# record per finding; <item-rel> names the sidecar. An active claim on
+# an aged task emits nothing here — the Aging signal owns it (the
+# attention case, not debris).
+global_debris_scan() { # <slice> <tasks_dir> <enrich-file> <now>
+	local slice="$1" tasks_dir="$2" enrich="$3" now="$4"
 	local rec sc_t sc_class sc_claim sc_detail
 	local CS_OWNER CS_GENERATION CS_CREATED CS_LEGACY
 	local -a enrich_recs=()
 	local -A arch_of=() status_of=()
 	if [[ -s "$enrich" ]]; then mapfile -t enrich_recs <"$enrich"; fi
 	for rec in "${enrich_recs[@]+${enrich_recs[@]}}"; do
-		IFS=$'\034' read -r tag e_rel e_st e_arch e_upd e_cr e_pri e_rsn e_nm e_ttl e_prg e_cmp e_dur e_own e_clm e_unt <<<"$rec"
+		IFS=$'\034' read -r tag e_rel e_st e_arch e_upd e_cr e_pri e_rsn e_nm e_ttl e_prg e_cmp e_dur e_own e_clm <<<"$rec"
 		arch_of["$e_rel"]="${e_arch:-0}"
 		status_of["$e_rel"]="$e_st"
 	done
@@ -2505,13 +2492,6 @@ global_debris_scan() { # <slice> <tasks_dir> <enrich-file> <aging-cutoff> <now>
 		if claim_created_is_expired "${CS_CREATED:-}" "$now"; then
 			printf '%s\034ttl-expired\034%s\034claim sidecar expired past the claim TTL (created %s)\n' "$slice" "$sc_claim" "${CS_CREATED:-}"
 		fi
-	done
-	for rec in "${enrich_recs[@]+${enrich_recs[@]}}"; do
-		IFS=$'\034' read -r tag e_rel e_st e_arch e_upd e_cr e_pri e_rsn e_nm e_ttl e_prg e_cmp e_dur e_own e_clm e_unt <<<"$rec"
-		[[ "$tag" == "F" ]] || continue
-		[[ -n "$e_upd" && "$e_upd" < "$cutoff" ]] || continue
-		(( ${e_unt:-0} > 0 )) || continue
-		printf '%s\034unticked-criteria\034%s\034%d unticked Success Criteria (Updated %s)\n' "$slice" "$e_rel" "${e_unt:-0}" "$e_upd"
 	done
 }
 
@@ -2609,14 +2589,8 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 			while ((getline line < ENVIRON["AWK_DEBRIS_IN"]) > 0) {
 				split(line, tf, sep)
 				d_n++
-				if (tf[2] == "unticked-criteria") {
-					key = tf[1] sep tf[3]
-					nm = (key in ename) ? ename[key] : tf[3]
-				}
-				else {
-					nm = tf[3]
-					sub(/.*\//, "", nm)
-				}
+				nm = tf[3]
+				sub(/.*\//, "", nm)
 				debris_out = debris_out "| " tf[1] " | " tf[2] " | [" mdescape(nm) "](" tf[1] "/" tf[3] ") | " mdescape(tf[4]) " |\n"
 			}
 			close(ENVIRON["AWK_DEBRIS_IN"])
@@ -2958,7 +2932,7 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice] [aging-days]
 			LC_ALL=C sort -o "${rows_t[i]}" "${rows_t[i]}" || return 1
 			global_enrich_scan "$store/$slice" "${files[@]}" >"${enrich_t[i]}" || return 1
 			global_stalled_scan "${slices[i]}" "$store/$slice" "$now" "$now_epoch" >"${stall_t[i]}" || return 1
-			global_debris_scan "${slices[i]}" "$store/$slice" "${enrich_t[i]}" "$aging_cutoff" "$now" >"${debris_t[i]}" || return 1
+			global_debris_scan "${slices[i]}" "$store/$slice" "${enrich_t[i]}" "$now" >"${debris_t[i]}" || return 1
 		fi
 	done
 	global_release_snapshots "${snap_fds[@]+${snap_fds[@]}}"

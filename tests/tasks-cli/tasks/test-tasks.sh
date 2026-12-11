@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1878
+EXPECTED_ASSERTIONS=1877
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -7730,11 +7730,9 @@ glob_clock_t "$glob_store/beta" "2026-05-10 08:00" set "$f_be3" Status=Blocked "
 # thresholds, loud under this section's small TASKS_STUCK_* seams),
 # sidecar debris of every STALE_CLAIM structural class plus a
 # TTL-expired sidecar, an active claim on an aged task (the
-# aging-not-debris case), unticked criteria on an aged task, and the
-# aging threshold-crossing pair (exactly at the cutoff stays quiet, one
-# minute older fires). Aged fixtures tick the scaffold's TODO criterion
-# so the unticked-criteria class stays fixture-explicit; ST-6 keeps its
-# own two boxes.
+# aging-not-debris case), an aged task carrying unticked criteria (the
+# criteria-are-not-debris case), and the aging threshold-crossing pair
+# (exactly at the cutoff stays quiet, one minute older fires).
 glob_stuck_ev() { # <ts> <type> <task-rel> [json-extras...]: append one schema-valid ledger record to delta's events.log
 	local ts="$1" typ="$2" rel="$3" cls="audit" f
 	shift 3
@@ -7784,15 +7782,12 @@ f_st7="$(glob_clock_t "$glob_store/delta" "2026-06-14 12:00" new --id ST-7 --nam
 glob_clock_t "$glob_store/delta" "2026-06-14 12:00" set "$f_st7" Updated="2026-06-01 12:00" >/dev/null
 f_st8="$(glob_clock_t "$glob_store/delta" "2026-06-14 12:30" new --id ST-8 --name "Stuck Eight Crossing" --priority Low)"
 glob_clock_t "$glob_store/delta" "2026-06-14 12:30" set "$f_st8" Updated="2026-06-01 11:59" >/dev/null
-sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_st8"
 f_old1="$(glob_clock_t "$glob_store/delta" "2026-06-14 13:00" new --id OLD-1 --name "Old One Archived" --priority Low)"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_old1"
 glob_clock_t "$glob_store/delta" "2026-06-14 13:30" close "$f_old1" >/dev/null
 glob_clock_t "$glob_store/delta" "2026-06-14 13:30" archive "$f_old1" >/dev/null
 printf 'worker-old1\ngeneration a1b2c3d4e5f60718\ncreated 2026-06-01 09:00\n' >"$glob_store/delta/archive/OLD-1-20260614-1300-old-one-archived.md.claim"
 printf 'worker-ghost\ngeneration 0000000000000000\ncreated 2026-06-01 10:00\n' >"$glob_store/delta/current/GHOST-9-20260614-1400-ghost-sidecar.md.claim"
-sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_al5"
-sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_be3"
 printf 'worker-al5\ngeneration 9e8d7c6b5a4f3e2d\ncreated 2026-06-15 09:00\n' >"$f_al5.claim"
 glob_rc=0
 glob_render_t >/dev/null 2>&1 || glob_rc=$?
@@ -7873,7 +7868,7 @@ assert_contains "the summary high-priority count matches the view" "$glob_parent
 assert_contains "the summary blocked count matches the view" "$glob_parent" "| [Blocked](#blocked) | 2 |"
 assert_contains "the summary stalled count reads zero" "$glob_parent" "| [Stalled](#stalled) | 0 |"
 assert_contains "the summary aging count matches the view" "$glob_parent" "| [Aging](#aging) | 4 |"
-assert_contains "the summary debris count matches the default-render view" "$glob_parent" "| [Unowned debris](#unowned-debris) | 5 |"
+assert_contains "the summary debris count matches the default-render view" "$glob_parent" "| [Unowned debris](#unowned-debris) | 4 |"
 
 section "global dashboard: the stalled signal aggregates H1-H3 and excludes H4"
 # The Stalled view runs the stuck verb's own classification per slice
@@ -7914,18 +7909,17 @@ section "global dashboard: the debris scan and the aging threshold crossing"
 # The debris view lists the doctor's three STALE_CLAIM structural
 # classes plus claim-TTL-expired sidecars on non-terminal tasks (the
 # same claim_created_is_expired arithmetic the claims verbs report),
-# each row naming its class, and unticked Success Criteria on tasks
-# older than the aging threshold; an active claim on an aged task stays
-# Aging's row, and the crossing pair pins the threshold itself (exactly
+# each row naming its class; an active claim on an aged task stays
+# Aging's row, an aged task's unticked criteria stay out of the debris
+# view, and the crossing pair pins the threshold itself (exactly
 # at the cutoff stays quiet, one minute older fires).
 glob_debris_view="$(awk '/^## Unowned debris$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")"
 glob_aging_view="$(awk '/^## Aging$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")"
-assert_contains "the summary debris count matches the view" "$glob_parent" "| [Unowned debris](#unowned-debris) | 5 |"
+assert_contains "the summary debris count matches the view" "$glob_parent" "| [Unowned debris](#unowned-debris) | 4 |"
 assert_contains "the debris view lists the orphan sidecar as no-task-file" "$glob_debris_view" "no-task-file"
 assert_contains "the debris view lists the archived-task class" "$glob_debris_view" "archived-task"
 assert_contains "the debris view lists the terminal-task class" "$glob_debris_view" "terminal-task"
 assert_contains "the debris view lists the ttl-expired class" "$glob_debris_view" "ttl-expired"
-assert_contains "the debris view lists the unticked-criteria class" "$glob_debris_view" "unticked-criteria"
 # The sidecar-class detail cells carry the doctor's shared wording (one
 # classification authority feeds both surfaces, so the debris side pins
 # the doctor's strings and wording drift in either surface fails a pin).
@@ -7933,7 +7927,7 @@ assert_contains "the debris orphan row carries the doctor's shared detail wordin
 assert_contains "the debris archived row carries the doctor's shared detail wording" "$glob_debris_view" "claim sidecar on archived task"
 assert_contains "the debris terminal row carries the doctor's shared detail wording" "$glob_debris_view" "stale claim sidecar on Completed task"
 assert_contains "the orphan-sidecar row links the sidecar itself" "$glob_debris_view" "[GHOST-9-20260614-1400-ghost-sidecar.md.claim](delta/current/GHOST-9-20260614-1400-ghost-sidecar.md.claim)"
-assert_contains "the unticked-criteria row carries the criteria count" "$glob_debris_view" "2 unticked Success Criteria"
+assert_not_contains "the aged task's unticked criteria stay out of the debris view" "$glob_debris_view" "ST-6"
 assert_not_contains "the active claim on the aged task is not debris" "$glob_debris_view" "AL-5"
 assert_contains "the crossing fixture lists under Aging" "$glob_aging_view" "ST-8"
 assert_not_contains "the exact-cutoff fixture stays out of the Aging view" "$glob_aging_view" "ST-7"
@@ -7948,14 +7942,14 @@ glob_rc=0
 glob_sig_json="$(glob_sig_t dashboard --global --json 2>/dev/null)" || glob_rc=$?
 if ((glob_rc == 0)); then ok "the signal-env JSON read exits 0"; else bad "the signal-env JSON read exits 0"; fi
 glob_signal_state="$(printf '%s\n' "$glob_sig_json" | python3 -c 'import json, sys; s = json.load(sys.stdin)["signals"]; print(" ".join("%s=%d/%d" % (k, s[k]["count"], len(s[k]["rows"])) for k in ("high_priority_not_started", "blocked", "stalled", "aging", "unowned_debris")))' 2>/dev/null)"
-assert_eq "every JSON signal's count equals its rows length" "high_priority_not_started=2/2 blocked=2/2 stalled=3/3 aging=4/4 unowned_debris=5/5" "$glob_signal_state"
+assert_eq "every JSON signal's count equals its rows length" "high_priority_not_started=2/2 blocked=2/2 stalled=3/3 aging=4/4 unowned_debris=4/4" "$glob_signal_state"
 assert_contains "the JSON stalled rows carry the flag field" "$glob_sig_json" '"flag":"H1 current/ST-1'
 assert_contains "the JSON stalled rows carry the evidence field" "$glob_sig_json" '"evidence":"entries at'
 glob_st1_json="$(grep -oP '\{"id":"ST-1"[^}]*\}' <<<"$glob_sig_json" | head -1)"
 assert_contains "the JSON stalled row closes with its project attribution" "$glob_st1_json" '"project":"delta"}'
 assert_contains "the JSON debris rows carry the class and detail" "$glob_sig_json" '"class":"no-task-file"'
 assert_contains "the JSON stalled count matches the view" "$glob_sig_json" '"stalled":{"count":3'
-assert_contains "the JSON debris count matches the view" "$glob_sig_json" '"unowned_debris":{"count":5'
+assert_contains "the JSON debris count matches the view" "$glob_sig_json" '"unowned_debris":{"count":4'
 
 section "global dashboard: the stalled and claim-TTL seams move the signals"
 # The global render honors the same TASKS_STUCK_* seams (raised floors
@@ -7979,7 +7973,7 @@ if ((glob_rc == 0)); then ok "the one-minute-TTL render exits 0"; else bad "the 
 glob_ttl_parent="$(cat "$glob_store/dashboard.md")"
 assert_contains "the one-minute TTL quiets the claim-window flags" "$glob_ttl_parent" "| [Stalled](#stalled) | 1 |"
 assert_contains "the one-minute TTL keeps the ledger-driven flag" "$(awk '/^## Stalled$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")" "H3 current/ST-3"
-assert_contains "the one-minute TTL moves every fixture claim into the debris view" "$glob_ttl_parent" "| [Unowned debris](#unowned-debris) | 8 |"
+assert_contains "the one-minute TTL moves every fixture claim into the debris view" "$glob_ttl_parent" "| [Unowned debris](#unowned-debris) | 7 |"
 assert_contains "the aged task's expired claim lists as ttl-expired debris" "$(awk '/^## Unowned debris$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")" "| alpha | ttl-expired | [AL-5-20260501-0900-alpha-aged-task.md.claim]"
 
 section "global dashboard: idempotency under the pinned clock"
@@ -8662,8 +8656,8 @@ section "doctor: the store-root parent divergence check"
 # clock, and every doctor clock below names its relation to that write
 # clock. The PA-2 fixture (Updated 2026-06-10 09:00) is the crossing
 # probe: a doctor clock of 2026-06-25 12:00 puts the 14-day cutoff at
-# 2026-06-11 12:00, moving PA-2 into the aging and debris views while
-# the standing parent still shows them without it.
+# 2026-06-11 12:00, moving PA-2 into the aging view while
+# the standing parent still shows it without it.
 pdiv_root="$(mktemp -d)"
 pdiv_devroot="$pdiv_root/dev"
 pdiv_store="$pdiv_devroot/tasks"
