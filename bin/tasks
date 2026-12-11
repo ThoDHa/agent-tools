@@ -715,8 +715,8 @@ readonly AGING_DAYS_DEFAULT=14
 # budget for the default read; the ceiling is the enforced bound over
 # elidable content. Restriction-bearing content is exempt from every
 # bound: the header block, the Restrictions line, open and superseded
-# Success Criteria lines, and open dependency lines survive every ceiling
-# and override untouched. When assembly exceeds the ceiling a fixed
+# Success Criteria lines, and open dependency and linked-member lines
+# survive every ceiling and override untouched. When assembly exceeds the ceiling a fixed
 # truncation order runs, and it degrades instead of ending: drop deeper
 # Work Log entries oldest first but never past the entry floor (the
 # newest entry always survives, capped), then decision titles to
@@ -1288,8 +1288,9 @@ Commands:
                                        collapsed to a count, decision titles
                                        and dates, the latest N Work Log entries
                                        (each capped at 512 bytes), the last K
-                                       report digest lines, and open dependency
-                                       lines. Bounds are CLI-owned constants:
+                                       report digest lines, open dependency
+                                       lines, and the linked members. Bounds
+                                       are CLI-owned constants:
                                        4 KB target, 8 KB ceiling over elidable
                                        content (restriction-bearing content is
                                        exempt and survives every bound); when
@@ -1335,17 +1336,21 @@ Commands:
                                        hygiene, commit reachability); exits 1 on hard
                                        findings. --verbose lists every advisory.
   doctor [--dir DIR] [--project NAME] [--json] [--all]
-                                       Read-only diagnostics for the nine stable problem-code
+                                       Read-only diagnostics for the eleven stable problem-code
                                        classes (DUPLICATE_ID, FILE_NAMING, STATUS_REASON,
-                                       STALE_CLAIM, MISSING_DEP, DEP_CYCLE, DEAD_REPORT_LINK,
-                                       DASHBOARD_DIVERGENCE, PARENT_DIVERGENCE), grandfathered
-                                       to fire only on the live working set; PARENT_DIVERGENCE
-                                       fires only on store-slice invocations, comparing the
-                                       store-root parent against a fresh global assembly
-                                       ('tasks render --global' repairs it); --all also lists
-                                       the findings grandfathered away under a GRANDFATHERED
-                                       marker with their own count; always exits 0 (lint
-                                       enforces).
+                                       STALE_CLAIM, MISSING_DEP, DEP_CYCLE, MISSING_MEMBER,
+                                       LINK_ASYMMETRY, DEAD_REPORT_LINK, DASHBOARD_DIVERGENCE,
+                                       PARENT_DIVERGENCE), grandfathered to fire only on the
+                                       live working set; MISSING_MEMBER mirrors MISSING_DEP's
+                                       grandfathering (Ready/Triage declaring files are
+                                       grandfathered) and LINK_ASYMMETRY stays ungrandfathered
+                                       (a far side that does not name back is a defect at any
+                                       lane); PARENT_DIVERGENCE fires only on store-slice
+                                       invocations, comparing the store-root parent against a
+                                       fresh global assembly ('tasks render --global' repairs
+                                       it); --all also lists the findings grandfathered away
+                                       under a GRANDFATHERED marker with their own count;
+                                       always exits 0 (lint enforces).
   frontier [--dir DIR] [--project NAME] [--json]
                                        Read-only dependency-ready frontier and graph over the
                                        shared dependency-token scan: a live Ready task whose
@@ -1358,9 +1363,15 @@ Commands:
                                        resolve by header status; self-deps are ignored;
                                        live-cycle membership surfaces in cycle without
                                        gating Runnable (the doctor's DEP_CYCLE stays the
-                                       repair arm). The human view lists the runnable and
-                                       open rows; --json emits the schema_version 1 payload
-                                       (tasks plus the from->to dep edges).
+                                       repair arm). Linked members render per task as
+                                       linked: project/ID (status) in the notes and an
+                                       additive linked array in the payload without gating
+                                       Runnable (links gate closure, not starting; an
+                                       unresolvable token reports resolved:false); the
+                                       edges array stays dependency-only. The human view
+                                       lists the runnable and open rows; --json emits the
+                                       schema_version 1 payload (tasks plus the from->to
+                                       dep edges).
   stuck [--dir DIR] [--project NAME] [--logged-events N] [--stall-minutes N]
         [--repeat-identical N] [--unchanged-failure N]
         [--h3-horizon-minutes N] [--token-budget N]
@@ -2574,6 +2585,145 @@ global_debris_scan() { # <slice> <tasks_dir> <enrich-file> <now>
 	done
 }
 
+# The link-candidates scan for one slice: the store's one link grammar
+# (closure_gate_scan's L records through the link_tokens projection)
+# over the files a cheap prefilter names. The prefilter (the literal
+# **Linked:** byte string must appear somewhere in the file) is a sound
+# necessary condition for L records - the grammar binds only that field
+# shape - so an unlinked slice pays one grep and no grammar forks, and
+# a linked file pays the one scan every consumer shares; a Work-Log
+# prose citation passing the prefilter yields no records, the scan's
+# before-the-Work-Log scoping deciding, never the prefilter. Emits one
+# "<slice><US><rel><US><token>" record per declared token; the caller
+# merges the per-slice streams the way it merges the stalled and debris
+# streams. A file enumerated but moved or removed before the read drops
+# out of the hit list (grep's per-file failure stays suppressed; the
+# existence check is the enrich pass's own contract).
+global_link_scan() { # <slice> <tasks_dir> <files...>
+	local slice="$1" tasks_dir="$2"; shift 2
+	local -a hits=()
+	local f rel
+	(($# > 0)) || return 0
+	while IFS= read -r f; do
+		if [[ -n "$f" && -e "$f" ]]; then hits+=("$f"); fi
+	done < <(grep -l -F -- '**Linked:**' "${@/#/$tasks_dir/}" 2>/dev/null)
+	((${#hits[@]} > 0)) || return 0
+	for f in "${hits[@]}"; do
+		rel="$f"
+		[[ "$rel" == "$tasks_dir/"* ]] && rel="${rel#"$tasks_dir/"}"
+		while IFS= read -r rec; do
+			printf '%s\034%s\034%s\n' "$slice" "$rel" "$rec"
+		done < <(link_tokens "$f")
+	done
+	return 0
+}
+
+# Compute the pending link sets from the merged link-candidate stream
+# and the slices' enrichment records: the undirected connected
+# components of the declared edges (the symmetric closure; chains
+# compose transitively for the view), pending while any member is
+# non-terminal by header status - archived members resolve by their
+# record's status, and an unknown member (a token naming no board file)
+# carries no terminality evidence, so it keeps its set pending and the
+# residue stays visible. Self-link tokens stay inert (the gate's own
+# rule); member identity is the grammar's project/ID key, so a set is
+# the component of the tokens the fields declare, whatever board each
+# member's file lives on. Sets are pending-only: a fully terminal set
+# emits nothing, and the count is the number of pending sets. Emits one
+# "<set><US><project><US><id><US><name><US><rel><US><status><US><unknown>"
+# row per member, sets ordered by their smallest member key (LC_ALL=C,
+# the union-by-smaller-root discipline making every component's root
+# that key), members ordered within the set, set ordinals from that
+# order. Status and name ride the enrich records (one map lookup, no
+# new reads); an unknown member renders its full token as the name
+# field with empty rel and status and unknown=1. Rows print on stdout;
+# the caller owns the redirect (the sibling scans' contract).
+global_link_sets() { # <link-all-file> <spec-file>
+	local links="$1" spec="$2"
+	local spec_row slice enrich_file rec d_slice d_rel d_id tok a b b_proj b_id ra rb r r_dir r_proj r_id key root st ordinal _tag e_rel e_st _a _b _c _d _e e_nm _rest _rows_t
+	local -a spec_rows=() link_rows=() members=() roots=()
+	local -A st_of=() nm_of=() rel_of=() lset_parent=() lset_members=() pending_root=()
+	[[ -s "$links" ]] || return 0
+	# The enrich maps: one record per store file (archive included),
+	# keyed by the grammar's project/ID identity - the same identity the
+	# link tokens name, so a member's status, name, and parent-relative
+	# rel resolve by lookup, never a new read.
+	mapfile -t spec_rows <"$spec"
+	for spec_row in "${spec_rows[@]}"; do
+		IFS=$'\t' read -r slice _rows_t enrich_file <<<"$spec_row"
+		[[ -s "$enrich_file" ]] || continue
+		while IFS= read -r rec; do
+			IFS=$'\034' read -r _tag e_rel e_st _a _b _c _d _e e_nm _rest <<<"$rec"
+			d_id="$(task_id_of_basename "${e_rel##*/}")"
+			[[ -n "$d_id" ]] || continue
+			key="$slice/$d_id"
+			st_of["$key"]="$e_st"
+			nm_of["$key"]="$e_nm"
+			rel_of["$key"]="$slice/$e_rel"
+		done <"$enrich_file"
+	done
+	# The edges: each declared token resolves through the gate's own
+	# resolver; a resolution lands as the member's project/ID key with
+	# its parent-relative rel recorded, a non-resolution as the token
+	# itself (the unknown-member marker). Union by the smaller root
+	# keeps every component's root its lexicographically smallest member
+	# key, so the roots' sort is the sets' order.
+	mapfile -t link_rows <"$links"
+	for rec in "${link_rows[@]}"; do
+		IFS=$'\034' read -r d_slice d_rel tok <<<"$rec"
+		d_id="$(task_id_of_basename "${d_rel##*/}")"
+		[[ -n "$d_id" ]] || continue
+		a="$d_slice/$d_id"
+		[[ "$tok" != "$a" ]] || continue
+		[[ -n "${lset_parent[$a]+x}" ]] || lset_parent["$a"]="$a"
+		b_proj="${tok%%/*}"; b_id="${tok#*/}"
+		r="$(link_token_file "$b_proj" "$b_id")"
+		if [[ -n "$r" ]]; then
+			r_dir="${r%/*}"
+			r_proj="${r_dir%/*}"; r_proj="${r_proj##*/}"
+			r_id="$(task_id_of_basename "${r##*/}")"
+			b="$r_proj/$r_id"
+			[[ -n "${rel_of[$b]+x}" ]] || rel_of["$b"]="${r#"$TASKS_DEV_ROOT/tasks/"}"
+		else
+			b="$tok"
+		fi
+		[[ -n "${lset_parent[$b]+x}" ]] || lset_parent["$b"]="$b"
+		ra="$a"; while [[ "${lset_parent[$ra]}" != "$ra" ]]; do ra="${lset_parent[$ra]}"; done
+		rb="$b"; while [[ "${lset_parent[$rb]}" != "$rb" ]]; do rb="${lset_parent[$rb]}"; done
+		[[ "$ra" == "$rb" ]] || { if [[ "$ra" < "$rb" ]]; then lset_parent["$rb"]="$ra"; else lset_parent["$ra"]="$rb"; fi; }
+	done
+	# The members per root and each root's pending verdict.
+	for key in "${!lset_parent[@]}"; do
+		root="$key"
+		while [[ "${lset_parent[$root]}" != "$root" ]]; do root="${lset_parent[$root]}"; done
+		lset_members["$root"]+="$key"$'\n'
+		if [[ -n "${rel_of[$key]+x}" ]]; then
+			st="${st_of[$key]:-}"
+			is_terminal_status "$st" || pending_root["$root"]=1
+		else
+			pending_root["$root"]=1
+		fi
+	done
+	((${#pending_root[@]} > 0)) || return 0
+	mapfile -t roots < <(printf '%s\n' "${!pending_root[@]}" | LC_ALL=C sort)
+	ordinal=0
+	for root in "${roots[@]}"; do
+		[[ -n "$root" ]] || continue
+		((ordinal += 1))
+		mapfile -t members <<<"${lset_members[$root]}"
+		mapfile -t members < <(printf '%s\n' "${members[@]}" | LC_ALL=C sort)
+		for key in "${members[@]}"; do
+			[[ -n "$key" ]] || continue
+			if [[ -n "${rel_of[$key]+x}" ]]; then
+				printf '%s\034%s\034%s\034%s\034%s\034%s\0340\n' "$ordinal" "${key%%/*}" "${key#*/}" "${nm_of[$key]:-}" "${rel_of[$key]}" "${st_of[$key]:-}"
+			else
+				printf '%s\034%s\034%s\034%s\034\034\0341\n' "$ordinal" "${key%%/*}" "${key#*/}" "$key"
+			fi
+		done
+	done
+	return 0
+}
+
 # Compose the parent document: the title and provenance note, the
 # summary header (the five signal counts, each linking its view anchor,
 # plus the per-project index — each project's name linking its own
@@ -2585,11 +2735,16 @@ global_debris_scan() { # <slice> <tasks_dir> <enrich-file> <now>
 # footer. Inputs: the spec file (one slice, rows-file, enrich-file line
 # per slice, tab-separated), the shared tagged-subsets file
 # (kind SORT_SEP slice SORT_SEP rel SORT_SEP row), and the sorted aging,
-# Blocked-view, stalled, and debris candidate files.
-global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> <stalled-sorted> <debris-sorted> <outfile>
+# Blocked-view, stalled, debris, and pending-link-set candidate files.
+# The pending-link-set stream renders twice under one nonzero condition:
+# the reserved Summary row and the Pending link sets view (the parent's
+# sixth task view, after Unowned debris); with an empty stream both stay
+# out and the document is byte-identical to the standing shape.
+global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> <stalled-sorted> <debris-sorted> <sets-file> <outfile>
 	AWK_SPEC="$1" AWK_SUBSETS="$2" AWK_AGING_IN="$3" AWK_BLOCKED_IN="$4" \
 		AWK_STALLED_IN="$5" AWK_DEBRIS_IN="$6" \
-		AWK_OUT="$7" \
+		AWK_SETS_IN="$7" \
+		AWK_OUT="$8" \
 		AWK_NA="$NA" \
 		AWK_DASH="$DASHBOARD_NAME" \
 		AWK_TH_HIGH="$(lane_table_header 1)" \
@@ -2607,6 +2762,8 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 			close(ENVIRON["AWK_SPEC"])
 			newest = ""
 			pending_link_sets = 0
+			pl_sets = 0
+			pl_out = ""
 		}
 		function projrow(s, r) {
 			if (index(r, "| ") != 1) return r
@@ -2673,6 +2830,17 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 				debris_out = debris_out "| " tf[1] " | " tf[2] " | [" mdescape(nm) "](" tf[1] "/" tf[3] ") | " mdescape(tf[4]) " |\n"
 			}
 			close(ENVIRON["AWK_DEBRIS_IN"])
+			while ((getline line < ENVIRON["AWK_SETS_IN"]) > 0) {
+				split(line, lf, sep)
+				if (lf[1] + 0 > pl_sets) pl_sets = lf[1] + 0
+				if (lf[7] == "1") {
+					pl_out = pl_out "| " lf[1] " | " lf[2] " | " mdescape(lf[4]) " | unknown member |\n"
+				} else {
+					pl_out = pl_out "| " lf[1] " | " lf[2] " | [" mdescape(lf[4]) "](" lf[5] ") | " mdescape((lf[6] == "") ? na : lf[6]) " |\n"
+				}
+			}
+			close(ENVIRON["AWK_SETS_IN"])
+			pending_link_sets = pl_sets
 			out = ENVIRON["AWK_OUT"]
 			printf "%s", "# Global Task Dashboard\n\n" > out
 			printf "%s", "*Aggregated attention view over every project slice in this store. Auto-generated by `tasks render --global`; do not edit by hand.*\n\n" > out
@@ -2703,6 +2871,11 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 			printf "%s", "\n## Unowned debris\n\n" > out
 			printf "%s", "| Project | Class | Item | Detail |\n|----------|-------|------|--------|\n" > out
 			printf "%s", debris_out > out
+			if (pending_link_sets > 0) {
+				printf "%s", "\n## Pending link sets\n\n" > out
+				printf "%s", "| Set | Project | Member | Status |\n|-----|---------|--------|--------|\n" > out
+				printf "%s", pl_out > out
+			}
 			printf "\n---\n\n*Last updated: %s*\n", (newest == "" ? na : newest) > out
 		}
 	' /dev/null
@@ -2728,10 +2901,14 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 # view carries), and the Unowned debris rows are
 # project/class/item/detail records (a sidecar with no task file has no
 # task row to borrow), every row closing with its project attribution.
-global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> <stalled-sorted> <debris-sorted> <outfile> <generated-stamp>
+# The pending_link_sets signal member joins under the same nonzero
+# condition the human Summary row and view render under (count plus one
+# member row per set member), so the two envelopes' conditions stay
+# identical and either landing order composes.
+global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> <stalled-sorted> <debris-sorted> <sets-file> <outfile> <generated-stamp>
 	AWK_SPEC="$1" AWK_SUBSETS="$2" AWK_AGING_IN="$3" AWK_BLOCKED_IN="$4" \
 		AWK_STALLED_IN="$5" AWK_DEBRIS_IN="$6" \
-		AWK_OUT="$7" AWK_GENERATED="$8" AWK_SCHEMA_VERSION="$SCHEMA_VERSION" \
+		AWK_SETS_IN="$7" AWK_OUT="$8" AWK_GENERATED="$9" AWK_SCHEMA_VERSION="$SCHEMA_VERSION" \
 		AWK_NA="$NA" AWK_DEFAULT_PRIORITY="$DEFAULT_PRIORITY" \
 		AWK_CURRENT_DIR="$CURRENT_DIR" AWK_ARCHIVE_DIR="$ARCHIVE_DIR" \
 		AWK_DASH="$DASHBOARD_NAME" \
@@ -2756,6 +2933,8 @@ global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sor
 				efile[ns] = sf[3]
 			}
 			close(ENVIRON["AWK_SPEC"])
+			pl_sets = 0
+			pl_rows = ""
 			for (si = 1; si <= ns; si++) {
 				while ((getline line < efile[si]) > 0) {
 					split(line, rf, sep)
@@ -2852,9 +3031,19 @@ global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sor
 				d_n++
 			}
 			close(ENVIRON["AWK_DEBRIS_IN"])
+			while ((getline line < ENVIRON["AWK_SETS_IN"]) > 0) {
+				split(line, lf, sep)
+				if (lf[1] + 0 > pl_sets) pl_sets = lf[1] + 0
+				rj = "{\"set\":" (lf[1] + 0) ",\"project\":" jq(lf[2]) ",\"id\":" jq(lf[3]) ",\"name\":" jq(lf[4])
+				rj = rj ",\"member\":" jq((lf[7] == "1") ? lf[4] : lf[5]) ",\"status\":" jq(lf[6]) ",\"unknown\":" ((lf[7] == "1") ? "true" : "false") "}"
+				pl_rows = pl_rows ((pl_rows == "") ? "" : ",") rj
+			}
+			close(ENVIRON["AWK_SETS_IN"])
 			printf "%s", "\"stalled\":{\"count\":" s_n ",\"rows\":[" s_all "]}," > out
 			printf "%s", "\"aging\":{\"count\":" a_n ",\"rows\":[" a_all "]}," > out
-			printf "%s", "\"unowned_debris\":{\"count\":" d_n ",\"rows\":[" d_all "]}}}" > out
+			printf "%s", "\"unowned_debris\":{\"count\":" d_n ",\"rows\":[" d_all "]}" > out
+			if (pl_sets > 0) printf "%s", ",\"pending_link_sets\":{\"count\":" pl_sets ",\"rows\":[" pl_rows "]}" > out
+			printf "%s", "}}" > out
 			printf "%s", "\n" > out
 		}
 	' /dev/null
@@ -2882,9 +3071,9 @@ global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sor
 # caller's per-slice temp files; every fallible step returns non-zero
 # so the parent's wait maps the job's status to the serialized loop's
 # abort contract.
-global_slice_pass() { # <store> <slice> <held> <held-lock-id> <now> <now-epoch> <rows-file> <enrich-file> <stall-file> <debris-file>
+global_slice_pass() { # <store> <slice> <held> <held-lock-id> <now> <now-epoch> <rows-file> <enrich-file> <stall-file> <debris-file> <link-file>
 	local store="$1" slice="$2" held="$3" held_lock_id="$4" now="$5" now_epoch="$6"
-	local rows_file="$7" enrich_file="$8" stall_file="$9" debris_file="${10}"
+	local rows_file="$7" enrich_file="$8" stall_file="$9" debris_file="${10}" link_file="${11}"
 	local slice_lock_id fd
 	slice_lock_id="$(stat -c '%d:%i' "$store/$slice/$LOCK_NAME" 2>/dev/null)" || slice_lock_id=""
 	if [[ -n "$held_lock_id" && "$slice_lock_id" == "$held_lock_id" ]]; then
@@ -2919,6 +3108,7 @@ global_slice_pass() { # <store> <slice> <held> <held-lock-id> <now> <now-epoch> 
 		global_enrich_scan "$store/$slice" "${files[@]}" >"$enrich_file" || return 1
 		global_stalled_scan "$slice" "$store/$slice" "$now" "$now_epoch" >"$stall_file" || return 1
 		global_debris_scan "$slice" "$store/$slice" "$enrich_file" "$now" >"$debris_file" || return 1
+		global_link_scan "$slice" "$store/$slice" "${files[@]}" >"$link_file" || return 1
 	fi
 }
 
@@ -2989,19 +3179,21 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice] [aging-days]
 	if [[ -n "$held" ]]; then
 		held_lock_id="$(stat -c '%d:%i' "$store/$held/$LOCK_NAME" 2>/dev/null)" || held_lock_id=""
 	fi
-	local -a rows_t=() enrich_t=() stall_t=() debris_t=()
-	local rows_file enrich_file stall_file debris_file
+	local -a rows_t=() enrich_t=() stall_t=() debris_t=() link_t=()
+	local rows_file enrich_file stall_file debris_file link_file
 	for slice in "${slices[@]+${slices[@]}}"; do
 		rows_file="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 		enrich_file="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 		stall_file="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 		debris_file="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
+		link_file="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 		rows_t+=("$rows_file")
 		enrich_t+=("$enrich_file")
 		stall_t+=("$stall_file")
 		debris_t+=("$debris_file")
+		link_t+=("$link_file")
 	done
-	local spec_t subsets_t aging_t blocked_t stalled_t debris_all_t stall_raw_t
+	local spec_t subsets_t aging_t blocked_t stalled_t debris_all_t stall_raw_t link_all_t sets_t
 	spec_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 	subsets_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 	aging_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
@@ -3009,8 +3201,10 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice] [aging-days]
 	stalled_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 	debris_all_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 	stall_raw_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
-	local -a temps=("$out" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$stall_raw_t")
-	temps+=("${rows_t[@]+${rows_t[@]}}" "${enrich_t[@]+${enrich_t[@]}}" "${stall_t[@]+${stall_t[@]}}" "${debris_t[@]+${debris_t[@]}}")
+	link_all_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
+	sets_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
+	local -a temps=("$out" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$stall_raw_t" "$link_all_t" "$sets_t")
+	temps+=("${rows_t[@]+${rows_t[@]}}" "${enrich_t[@]+${enrich_t[@]}}" "${stall_t[@]+${stall_t[@]}}" "${debris_t[@]+${debris_t[@]}}" "${link_t[@]+${link_t[@]}}")
 	if [[ -n "$json_out" ]]; then temps+=("$json_out"); fi
 	arm_tmp_cleanup_trap "${temps[@]}"
 	: >"$spec_t"
@@ -3044,7 +3238,7 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice] [aging-days]
 	local -a job_pids=()
 	for ((i = 0; i < ${#slices[@]}; i++)); do
 		global_slice_pass "$store" "${slices[i]}" "$held" "$held_lock_id" "$now" "$now_epoch" \
-			"${rows_t[i]}" "${enrich_t[i]}" "${stall_t[i]}" "${debris_t[i]}" &
+			"${rows_t[i]}" "${enrich_t[i]}" "${stall_t[i]}" "${debris_t[i]}" "${link_t[i]}" &
 		job_pids+=("$!")
 	done
 	# wait collects every job's exit status before any abort: a failed
@@ -3090,16 +3284,25 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice] [aging-days]
 	: >"$debris_all_t"
 	if ((${#slices[@]} > 0)); then cat "${debris_t[@]}" >"$debris_all_t"; fi
 	LC_ALL=C sort -o "$debris_all_t" "$debris_all_t" || return 1
+	# The link sets: the per-slice candidate streams merge and sort the
+	# same way, then one pass computes the pending components against
+	# the enrich records (the empty stream short-circuits to an empty
+	# sets file, so the composers' nonzero condition stays byte-
+	# identically quiet).
+	: >"$link_all_t"
+	if ((${#slices[@]} > 0)); then cat "${link_t[@]}" >"$link_all_t"; fi
+	LC_ALL=C sort -o "$link_all_t" "$link_all_t" || return 1
+	global_link_sets "$link_all_t" "$spec_t" >"$sets_t" || return 1
 	# The JSON mode swaps the composer: the envelope reads the same
 	# intermediates (spec, tagged subsets, sorted aging and Blocked
 	# candidates) the human document does, so the two forms can never
 	# drift on selection or order; the human outfile stays untouched.
 	if [[ -n "$json_out" ]]; then
-		global_json_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$json_out" "$(now)" || return 1
+		global_json_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$sets_t" "$json_out" "$(now)" || return 1
 	else
-		global_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$out" || return 1
+		global_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$sets_t" "$out" || return 1
 	fi
-	rm -f -- "${rows_t[@]+${rows_t[@]}}" "${enrich_t[@]+${enrich_t[@]}}" "${stall_t[@]+${stall_t[@]}}" "${debris_t[@]+${debris_t[@]}}" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$stall_raw_t"
+	rm -f -- "${rows_t[@]+${rows_t[@]}}" "${enrich_t[@]+${enrich_t[@]}}" "${stall_t[@]+${stall_t[@]}}" "${debris_t[@]+${debris_t[@]}}" "${link_t[@]+${link_t[@]}}" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$stall_raw_t" "$link_all_t" "$sets_t"
 }
 
 # The write path behind `tasks render --global`: validate the store,
@@ -5052,6 +5255,19 @@ board_project_name() { # <tasks_dir>
 	printf '%s\n' "$rel"
 }
 
+# Whether one task file's Linked surface names a given project/TASK-ID
+# token: the bounded far-side read behind the doctor's LINK_ASYMMETRY
+# class (one pass of the shared scan per far-side file, membership
+# only, no recursion), mirroring the PARENT_DIVERGENCE precedent of a
+# doctor read that reaches beyond the invocation's board.
+link_names_token() { # <file> <token>
+	local tag rec
+	while IFS=$'\t' read -r tag rec; do
+		[[ "$tag" == "L" && "$rec" == "$2" ]] && return 0
+	done < <(closure_gate_scan "$1")
+	return 1
+}
+
 # The superseded-criteria fragment of a closure note: "<n> superseded
 # Success Criteria: <text>; <text>" from the gate scan's S records (file
 # order), empty when the file carries none. A ~-marked criterion counts
@@ -6572,7 +6788,7 @@ doctor_dependency_cycles() { # <succ-array-name>
 	done
 }
 
-# Read-only board doctor: the nine stable problem-code classes as pure
+# Read-only board doctor: the eleven stable problem-code classes as pure
 # diagnostics. Always exits 0; lint stays the enforcement arm. The classes
 # the task protocol pins by name:
 #
@@ -6593,6 +6809,15 @@ doctor_dependency_cycles() { # <succ-array-name>
 #                       declaring future children are grandfathered)
 #   DEP_CYCLE           a dependency cycle with at least one live member
 #                       (all-archived cycles are grandfathered)
+#   MISSING_MEMBER      a link token (project/TASK-ID) on the Linked
+#                       surface of a live In Progress or Blocked task
+#                       that names no board file on the named project
+#                       (the MISSING_DEP mirror: Ready/Triage declaring
+#                       files are grandfathered)
+#   LINK_ASYMMETRY      a declared link edge whose far side resolves but
+#                       does not name the declarer back (ungated edge;
+#                       ungrandfathered: the defect leaves the set
+#                       half-declared at every lane)
 #   DEAD_REPORT_LINK    a ../reports/ link (markdown or criteria evidence
 #                       tag) on a live task whose target is missing
 #                       (archived files are grandfathered)
@@ -6631,7 +6856,7 @@ cmd_doctor() {
 
 	local -a problems=() # "code\tfile\tdetail" records, sorted before emission
 	local -a gf_problems=() # the grandfathered equivalents, emitted only under --all
-	local -a DOCTOR_CODES=(DUPLICATE_ID FILE_NAMING STATUS_REASON STALE_CLAIM MISSING_DEP DEP_CYCLE DEAD_REPORT_LINK DASHBOARD_DIVERGENCE PARENT_DIVERGENCE)
+	local -a DOCTOR_CODES=(DUPLICATE_ID FILE_NAMING STATUS_REASON STALE_CLAIM MISSING_DEP DEP_CYCLE MISSING_MEMBER LINK_ASYMMETRY DEAD_REPORT_LINK DASHBOARD_DIVERGENCE PARENT_DIVERGENCE)
 
 	local -a files=()
 	board_files "$tasks_dir" files
@@ -6671,12 +6896,23 @@ cmd_doctor() {
 		[[ -n "$bid" ]] && id_rels_of["$bid"]+="$rel "
 	done
 
-	# ---- pass 3: dependency tokens (dedicated surfaces), missing deps, edges
+	# ---- pass 3: dependency and link tokens (dedicated surfaces), missing
+	# deps and members, edges, asymmetric links. One pass of the shared
+	# scan per file feeds both projections (the I records the dependency
+	# consumers share, the L records the link consumers share), so the
+	# doctor pays one grammar fork per file and cannot drift between the
+	# two token classes.
 	local -A tokens_of succ_of
-	local own tok
+	local own tok own_proj ltok_s ltok l_proj l_id l_found
+	own_proj="$(board_project_name "$tasks_dir")"
 	for rel in "${sorted_files[@]}"; do
-		local -a toks=()
-		mapfile -t toks < <(dependency_tokens "$tasks_dir/$rel")
+		local -a toks=() ltoks=()
+		while IFS=$'\t' read -r tag rec; do
+			case "$tag" in
+				I) toks+=("$rec") ;;
+				L) ltoks+=("$rec") ;;
+			esac
+		done < <(closure_gate_scan "$tasks_dir/$rel")
 		((${#toks[@]} > 0)) && tokens_of["$rel"]="$(printf '%s\n' "${toks[@]}" | LC_ALL=C sort -u | tr '\n' ' ')"
 		own="$(task_id_of_basename "${rel##*/}")"
 		st="${status_of[$rel]:-}"; arch="${arch_of[$rel]:-0}"
@@ -6691,6 +6927,35 @@ cmd_doctor() {
 				continue
 			fi
 			[[ -n "$own" ]] && succ_of["$own"]+="$tok "
+		done
+		# The link classes. MISSING_MEMBER mirrors MISSING_DEP's shape and
+		# grandfathering: the declaring file's own lane decides, an
+		# unresolvable token on live In Progress/Blocked work fires, and a
+		# Ready/Triage declarer is grandfathered (--all surfaces it).
+		# LINK_ASYMMETRY is ungrandfathered: a resolved far side that does
+		# not name the declarer back leaves the declared edge ungated at
+		# every lane, so the defect fires wherever the declaring file
+		# sits. Self-link tokens stay inert (the gate's own rule); on a
+		# non-slice board the declarer has no project identity, so the
+		# asymmetry seek (which needs the declarer's own token to look
+		# for) stays out while MISSING_MEMBER still fires.
+		ltok_s=""
+		((${#ltoks[@]} > 0)) && ltok_s="$(printf '%s\n' "${ltoks[@]}" | LC_ALL=C sort -u | tr '\n' ' ')"
+		for ltok in $ltok_s; do
+			l_proj="${ltok%%/*}"; l_id="${ltok#*/}"
+			[[ "$l_proj" != "$own_proj" || "$l_id" != "$own" ]] || continue
+			l_found="$(link_token_file "$l_proj" "$l_id")"
+			if [[ -z "$l_found" ]]; then
+				if [[ "$arch" == "0" && ( "$st" == "$STATUS_IN_PROGRESS" || "$st" == "$STATUS_BLOCKED" ) ]]; then
+					problems+=("MISSING_MEMBER"$'\t'"$rel"$'\t'"link token '$ltok' names no board file")
+				else
+					gf_problems+=("MISSING_MEMBER"$'\t'"$rel"$'\t'"link token '$ltok' names no board file")
+				fi
+				continue
+			fi
+			if [[ -n "$own_proj" && -n "$own" ]] && ! link_names_token "$l_found" "$own_proj/$own"; then
+				problems+=("LINK_ASYMMETRY"$'\t'"$rel"$'\t'"link token '$ltok' does not name $own_proj/$own back")
+			fi
 		done
 	done
 
@@ -6927,6 +7192,13 @@ cmd_doctor() {
 #     non-terminal, and a mixed cycle with a terminal member is exactly
 #     the case where the member's own deps are satisfied; the doctor's
 #     DEP_CYCLE stays the repair arm.
+#   - Linked members are read-side only: every declared token resolves
+#     through the gate's own store-root resolver and reports project, id,
+#     status, and a resolved flag in the additive per-task linked array
+#     (linked: project/ID (status) beside waiting/unknown in the notes),
+#     and the Runnable derivation never reads it - links gate closure,
+#     not starting. Self-link tokens stay inert (the gate's own rule);
+#     a token naming no board file reports resolved:false.
 # Nodes are all board files (archived included, lane-derived like the
 # list projection); edges run dependent -> dependency, mirroring the
 # doctor's successor map. A file whose basename yields no Task ID keeps
@@ -6975,9 +7247,10 @@ cmd_frontier() {
 	done
 
 	# ---- pass 2: ID map, token classification, and edges over the shared scan
-	local -A id_rels_of unknown_of unmet_of
+	local -A id_rels_of unknown_of unmet_of linked_json_of linked_notes_of
 	local -a succ_edges=()
-	local base bid own tok trel satisfied
+	local base bid own tok trel satisfied own_proj ltok_s ltok l_proj l_id l_found l_status
+	own_proj="$(board_project_name "$tasks_dir")"
 	for rel in "${sorted_files[@]}"; do
 		base="${rel##*/}"
 		bid="$(task_id_of_basename "$base")"
@@ -6985,24 +7258,58 @@ cmd_frontier() {
 	done
 	for rel in "${sorted_files[@]}"; do
 		own="$(task_id_of_basename "${rel##*/}")"
-		local -a toks=()
-		mapfile -t toks < <(dependency_tokens "$tasks_dir/$rel")
-		((${#toks[@]} > 0)) || continue
-		local -a utoks=()
-		mapfile -t utoks < <(printf '%s\n' "${toks[@]}" | LC_ALL=C sort -u)
-		for tok in "${utoks[@]}"; do
-			[[ "$tok" == "$own" ]] && continue
-			if [[ -z "${id_rels_of[$tok]+x}" ]]; then
-				unknown_of["$rel"]+="$tok "
-				continue
-			fi
-			[[ -n "$own" ]] && succ_edges+=("$own"$'\t'"$tok")
-			satisfied=1
-			for trel in ${id_rels_of[$tok]}; do
-				is_terminal_status "${status_of[$trel]:-}" || { satisfied=0; break; }
+		local -a toks=() ltoks=()
+		# One pass of the shared scan feeds both projections (the I records
+		# the dependency consumers share, the L records the link consumers
+		# share), so the frontier pays one grammar fork per file.
+		while IFS=$'\t' read -r tag rec; do
+			case "$tag" in
+				I) toks+=("$rec") ;;
+				L) ltoks+=("$rec") ;;
+			esac
+		done < <(closure_gate_scan "$tasks_dir/$rel")
+		if ((${#toks[@]} > 0)); then
+			local -a utoks=()
+			mapfile -t utoks < <(printf '%s\n' "${toks[@]}" | LC_ALL=C sort -u)
+			for tok in "${utoks[@]}"; do
+				[[ "$tok" == "$own" ]] && continue
+				if [[ -z "${id_rels_of[$tok]+x}" ]]; then
+					unknown_of["$rel"]+="$tok "
+					continue
+				fi
+				[[ -n "$own" ]] && succ_edges+=("$own"$'\t'"$tok")
+				satisfied=1
+				for trel in ${id_rels_of[$tok]}; do
+					is_terminal_status "${status_of[$trel]:-}" || { satisfied=0; break; }
+				done
+				((satisfied == 1)) || unmet_of["$rel"]+="$tok "
 			done
-			((satisfied == 1)) || unmet_of["$rel"]+="$tok "
+		fi
+		# The per-task link state, read from the same scan: every declared
+		# token resolves across the store root through the gate's own
+		# resolver, and a resolved member's status rides one bounded header
+		# read of its file. Read-side only: nothing here feeds Runnable.
+		local -a ljson=() lnotes=()
+		ltok_s=""
+		((${#ltoks[@]} > 0)) && ltok_s="$(printf '%s\n' "${ltoks[@]}" | LC_ALL=C sort -u | tr '\n' ' ')"
+		for ltok in $ltok_s; do
+			l_proj="${ltok%%/*}"; l_id="${ltok#*/}"
+			[[ "$l_proj" != "$own_proj" || "$l_id" != "$own" ]] || continue
+			l_found="$(link_token_file "$l_proj" "$l_id")"
+			if [[ -n "$l_found" ]]; then
+				l_status="$(header_status "$l_found")"
+				ljson+=("{\"project\":$(jqstr_bash "$l_proj"),\"id\":$(jqstr_bash "$l_id"),\"status\":$(jqstr_bash "$l_status"),\"resolved\":true}")
+				lnotes+=("$ltok (${l_status:-missing})")
+			else
+				ljson+=("{\"project\":$(jqstr_bash "$l_proj"),\"id\":$(jqstr_bash "$l_id"),\"status\":\"\",\"resolved\":false}")
+				lnotes+=("$ltok (unknown)")
+			fi
 		done
+		((${#ljson[@]} > 0)) && linked_json_of["$rel"]="$(IFS=,; printf '%s' "${ljson[*]}")"
+		if ((${#lnotes[@]} > 0)); then
+			linked_notes_of["$rel"]="$(printf '%s, ' "${lnotes[@]}")"
+			linked_notes_of["$rel"]="${linked_notes_of[$rel]%, }"
+		fi
 	done
 
 	# ---- pass 3: cycle membership over the doctor's successor map
@@ -7061,6 +7368,10 @@ cmd_frontier() {
 			[[ -n "$notes" ]] && notes+="; "
 			notes+="unknown: ${uj// /, }"
 		fi
+		if [[ -n "${linked_notes_of[$rel]:-}" ]]; then
+			[[ -n "$notes" ]] && notes+="; "
+			notes+="linked: ${linked_notes_of[$rel]}"
+		fi
 		if [[ -n "$cycle_flagged" ]]; then
 			[[ -n "$notes" ]] && notes+="; "
 			notes+="cycle"
@@ -7083,6 +7394,7 @@ cmd_frontier() {
 		fi
 		obj+=",\"waiting_on\":[$(IFS=,; printf '%s' "${wparts[*]:-}")]"
 		obj+=",\"unknown_deps\":[$(IFS=,; printf '%s' "${uparts[*]:-}")]"
+		obj+=",\"linked\":[${linked_json_of[$rel]:-}]"
 		task_objs+=("$obj}")
 	done
 
@@ -8559,6 +8871,36 @@ projection_deps() { # <snapshot-file> <tasks_dir> <own-basename>
 	printf 'DEP_UNRES\t%d\n' "$unres"
 }
 
+# Resolve the snapshot's link tokens through the one consumer path
+# (link_tokens) into LNK records: one LNK line per declared project/ID
+# token that resolves to a board file, whatever its status - link state
+# is set-state, so terminal members stay visible beside open ones - plus
+# the unresolved count. Resolution is the gate's own shared resolver
+# (link_token_file, current/ then archive/ on the named project under
+# the store root); tokens naming no board file are the doctor's
+# MISSING_MEMBER class and are counted, never validated, here. Self-link
+# tokens stay inert (the gate's own rule).
+projection_links() { # <snapshot-file> <own-project> <own-id>
+	local snap="$1" own_proj="$2" own_id="$3"
+	local tok proj t_id f status rel
+	local unres=0
+	local -a toks=()
+	mapfile -t toks < <(link_tokens "$snap" | LC_ALL=C sort -u)
+	for tok in "${toks[@]+${toks[@]}}"; do
+		proj="${tok%%/*}"; t_id="${tok#*/}"
+		[[ "$proj" != "$own_proj" || "$t_id" != "$own_id" ]] || continue
+		f="$(link_token_file "$proj" "$t_id")"
+		if [[ -z "$f" ]]; then
+			((unres += 1))
+			continue
+		fi
+		status="$(header_status "$f")"
+		rel="${f#"$TASKS_DEV_ROOT/tasks/"}"
+		printf 'LNK\t%s\t%s\t%s\n' "$tok" "${status:-missing}" "$rel"
+	done
+	printf 'LNK_UNRES\t%d\n' "$unres"
+}
+
 # The Restrictions ride-along: the claim sidecar's state as one line that
 # survives every bound. A sidecar on a non-terminal, non-archived task is
 # live and renders the owner, generation, and created stamp; a stale
@@ -8714,7 +9056,21 @@ projection_build() { # <entries> <title_limit> <objective_mode> <reports_k> <ent
 		(( P_DEP_UNRES > 0 )) && out+=("[$P_DEP_UNRES dependency tokens name no board file - enumeration: tasks doctor --all]")
 		(( P_DEP_TERM > 0 )) && out+=("[$P_DEP_TERM declared dependencies already terminal - full surfaces: tasks show $base --raw]")
 	fi
-	# 9. structural elision marker: the whole sections this projection does
+	# 9. linked members with statuses (restriction bearing, never
+	# truncated): every resolved member renders whatever its status, link
+	# state being set-state; unresolvable tokens count with the doctor
+	# enumeration pointer, the deps block's own unresolved shape
+	projection_push_heading out "## Linked (members)"
+	if (( ${#P_LNK[@]} == 0 && P_LNK_UNRES == 0 )); then
+		out+=("[no links declared]")
+	else
+		for line in "${P_LNK[@]+${P_LNK[@]}}"; do
+			IFS=$'\t' read -r p older rest <<<"$line"
+			out+=("$p (Status: $older, $rest)")
+		done
+		(( P_LNK_UNRES > 0 )) && out+=("[$P_LNK_UNRES link tokens name no board file - enumeration: tasks doctor --all]")
+	fi
+	# 10. structural elision marker: the whole sections this projection does
 	# not render, named with the raw hatch (restriction bearing in spirit:
 	# it renders even when every truncation stage has run out)
 	if (( ${#P_ELIDED[@]} > 0 )); then
@@ -8780,6 +9136,7 @@ projection_stage() { # <snapshot-file> <tasks_dir> <rel> <basename>
 	P_TICK=0; P_REFUTED=0; P_UNEX=0
 	P_OBJ=(); P_CRIT_O=(); P_CRIT_S=(); P_DEC=(); P_DEP_OPEN=()
 	P_DEP_TERM=0; P_DEP_UNRES=0; P_REPORTS=()
+	P_LNK=(); P_LNK_UNRES=0
 	P_ELIDED=(); P_WL_LINES=(); P_WL_ANCHORS=(); P_ELIDED_CUR2=""
 	P_ELIDED_BYTES=(); P_REPORT_BYTES=(); P_OBJ_BYTES=0
 	local rec tag value lvl hname
@@ -8899,6 +9256,13 @@ projection_stage() { # <snapshot-file> <tasks_dir> <rel> <basename>
 			DEP_UNRES*) P_DEP_UNRES="${dep_recs#DEP_UNRES$'\t'}" ;;
 		esac
 	done < <(projection_deps "$P_SNAP" "$P_TASKS_DIR" "$(task_id_of_basename "$P_BASE")")
+	local lnk_recs
+	while IFS= read -r lnk_recs; do
+		case "$lnk_recs" in
+			LNK_UNRES*) P_LNK_UNRES="${lnk_recs#LNK_UNRES$'\t'}" ;;
+			LNK*) P_LNK+=("${lnk_recs#LNK$'\t'}") ;;
+		esac
+	done < <(projection_links "$P_SNAP" "$(board_project_name "$P_TASKS_DIR")" "$(task_id_of_basename "$P_BASE")")
 	P_ADVISORIES="$(projection_advisory_presence)"
 	# Per-item byte lengths, measured once: the ceiling loop can assemble up
 	# to seven projections per read, and measuring each report digest, elision
@@ -9091,6 +9455,13 @@ show_projection_json() { # <rel> <role> <role_entries> <role_reports> <ceiling> 
 	done
 	out+=",\"open_dependencies\":[$(IFS=,; printf '%s' "${crit[*]:-}")]"
 	out+=",\"terminal_dependencies\":$P_DEP_TERM,\"unresolved_dependencies\":$P_DEP_UNRES"
+	crit=()
+	for p in "${P_LNK[@]+${P_LNK[@]}}"; do
+		IFS=$'\t' read -r -a tokparts <<<"$p"
+		crit+=("{\"token\":$(projection_jq "${tokparts[0]}"),\"status\":$(projection_jq "${tokparts[1]}"),\"file\":$(projection_jq "${tokparts[2]}")}")
+	done
+	out+=",\"linked_members\":[$(IFS=,; printf '%s' "${crit[*]:-}")]"
+	out+=",\"unresolved_links\":$P_LNK_UNRES"
 	crit=()
 	for p in "${P_ELIDED[@]+${P_ELIDED[@]}}"; do crit+=("$(projection_jq "$p")"); done
 	out+=",\"elided_sections\":[$(IFS=,; printf '%s' "${crit[*]:-}")]"

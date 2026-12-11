@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=1991
+EXPECTED_ASSERTIONS=2035
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -4160,7 +4160,7 @@ rm -rf "$rdr_meta_root"
 # --- expanded doctor (ORCH-4-4-2) -------------------------------------------
 
 section "show: --project bounded default read"
-# The bounded seven-element projection: golden shape pin, determinism,
+# The bounded projection: golden shape pin, determinism,
 # read-only guarantees, bounds and restrictions survival, role maps,
 # parser-ride agreement with the shared classifiers, fail-soft legacy
 # rendering with the advisory pointer, and the versioned JSON form. A
@@ -4242,9 +4242,13 @@ work body
 
 ## Dependencies (open)
 
-[2 dependency tokens name no board file - enumeration: tasks doctor --all]"
+[2 dependency tokens name no board file - enumeration: tasks doctor --all]
+
+## Linked (members)
+
+[no links declared]"
 proj_gold_out="$(t show --dir "$proj_dir" GOLD-1-20260615-1200-golden.md --project)"
-assert_eq "the projection pins the golden seven-element shape exactly" "$proj_gold_expect" "$proj_gold_out"
+assert_eq "the projection pins the golden shape exactly" "$proj_gold_expect" "$proj_gold_out"
 proj_gold_out2="$(t show --dir "$proj_dir" GOLD-1-20260615-1200-golden.md --project)"
 assert_eq "the projection is byte-stable across repeated invocations" "$proj_gold_out" "$proj_gold_out2"
 proj_tree_before="$(find "$proj_dir" -type f -exec sha1sum {} \; | LC_ALL=C sort)"
@@ -4708,7 +4712,7 @@ ded_body()
 		printf -- '- [ ] criterion payload line %02d %s\n' "$i" "$(printf 'restriction word %.0s' $(seq 1 7))"
 	done
 	for i in $(seq 1 "$extra"); do
-		printf -- '- [ ] grown criterion payload line %d %s\n' "$i" "$(printf 'restriction word %.0s' $(seq 1 7))"
+		printf -- '- [ ] grown criterion payload line %d %s\n' "$i" "$(printf 'restriction word %.0s' $(seq 1 5))"
 	done
 	echo
 	echo "### Decision Log"
@@ -4778,7 +4782,7 @@ proj_unicode_file="$proj_dir/current/UNI-1-20260615-1200-unicode.md"
 proj_uni_json="$(t show --dir "$proj_dir" UNI-1-20260615-1200-unicode.md --project --entries 1 --json)"
 assert_contains "the projection JSON carries the schema_version 1 marker" "$proj_uni_json" '{"schema_version":1,"type":"projection"'
 assert_eq "the projection JSON top-level keys are exactly the documented set" \
-	'"schema_version" "type" "id" "file" "bounds" "projection_bytes" "header" "restrictions" "objective" "open_criteria" "superseded_criteria" "ticked_criteria_count" "success_criteria_missing" "decision_titles" "older_decision_titles" "decision_log_missing" "work_log" "older_work_log_entries" "work_log_missing" "report_digests" "older_report_digests" "open_dependencies" "terminal_dependencies" "unresolved_dependencies" "elided_sections" "elided_sections_total" "advisory_findings"' \
+	'"schema_version" "type" "id" "file" "bounds" "projection_bytes" "header" "restrictions" "objective" "open_criteria" "superseded_criteria" "ticked_criteria_count" "success_criteria_missing" "decision_titles" "older_decision_titles" "decision_log_missing" "work_log" "older_work_log_entries" "work_log_missing" "report_digests" "older_report_digests" "open_dependencies" "terminal_dependencies" "unresolved_dependencies" "linked_members" "unresolved_links" "elided_sections" "elided_sections_total" "advisory_findings"' \
 	"$(rdr_topkeys "$proj_uni_json" | tr '\n' ' ' | sed 's/ $//')"
 assert_contains "the projection JSON carries the truncated unicode entry" "$proj_uni_json" 'UNI-HEAD'
 assert_not_contains "the projection JSON drops the unicode tail past the cap" "$proj_uni_json" 'UNI-TAIL'
@@ -5669,8 +5673,8 @@ assert_not_contains "doctor stays quiet when a cycle token resolves" "$doc_out" 
 section "doctor: --json envelope"
 doc_json="$(t doctor --dir "$doc_dir" --json)"
 assert_contains "doctor --json carries the schema_version 1 marker" "$doc_json" '{"schema_version":1,"type":"doctor"'
-assert_eq "doctor --json counts all nine codes in fixed order" \
-	'"counts":{"DUPLICATE_ID":1,"FILE_NAMING":1,"STATUS_REASON":1,"STALE_CLAIM":2,"MISSING_DEP":1,"DEP_CYCLE":1,"DEAD_REPORT_LINK":1,"DASHBOARD_DIVERGENCE":0,"PARENT_DIVERGENCE":0}' \
+assert_eq "doctor --json counts all eleven codes in fixed order" \
+	'"counts":{"DUPLICATE_ID":1,"FILE_NAMING":1,"STATUS_REASON":1,"STALE_CLAIM":2,"MISSING_DEP":1,"DEP_CYCLE":1,"MISSING_MEMBER":0,"LINK_ASYMMETRY":0,"DEAD_REPORT_LINK":1,"DASHBOARD_DIVERGENCE":0,"PARENT_DIVERGENCE":0}' \
 	"$(printf '%s' "$doc_json" | grep -o '"counts":{[^}]*}')"
 assert_eq "doctor --json pins the total" '"total":8' "$(printf '%s' "$doc_json" | grep -o '"total":[0-9]*')"
 assert_contains "doctor --json records carry code, file, and detail" "$doc_json" \
@@ -5744,21 +5748,37 @@ t doctor --dir "$doc_dir" --all --json >/dev/null
 doc_tree_after="$(find "$doc_dir" -type f -exec sha1sum {} \; | LC_ALL=C sort)"
 assert_eq "the doctor leaves the board tree untouched" "$doc_tree_before" "$doc_tree_after"
 
-section "doctor: the code-class count comment matches the DOCTOR_CODES list"
-# The header comment's count word introduces the DOCTOR_CODES list; the
-# PARENT_DIVERGENCE landing grew the list to nine and left the comment
-# reading eight, so the pair is pinned mechanically: the word parses to
-# a number and the number equals the list's entry count in the same
-# file.
+section "doctor: the code-class count comment and usage text match the DOCTOR_CODES list"
+# The header comment's count word introduces the DOCTOR_CODES list, and
+# the usage text's count sentence introduces the same list's enumeration;
+# the PARENT_DIVERGENCE landing grew the list to nine and left the
+# comment reading eight, so the pair is pinned mechanically: each word
+# parses to a number and each number equals the list's entry count in
+# the same file, and the usage enumeration names every class the array
+# carries.
 gate_comment="$(grep -m1 'stable problem-code classes' "$TASKS_BIN")"
 gate_word="$(printf '%s\n' "$gate_comment" | sed -E 's/^# Read-only board doctor: the ([a-z]+) stable problem-code classes.*/\1/')"
+gate_usage="$(grep -A4 'Read-only diagnostics for the' "$TASKS_BIN" | tr '\n' ' ' | tr -s ' ')"
+gate_usage_word="$(printf '%s\n' "$gate_usage" | sed -E 's/.*diagnostics for the ([a-z]+) stable problem-code classes.*/\1/')"
 gate_declared="$(grep -oP 'local -a DOCTOR_CODES=\(\K[^)]*' "$TASKS_BIN" | tr ' ' '\n' | grep -c .)"
 case "$gate_word" in
 	one) gate_n=1 ;; two) gate_n=2 ;; three) gate_n=3 ;; four) gate_n=4 ;; five) gate_n=5 ;;
 	six) gate_n=6 ;; seven) gate_n=7 ;; eight) gate_n=8 ;; nine) gate_n=9 ;; ten) gate_n=10 ;;
 	eleven) gate_n=11 ;; twelve) gate_n=12 ;; *) gate_n=-1 ;;
 esac
+case "$gate_usage_word" in
+	one) gate_un=1 ;; two) gate_un=2 ;; three) gate_un=3 ;; four) gate_un=4 ;; five) gate_un=5 ;;
+	six) gate_un=6 ;; seven) gate_un=7 ;; eight) gate_un=8 ;; nine) gate_un=9 ;; ten) gate_un=10 ;;
+	eleven) gate_un=11 ;; twelve) gate_un=12 ;; *) gate_un=-1 ;;
+esac
 assert_eq "the doctor comment's count word matches the DOCTOR_CODES entry count" "$gate_declared" "$gate_n"
+assert_eq "the doctor usage text's count word matches the DOCTOR_CODES entry count" "$gate_declared" "$gate_un"
+gate_codes="$(grep -oP 'local -a DOCTOR_CODES=\(\K[^)]*' "$TASKS_BIN")"
+gate_missing=0
+for gate_code in $gate_codes; do
+	grep -qF -- "$gate_code" <<<"$gate_usage" || gate_missing=1
+done
+assert_eq "the usage enumeration names every class the array carries" "0" "$gate_missing"
 
 # --- shared dependency-token scan (ORCH-4-4-3) -------------------------------
 
@@ -6308,6 +6328,216 @@ assert_eq "the relink replaces the shared member's Linked field" "**Linked:** ga
 assert_eq "the relink leaves the far member's Linked field untouched" "**Linked:** beta/SB-1" \
 	"$(grep -oP '^\*\*Linked:\*\*.*' "$lk_rla")"
 
+# --- link read side (TASKS-15-2) ---------------------------------------------
+
+# The read-side rendering of the link state: the doctor's MISSING_MEMBER
+# and LINK_ASYMMETRY classes, the frontier's per-task linked members with
+# resolved statuses (Runnable unchanged - links gate closure, not
+# starting), the bounded show projection's Linked block, and the global
+# dashboard's pending-link-sets signal and view. Every surface reads the
+# one closure_gate_scan grammar through its projection, so the doctor
+# and frontier fixtures share a dedicated dev root (no TASKS_DIR, no
+# clock, store-slice geometry) and the parent pins run in their own
+# clock-pinned dev root where the add/remove round trip can prove the
+# empty case byte-identical.
+
+lkr_root="$ROOT/linkread"
+mkdir -p "$lkr_root"
+lkr_t() { (cd "$lkr_root" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$lkr_root" "$TASKS_BIN" "$@"); }
+for lkr_slice in alpha beta; do lkr_t init --project "$lkr_slice" >/dev/null; done
+lkr_write() { # <rel-path-under-slice> <status> <linked-line-or-empty>
+	local f="$1" st="$2" linked="$3"
+	{
+		echo "# Task: Readside"
+		echo
+		echo "**Created:** 2026-06-15 12:00"
+		echo "**Status:** $st"
+		echo "**Priority:** Medium"
+		echo "**Progress:** 0%"
+		echo "**Owner:**"
+		[[ -n "$linked" ]] && echo "$linked"
+		echo "**Updated:** 2026-06-15 12:00"
+		echo
+		echo "## Objective"
+		echo
+		echo "read-side fixture"
+		echo
+		echo "## Work Log"
+		echo
+		echo "### 2026-06-15 12:00: seed: created"
+		echo
+		echo "seed"
+		echo
+		echo "## Execution Log"
+		echo
+		echo "- 2026-06-15 12:00 - Task file created"
+	} >"$lkr_root/tasks/$f"
+}
+
+section "link read-side: the doctor's MISSING_MEMBER and LINK_ASYMMETRY classes"
+
+# The fixture set: one live In Progress declarer carrying a resolvable
+# symmetric member plus a ghost token (MISSING_MEMBER), one Ready
+# declarer with a ghost (grandfathered), one Triage declarer whose far
+# side does not name back (LINK_ASYMMETRY at a lane MISSING_DEP
+# grandfathers), the reverse-direction declarer on beta, one self-token
+# declarer (inert), one symmetric pair (inert), and a symmetric terminal-member
+# pair (the terminal member renders with its status on every read surface; it
+# names back because LINK_ASYMMETRY is ungrandfathered at every lane and the
+# doctor would otherwise fire on the declaration).
+lkr_write alpha/current/RA-1-20260615-1200-missing-member.md "In Progress" "**Linked:** beta/RB-1 ghost/GX-9"
+lkr_write beta/current/RB-1-20260615-1200-far-member.md "Triage" "**Linked:** alpha/RA-1"
+lkr_write alpha/current/RA-2-20260615-1200-ready-ghost.md "Ready" "**Linked:** ghost/GY-9"
+lkr_write alpha/current/RA-3-20260615-1200-asym-declarer.md "Triage" "**Linked:** beta/RB-2"
+lkr_write beta/current/RB-2-20260615-1200-asym-far.md "Triage" ""
+lkr_write beta/current/RB-3-20260615-1200-back-declarer.md "Triage" "**Linked:** alpha/RA-4"
+lkr_write alpha/current/RA-4-20260615-1200-asym-target.md "Triage" ""
+lkr_write alpha/current/RA-5-20260615-1200-self-token.md "In Progress" "**Linked:** alpha/RA-5"
+lkr_write alpha/current/RA-6-20260615-1200-symmetric.md "Ready" "**Linked:** beta/RB-6"
+lkr_write beta/current/RB-6-20260615-1200-symmetric-far.md "Ready" "**Linked:** alpha/RA-6"
+lkr_write alpha/current/RA-7-20260615-1200-terminal-member.md "Triage" "**Linked:** beta/RB-9"
+lkr_write beta/current/RB-9-20260615-1200-terminal-far.md "Cancelled" "**Linked:** alpha/RA-7"
+sed -i '/^\*\*Owner:\*\*/a **Status Reason:** cancelled fixture' "$lkr_root/tasks/beta/current/RB-9-20260615-1200-terminal-far.md"
+lkr_t render --project alpha >/dev/null
+lkr_t render --project beta >/dev/null
+
+lkr_doc="$(lkr_t doctor --project alpha)"
+assert_contains "MISSING_MEMBER fires on live In Progress work" "$lkr_doc" \
+	"MISSING_MEMBER current/RA-1-20260615-1200-missing-member.md: link token 'ghost/GX-9' names no board file"
+assert_contains "LINK_ASYMMETRY fires on the declarer whose far side does not name back" "$lkr_doc" \
+	"LINK_ASYMMETRY current/RA-3-20260615-1200-asym-declarer.md: link token 'beta/RB-2' does not name alpha/RA-3 back"
+assert_not_contains "the Ready declarer's ghost stays out of the default view" "$lkr_doc" "RA-2"
+assert_not_contains "a self-link token stays inert for the doctor" "$lkr_doc" "RA-5"
+assert_not_contains "a symmetric pair stays inert for the doctor" "$lkr_doc" "RA-6"
+assert_contains "the doctor counts the fixture's live findings" "$lkr_doc" "doctor: 2 problem(s) across 7 task files"
+lkr_doc_all="$(lkr_t doctor --project alpha --all)"
+assert_contains "the Ready declarer's ghost reports as a grandfathered finding" "$lkr_doc_all" \
+	"GRANDFATHERED MISSING_MEMBER current/RA-2-20260615-1200-ready-ghost.md: link token 'ghost/GY-9' names no board file"
+assert_not_contains "LINK_ASYMMETRY never grandfathering-fires" "$lkr_doc_all" "GRANDFATHERED LINK_ASYMMETRY"
+lkr_doc_beta="$(lkr_t doctor --project beta)"
+assert_contains "the reverse declaration fires on its own declarer" "$lkr_doc_beta" \
+	"LINK_ASYMMETRY current/RB-3-20260615-1200-back-declarer.md: link token 'alpha/RA-4' does not name beta/RB-3 back"
+lkr_doc_json="$(lkr_t doctor --project alpha --json)"
+assert_contains "the doctor --json counts carry the MISSING_MEMBER class" "$lkr_doc_json" '"MISSING_MEMBER":1'
+assert_contains "the doctor --json counts carry the LINK_ASYMMETRY class" "$lkr_doc_json" '"LINK_ASYMMETRY":1'
+
+section "link read-side: the frontier carries link state"
+
+lkr_fr_json="$(lkr_t frontier --project alpha --json)"
+assert_contains "a linked Ready task with open siblings still reports runnable" "$lkr_fr_json" \
+	'"id":"RA-6","file":"current/RA-6-20260615-1200-symmetric.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[{"project":"beta","id":"RB-6","status":"Ready","resolved":true}]'
+assert_contains "a live declarer carries resolved and unresolved members in order" "$lkr_fr_json" \
+	'"linked":[{"project":"beta","id":"RB-1","status":"Triage","resolved":true},{"project":"ghost","id":"GX-9","status":"","resolved":false}]'
+assert_contains "a terminal member resolves with its header status" "$lkr_fr_json" \
+	'"linked":[{"project":"beta","id":"RB-9","status":"Cancelled","resolved":true}]'
+lkr_fr_edges="$(printf '%s' "$lkr_fr_json" | grep -o '"edges":\[[^]]*\]')"
+assert_eq "link edges never join the dependency edge array" '"edges":[]' "$lkr_fr_edges"
+lkr_fr_tokens="$(
+	set -euo pipefail
+	source "$TASKS_BIN" help >/dev/null 2>&1
+	link_tokens "$lkr_root/tasks/alpha/current/RA-1-20260615-1200-missing-member.md" | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//'
+)"
+lkr_fr_json_tokens="$(printf '%s' "$lkr_fr_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); m=[t for t in d["tasks"] if t["id"]=="RA-1"][0]["linked"]; print(" ".join(x["project"]+"/"+x["id"] for x in m))')"
+assert_eq "the frontier's linked fields derive from the one scan's token set" "$lkr_fr_tokens" "$lkr_fr_json_tokens"
+lkr_fr_human="$(lkr_t frontier --project alpha)"
+assert_contains "the human notes carry the linked clause with resolved statuses" "$lkr_fr_human" \
+	$'OPEN\tcurrent/RA-1-20260615-1200-missing-member.md\t(linked: beta/RB-1 (Triage), ghost/GX-9 (unknown))'
+assert_contains "the runnable row carries its linked note unchanged by gating" "$lkr_fr_human" \
+	$'RUNNABLE\tcurrent/RA-6-20260615-1200-symmetric.md\t(linked: beta/RB-6 (Ready))'
+
+section "link read-side: the show projection's Linked block"
+
+lkr_show="$(lkr_t show --project alpha RA-1-20260615-1200-missing-member.md --project)"
+assert_contains "the projection carries the Linked block heading" "$lkr_show" "## Linked (members)"
+assert_contains "the block names the resolved member with its status and board-relative file" "$lkr_show" \
+	"beta/RB-1 (Status: Triage, beta/current/RB-1-20260615-1200-far-member.md)"
+assert_contains "the block counts unresolvable tokens with the doctor pointer" "$lkr_show" \
+	"[1 link tokens name no board file - enumeration: tasks doctor --all]"
+lkr_show_term="$(lkr_t show --project alpha RA-7-20260615-1200-terminal-member.md --project)"
+assert_contains "a terminal member renders with its status like any member" "$lkr_show_term" \
+	"beta/RB-9 (Status: Cancelled, beta/current/RB-9-20260615-1200-terminal-far.md)"
+lkr_show_clean="$(lkr_t show --project alpha RA-4-20260615-1200-asym-target.md --project)"
+assert_contains "a linkless file renders the empty block marker" "$lkr_show_clean" "[no links declared]"
+lkr_show_tiny="$(lkr_t show --project alpha RA-1-20260615-1200-missing-member.md --project --bytes 100)"
+assert_contains "the Linked block survives the tightest ceiling like the dependencies block" "$lkr_show_tiny" "## Linked (members)"
+lkr_show_json="$(lkr_t show --project alpha RA-1-20260615-1200-missing-member.md --project --json)"
+assert_contains "the projection JSON carries the resolved member" "$lkr_show_json" \
+	'"linked_members":[{"token":"beta/RB-1","status":"Triage","file":"beta/current/RB-1-20260615-1200-far-member.md"}]'
+assert_contains "the projection JSON counts the unresolved tokens" "$lkr_show_json" '"unresolved_links":1'
+
+section "link read-side: the parent's pending-link-sets signal and view"
+
+# The dedicated clock-pinned dev root: three sets across three slices
+# beside a plain no-link slice (the multi-slice composition), covering
+# the plain symmetric set, the force-residue attention case (a Completed
+# member beside its open sibling), and the ghost set (an unknown member
+# keeping its set pending). The add/remove round trip proves the empty
+# case byte-identical: the parent pre-link, with the sets, and after
+# restoring the member files must hold the standing shape.
+lkg_root="$ROOT/linkglob"
+lkg_devroot="$lkg_root/dev"
+lkg_store="$lkg_devroot/tasks"
+lkg_t() { env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$lkg_devroot" "$TASKS_BIN" "$@"; }
+lkg_clock_t() { local dir="$1" clock="$2"; shift 2; env TASKS_DIR="$dir" TASKS_TEST_CLOCK="$clock" TASKS_DEV_ROOT="$lkg_devroot" "$TASKS_BIN" "$@"; }
+lkg_render_t() { env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$lkg_devroot" "$TASKS_BIN" render --global; }
+lkg_read_t() { env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$lkg_devroot" "$TASKS_BIN" dashboard --global --json; }
+for lkg_slice in alpha beta delta; do mkdir -p "$lkg_store/$lkg_slice"; lkg_t init --dir "$lkg_store/$lkg_slice" >/dev/null; done
+f_lkgd1="$(lkg_clock_t "$lkg_store/delta" "2026-06-14 09:00" new --id GD-1 --name "Global Delta Plain")"
+f_lkga1="$(lkg_clock_t "$lkg_store/alpha" "2026-06-14 10:00" new --id GA-1 --name "Global Alpha Set One")"
+lkg_clock_t "$lkg_store/alpha" "2026-06-14 10:00" set "$f_lkga1" Status="In Progress" >/dev/null
+f_lkgb1="$(lkg_clock_t "$lkg_store/beta" "2026-06-14 10:30" new --id GB-1 --name "Global Beta Set One" --status Ready)"
+f_lkga2="$(lkg_clock_t "$lkg_store/alpha" "2026-06-14 11:00" new --id GA-2 --name "Global Alpha Force Residue")"
+f_lkgb2="$(lkg_clock_t "$lkg_store/beta" "2026-06-14 11:30" new --id GB-2 --name "Global Beta Open Sibling")"
+f_lkga3="$(lkg_clock_t "$lkg_store/alpha" "2026-06-14 12:00" new --id GA-3 --name "Global Alpha Ghost Set")"
+lkg_render_t >/dev/null
+lkg_p0="$(cat "$lkg_store/dashboard.md")"
+lkg_j0="$(lkg_read_t)"
+assert_not_contains "the pre-link parent carries no pending-link-set slot" "$lkg_p0" "Pending link sets"
+assert_not_contains "the pre-link JSON carries no pending_link_sets member" "$lkg_j0" "pending_link_sets"
+for f in "$f_lkga1" "$f_lkgb1" "$f_lkga2" "$f_lkgb2" "$f_lkga3"; do cp "$f" "$f.lkr-save"; done
+lkg_clock_t "$lkg_store/alpha" "2026-06-15 12:00" link --project alpha "$(basename "$f_lkga1")" beta/GB-1 >/dev/null
+lkg_clock_t "$lkg_store/alpha" "2026-06-15 12:00" link --project alpha "$(basename "$f_lkga2")" beta/GB-2 >/dev/null
+lkg_clock_t "$lkg_store/alpha" "2026-06-15 12:00" edit --project alpha "$(basename "$f_lkga3")" --section Objective --append <<<"**Linked:** beta/GHOST-9" >/dev/null
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_lkga2"
+lkg_clock_t "$lkg_store/alpha" "2026-06-15 12:00" close --project alpha --force "$(basename "$f_lkga2")" >/dev/null
+lkg_render_t >/dev/null
+lkg_p1="$(cat "$lkg_store/dashboard.md")"
+assert_contains "the pending-link-set signal row renders with the pending count" "$lkg_p1" \
+	"| [Pending link sets](#pending-link-sets) | 3 |"
+assert_eq "the parent's section list gains the view only under the nonzero fixture" "## Summary
+## High-priority not started
+## Blocked
+## Stalled
+## Aging
+## Unowned debris
+## Pending link sets" "$(printf '%s\n' "$lkg_p1" | grep '^## ')"
+lkg_sets_view="$(awk '/^## Pending link sets$/{f=1;next} f && /^## /{exit} f' "$lkg_store/dashboard.md")"
+assert_contains "the view's table header carries the four columns" "$lkg_sets_view" "| Set | Project | Member | Status |"
+assert_contains "the first set's alpha member row attributes its project and status" "$lkg_sets_view" \
+	"| 1 | alpha | [GA-1: Global Alpha Set One](alpha/current/$(basename "$f_lkga1")) | In Progress |"
+assert_contains "the first set's beta member row follows in member order" "$lkg_sets_view" \
+	"| 1 | beta | [GB-1: Global Beta Set One](beta/current/$(basename "$f_lkgb1")) | Ready |"
+assert_contains "the attention case renders the Completed member beside its open sibling" "$lkg_sets_view" \
+	"| 2 | alpha | [GA-2: Global Alpha Force Residue](alpha/current/$(basename "$f_lkga2")) | Completed |"
+assert_contains "the attention case's open sibling renders with its own status" "$lkg_sets_view" \
+	"| 2 | beta | [GB-2: Global Beta Open Sibling](beta/current/$(basename "$f_lkgb2")) | Triage |"
+assert_contains "the ghost token renders as an unknown-member marker" "$lkg_sets_view" \
+	"| 3 | beta | beta/GHOST-9 | unknown member |"
+assert_not_contains "the no-link slice's plain task stays out of the view" "$lkg_sets_view" "GD-1"
+lkg_j1="$(lkg_read_t)"
+assert_contains "the JSON envelope gains the pending_link_sets member only when nonzero" "$lkg_j1" \
+	'"pending_link_sets":{"count":3,"rows":['
+assert_contains "the JSON member rows carry project attribution, status, and unknown flags" "$lkg_j1" \
+	'{"set":3,"project":"beta","id":"GHOST-9","name":"beta/GHOST-9","member":"beta/GHOST-9","status":"","unknown":true}'
+assert_contains "the JSON resolved rows carry the store-root member path" "$lkg_j1" \
+	"{\"set\":1,\"project\":\"alpha\",\"id\":\"GA-1\",\"name\":\"GA-1: Global Alpha Set One\",\"member\":\"alpha/current/$(basename "$f_lkga1")\",\"status\":\"In Progress\",\"unknown\":false}"
+for f in "$f_lkga1" "$f_lkgb1" "$f_lkga2" "$f_lkgb2" "$f_lkga3"; do cp "$f.lkr-save" "$f"; rm -f "$f.lkr-save"; done
+lkg_render_t >/dev/null
+lkg_p2="$(cat "$lkg_store/dashboard.md")"
+assert_eq "the parent renders byte-identical to the standing shape once no link sets exist" "$lkg_p0" "$lkg_p2"
+lkg_j2="$(lkg_read_t)"
+assert_not_contains "the JSON member disappears when no pending sets remain" "$lkg_j2" "pending_link_sets"
+
 # --- frontier (ORCH-4-4-3) ---------------------------------------------------
 
 # The frontier fixture board: every policy clause gets its own file, so
@@ -6377,50 +6607,50 @@ assert_contains "frontier --json carries the schema_version 1 marker" "$fr_json"
 assert_eq "frontier --json pins the runnable and total counts" '"runnable":9,"total":25' \
 	"$(printf '%s' "$fr_json" | grep -o '"runnable":[0-9]*,"total":[0-9]*')"
 assert_contains "a live Ready task with no deps is Runnable" "$fr_json" \
-	'{"id":"FR-1","file":"current/FR-1-20260615-1200-alpha.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[]}'
+	'{"id":"FR-1","file":"current/FR-1-20260615-1200-alpha.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
 assert_contains "a Ready task behind an open dep waits on it" "$fr_json" \
-	'{"id":"FR-2","file":"current/FR-2-20260615-1200-beta.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":false,"waiting_on":["FR-1"],"unknown_deps":[]}'
+	'{"id":"FR-2","file":"current/FR-2-20260615-1200-beta.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":false,"waiting_on":["FR-1"],"unknown_deps":[],"linked":[]}'
 assert_contains "an archived Completed dep satisfies the dependent" "$fr_json" \
-	'{"id":"FR-3","file":"current/FR-3-20260615-1200-gamma.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[]}'
+	'{"id":"FR-3","file":"current/FR-3-20260615-1200-gamma.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
 assert_contains "a legacy unknown dep on Ready reports without blocking" "$fr_json" \
-	'{"id":"FR-4","file":"current/FR-4-20260615-1200-delta.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":["GHOST-9"]}'
+	'{"id":"FR-4","file":"current/FR-4-20260615-1200-delta.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":["GHOST-9"],"linked":[]}'
 assert_contains "an unknown dep on active work fails closed" "$fr_json" \
-	'{"id":"FR-5","file":"current/FR-5-20260615-1200-eps.md","status":"In Progress","lane":"In Progress","archived":false,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":["GHOST-8"]}'
+	'{"id":"FR-5","file":"current/FR-5-20260615-1200-eps.md","status":"In Progress","lane":"In Progress","archived":false,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":["GHOST-8"],"linked":[]}'
 assert_contains "an In Progress task is never Runnable" "$fr_json" \
-	'{"id":"FR-6","file":"current/FR-6-20260615-1200-zeta.md","status":"In Progress","lane":"In Progress","archived":false,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[]}'
+	'{"id":"FR-6","file":"current/FR-6-20260615-1200-zeta.md","status":"In Progress","lane":"In Progress","archived":false,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
 assert_contains "a live-cycle member waits on its successor and carries the flag" "$fr_json" \
-	'{"id":"FRC-1","file":"current/FRC-1-20260615-1200-cycle-a.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":true,"waiting_on":["FRC-2"],"unknown_deps":[]}'
+	'{"id":"FRC-1","file":"current/FRC-1-20260615-1200-cycle-a.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":true,"waiting_on":["FRC-2"],"unknown_deps":[],"linked":[]}'
 assert_contains "the cycle's other member mirrors the pin" "$fr_json" \
-	'{"id":"FRC-2","file":"current/FRC-2-20260615-1200-cycle-b.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":true,"waiting_on":["FRC-1"],"unknown_deps":[]}'
+	'{"id":"FRC-2","file":"current/FRC-2-20260615-1200-cycle-b.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":true,"waiting_on":["FRC-1"],"unknown_deps":[],"linked":[]}'
 assert_contains "a dep on a cycle member blocks without the flag" "$fr_json" \
-	'{"id":"FR-7","file":"current/FR-7-20260615-1200-eta.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":false,"waiting_on":["FRC-1"],"unknown_deps":[]}'
+	'{"id":"FR-7","file":"current/FR-7-20260615-1200-eta.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":false,"waiting_on":["FRC-1"],"unknown_deps":[],"linked":[]}'
 assert_contains "a self-dep is ignored" "$fr_json" \
-	'{"id":"FR-8","file":"current/FR-8-20260615-1200-theta.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[]}'
+	'{"id":"FR-8","file":"current/FR-8-20260615-1200-theta.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
 assert_not_contains "the ignored self-dep produces no edge" "$fr_json" '"from":"FR-8"'
 assert_contains "a terminal-in-current dep satisfies the dependent" "$fr_json" \
-	'{"id":"FR-9","file":"current/FR-9-20260615-1200-iota.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[]}'
+	'{"id":"FR-9","file":"current/FR-9-20260615-1200-iota.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
 assert_contains "a dep into an all-archived cycle resolves inertly" "$fr_json" \
-	'{"id":"FR-10","file":"current/FR-10-20260615-1200-kappa.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[]}'
+	'{"id":"FR-10","file":"current/FR-10-20260615-1200-kappa.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
 assert_contains "a dep on a terminal cycle-flagged task satisfies" "$fr_json" \
-	'{"id":"FR-11","file":"current/FR-11-20260615-1200-lambda.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[]}'
+	'{"id":"FR-11","file":"current/FR-11-20260615-1200-lambda.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
 assert_contains "the terminal live member of the mixed cycle stays unflagged and not runnable" "$fr_json" \
-	'{"id":"FRM-1","file":"current/FRM-1-20260615-1200-mixed-a.md","status":"Completed","lane":"Completed","archived":false,"runnable":false,"cycle":false,"waiting_on":["FRM-2"],"unknown_deps":[]}'
+	'{"id":"FRM-1","file":"current/FRM-1-20260615-1200-mixed-a.md","status":"Completed","lane":"Completed","archived":false,"runnable":false,"cycle":false,"waiting_on":["FRM-2"],"unknown_deps":[],"linked":[]}'
 assert_contains "cycle membership surfaces without gating Runnable" "$fr_json" \
-	'{"id":"FRM-2","file":"current/FRM-2-20260615-1200-mixed-b.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":true,"waiting_on":[],"unknown_deps":[]}'
+	'{"id":"FRM-2","file":"current/FRM-2-20260615-1200-mixed-b.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":true,"waiting_on":[],"unknown_deps":[],"linked":[]}'
 assert_contains "a Cancelled dep satisfies the dependent (both terminal)" "$fr_json" \
-	'{"id":"FR-12","file":"current/FR-12-20260615-1200-nu.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[]}'
+	'{"id":"FR-12","file":"current/FR-12-20260615-1200-nu.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
 assert_contains "the Cancelled dep itself lands in the Blocked/Cancelled lane" "$fr_json" \
-	'{"id":"FRD-3","file":"current/FRD-3-20260615-0900-cancelled-dep.md","status":"Cancelled","lane":"Blocked/Cancelled","archived":false,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[]}'
+	'{"id":"FRD-3","file":"current/FRD-3-20260615-0900-cancelled-dep.md","status":"Cancelled","lane":"Blocked/Cancelled","archived":false,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
 assert_contains "a dep on a dup-ID group requires every member terminal" "$fr_json" \
-	'{"id":"FR-13","file":"current/FR-13-20260615-1200-xi.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":false,"waiting_on":["DUP-1"],"unknown_deps":[]}'
+	'{"id":"FR-13","file":"current/FR-13-20260615-1200-xi.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":false,"waiting_on":["DUP-1"],"unknown_deps":[],"linked":[]}'
 assert_contains "an archived dup of a live cycle member inherits the cycle flag" "$fr_json" \
-	'{"id":"FRC-1","file":"archive/FRC-1-20260615-0945-archived-dup.md","status":"Completed","lane":"Archive","archived":true,"runnable":false,"cycle":true,"waiting_on":[],"unknown_deps":[]}'
+	'{"id":"FRC-1","file":"archive/FRC-1-20260615-0945-archived-dup.md","status":"Completed","lane":"Archive","archived":true,"runnable":false,"cycle":true,"waiting_on":[],"unknown_deps":[],"linked":[]}'
 assert_contains "a terminal-in-current task lands in the Completed lane" "$fr_json" \
-	'{"id":"FRD-2","file":"current/FRD-2-20260615-1200-done.md","status":"Completed","lane":"Completed","archived":false,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[]}'
+	'{"id":"FRD-2","file":"current/FRD-2-20260615-1200-done.md","status":"Completed","lane":"Completed","archived":false,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
 assert_contains "an archived task lands in the Archive lane" "$fr_json" \
-	'{"id":"FRD-1","file":"archive/FRD-1-20260615-0900-archived-dep.md","status":"Completed","lane":"Archive","archived":true,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[]}'
+	'{"id":"FRD-1","file":"archive/FRD-1-20260615-0900-archived-dep.md","status":"Completed","lane":"Archive","archived":true,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
 assert_contains "the all-archived cycle's members stay inert and unflagged" "$fr_json" \
-	'{"id":"ACY-1","file":"archive/ACY-1-20260601-0900-archived-cycle-a.md","status":"Completed","lane":"Archive","archived":true,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[]}'
+	'{"id":"ACY-1","file":"archive/ACY-1-20260601-0900-archived-cycle-a.md","status":"Completed","lane":"Archive","archived":true,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
 assert_contains "the graph carries the fourteen dep edges in order" "$fr_json" \
 	'"edges":[{"from":"ACY-1","to":"ACY-2"},{"from":"ACY-2","to":"ACY-1"},{"from":"FR-10","to":"ACY-1"},{"from":"FR-11","to":"FRM-1"},{"from":"FR-12","to":"FRD-3"},{"from":"FR-13","to":"DUP-1"},{"from":"FR-2","to":"FR-1"},{"from":"FR-3","to":"FRD-1"},{"from":"FR-7","to":"FRC-1"},{"from":"FR-9","to":"FRD-2"},{"from":"FRC-1","to":"FRC-2"},{"from":"FRC-2","to":"FRC-1"},{"from":"FRM-1","to":"FRM-2"},{"from":"FRM-2","to":"FRM-1"}]'
 assert_eq "tasks ride the board-tree byte order" \
@@ -6558,9 +6788,9 @@ FR_DEPS='NI-1' fr_write "$fr_noid_dir/current/notaskid.md" Ready 0%
 t render --dir "$fr_noid_dir" >/dev/null
 fr_noid_json="$(t frontier --dir "$fr_noid_dir" --json)"
 assert_contains "an ID-less file keeps waiting data without the flag" "$fr_noid_json" \
-	'{"id":"","file":"current/notaskid.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":false,"waiting_on":["NI-1"],"unknown_deps":[]}'
+	'{"id":"","file":"current/notaskid.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":false,"waiting_on":["NI-1"],"unknown_deps":[],"linked":[]}'
 assert_contains "the named task beside it stays plainly runnable" "$fr_noid_json" \
-	'{"id":"NI-1","file":"current/NI-1-20260615-1200-named.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[]}'
+	'{"id":"NI-1","file":"current/NI-1-20260615-1200-named.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
 assert_contains "an ID-less file's resolved dep still emits no edge" "$fr_noid_json" '"edges":[]'
 fr_noid_human="$(t frontier --dir "$fr_noid_dir")"
 assert_eq "the frontier stays rc 0 with the ID-less board's grouped human view" \
