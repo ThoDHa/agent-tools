@@ -1336,21 +1336,27 @@ Commands:
                                        hygiene, commit reachability); exits 1 on hard
                                        findings. --verbose lists every advisory.
   doctor [--dir DIR] [--project NAME] [--json] [--all]
-                                       Read-only diagnostics for the eleven stable problem-code
+                                       Read-only diagnostics for the twelve stable problem-code
                                        classes (DUPLICATE_ID, FILE_NAMING, STATUS_REASON,
                                        STALE_CLAIM, MISSING_DEP, DEP_CYCLE, MISSING_MEMBER,
                                        LINK_ASYMMETRY, DEAD_REPORT_LINK, DASHBOARD_DIVERGENCE,
-                                       PARENT_DIVERGENCE), grandfathered to fire only on the
-                                       live working set; MISSING_MEMBER mirrors MISSING_DEP's
-                                       grandfathering (Ready/Triage declaring files are
-                                       grandfathered) and LINK_ASYMMETRY stays ungrandfathered
-                                       (a far side that does not name back is a defect at any
-                                       lane); PARENT_DIVERGENCE fires only on store-slice
-                                       invocations, comparing the store-root parent against a
-                                       fresh global assembly ('tasks render --global' repairs
-                                       it); --all also lists the findings grandfathered away
-                                       under a GRANDFATHERED marker with their own count;
-                                       always exits 0 (lint enforces).
+                                       PARENT_DIVERGENCE, ORIGIN_UNRESOLVABLE), grandfathered
+                                       to fire only on the live working set; MISSING_MEMBER
+                                       mirrors MISSING_DEP's grandfathering (Ready/Triage
+                                       declaring files are grandfathered) and LINK_ASYMMETRY
+                                       stays ungrandfathered (a far side that does not name
+                                       back is a defect at any lane); PARENT_DIVERGENCE fires
+                                       only on store-slice invocations, comparing the
+                                       store-root parent against a fresh global assembly
+                                       ('tasks render --global' repairs it); ORIGIN_UNRESOLVABLE
+                                       also fires only on store-slice invocations, naming each
+                                       origin of the reachability consult that is absent on
+                                       disk or no git work tree by path beside its remediation
+                                       (restore the repository or re-plant the dev-root
+                                       spelling; fix a failed ground); --all also lists the
+                                       findings grandfathered away under a GRANDFATHERED
+                                       marker with their own count; always exits 0 (lint
+                                       enforces).
   frontier [--dir DIR] [--project NAME] [--json]
                                        Read-only dependency-ready frontier and graph over the
                                        shared dependency-token scan: a live Ready task whose
@@ -5244,7 +5250,7 @@ link_token_file() { # <project> <task-id>
 # empty otherwise. The link feature's one project-identity verdict: the
 # link verb needs the declaring member's own project/TASK-ID token and
 # the link gate needs the declarer's project to recognize a self-link
-# token. The literal-string comparison mirrors lint_reach_repo's
+# token. The literal-string comparison mirrors consult_set_scan's
 # store-slice extraction, so the two consumers cannot disagree on what
 # counts as a slice.
 board_project_name() { # <tasks_dir>
@@ -6022,10 +6028,13 @@ lint_class_hard() { # rel; reads status_of/arch_of from the caller's scope
 # tag forms alike), claim-sidecar hygiene, archive
 # hygiene, and closure push-reconcile (every recorded commit hash must be
 # reachable from some ref of a consulted repository: the board's resolved
-# ground and, for a store-slice board, every repository the store registry
-# names). Severity: open-task
-# structural findings (header
-# shape, sections, claim drift, unreachable commits) are hard; body-space
+# ground and, for a store-slice board, every structurally grounded project
+# repository, probed through the shared consult_set_scan substrate). Severity:
+# open-task structural findings (header shape, sections, claim drift) are
+# hard, and unreachable commits are hard under a clean consult — under a
+# degraded one (an unreadable origin or a failed ground makes the evidence
+# unprovable) the whole class rides the advisory lane and the exit stays 0,
+# returning hard on repair; body-space
 # findings (dead links, checkbox drift) stay advisory everywhere, and all
 # findings on terminal or archived files stay advisory, so legacy noise
 # never blocks a clean exit. Exit 1 only on hard findings. Default output
@@ -6271,45 +6280,95 @@ lint_scan_files() { # tasks_dir files...
 	' "$@"
 }
 
-# Resolve the repository the reachability pass consults as a board's
-# ground. A store-slice board ($TASKS_DEV_ROOT/tasks/<project>) resolves
-# its project repo through the structural chain, every shape grounded:
-# the invocation's own resolution state first (the nearest .tasksrc
-# config's directory, then the derived project root), then the
-# dev-root correspondence (the slice name resolved against
-# $TASKS_DEV_ROOT/<project> and $TASKS_DEV_ROOT/.<project>, the
-# dot-strip inverse of the derivation), so a config-pinned slice grounds
-# at the config's directory, a derived slice grounds at the project
-# root, and a slice named by a --project or a canonicalized --dir pin
-# grounds by its name alone. The store repo's own history is board
-# bookkeeping for the store's slice only, where its commits are the
-# recorded work; as another slice's ground it would report every
-# project commit unreachable (the migration geometry class). A board
-# outside the store (a pin naming a non-slice path) has no structural
-# chain, and the history around the board itself serves as the ground.
-# Prints the repo directory, or nothing when no ground exists (the
-# caller skips the pass with a note): a slice whose every grounding
-# shape misses, or a ground that is not a git work tree.
-lint_reach_repo() { # <tasks_dir>
-	local tasks_dir="$1" ground cand
-	[[ "$tasks_dir" == "$TASKS_DEV_ROOT/tasks/"* ]] || { printf '%s\n' "$tasks_dir"; return; }
-	ground="${tasks_dir#"$TASKS_DEV_ROOT/tasks/"}"
-	if [[ -z "$ground" || "$ground" == */* ]]; then return 0; fi
-	if [[ "$ground" == "$MARKER_NAMESPACE" && -n "$MARKER_DIR" ]]; then
-		ground="$MARKER_DIR"
-	elif [[ -n "$PROJECT_ROOT" && "$PROJECT_STORE_SLICE" == "$tasks_dir" ]]; then
-		ground="$PROJECT_ROOT"
-	else
-		for cand in "$TASKS_DEV_ROOT/$ground" "$TASKS_DEV_ROOT/.$ground"; do
-			if [[ -n "$(git -C "$cand" rev-parse --git-dir 2>/dev/null)" ]]; then
-				printf '%s\n' "$cand"
-				return 0
+# The reachability consult's shared substrate: resolve the consulted set
+# for one board exactly as the lint's pass 2 consumes it, emitting one
+# tab-separated record per consulted physical path for both consumers
+# (the lint's verdict walk and the doctor's ORIGIN_UNRESOLVABLE pass, so
+# the doctor can never drift from the consult it diagnoses):
+#
+#   CONSULT\t<status>\t<path>\t<slice>\t<ground-state>
+#
+# status is the probe verdict: work-tree (the git-work-tree probe
+# passed; for a board outside the store the board directory itself is
+# consulted unprobed, the standing shape), absent-on-disk, or
+# not-a-git-work-tree. slice names the store slice the path grounds:
+# the invocation board's own name for its ground records, the spelling's
+# slice for structural origins, empty off-store. ground-state
+# distinguishes the invocation's ground (ground), a marker- or
+# derivation-leg ground that failed its probe (ground-failed, the note
+# the legs' silent returns never printed), and the structural
+# enumeration (structural). The ground resolution follows the
+# structural chain in the invocation's resolved globals (the marker
+# leg, the derivation leg, then the dev-root correspondence), the
+# structural enumeration follows structural_slices with the dev-root
+# spelling probes, and the readlink -f physical-path key dedups so one
+# physical repo consults once however many spellings name it. The
+# structural records register first: a ground path coinciding with a
+# structural spelling keeps the spelling's origin-worded degradation
+# (the standing note), while a resolved ground record still emits
+# behind its structural twin so the message conditioning can see the
+# ground's contribution; a ground leg with no candidate at all emits
+# nothing (the legitimate groundless slice), and a failing marker- or
+# derivation-leg ground emits its ground-failed record only when no
+# structural record already names the path. Read-only: the only
+# subprocesses are readlink and git rev-parse over read-only plumbing.
+consult_set_scan() { # <tasks_dir>
+	local tasks_dir="$1" ground="" ground_kind="none" ground_path="" cand repo_path slice_name slice_ground
+	local -A seen=()
+	if [[ "$tasks_dir" == "$TASKS_DEV_ROOT/tasks/"* ]]; then
+		ground="${tasks_dir#"$TASKS_DEV_ROOT/tasks/"}"
+		if [[ -n "$ground" && "$ground" != */* ]]; then
+			if [[ "$ground" == "$MARKER_NAMESPACE" && -n "$MARKER_DIR" ]]; then
+				ground_path="$MARKER_DIR"
+				ground_kind="leg"
+			elif [[ -n "$PROJECT_ROOT" && "$PROJECT_STORE_SLICE" == "$tasks_dir" ]]; then
+				ground_path="$PROJECT_ROOT"
+				ground_kind="leg"
+			else
+				for cand in "$TASKS_DEV_ROOT/$ground" "$TASKS_DEV_ROOT/.$ground"; do
+					if [[ -n "$(git -C "$cand" rev-parse --git-dir 2>/dev/null)" ]]; then
+						ground_path="$cand"
+						ground_kind="resolved"
+						break
+					fi
+				done
 			fi
-		done
-		return 0
+		fi
+		while IFS= read -r slice_name; do
+			slice_ground=""
+			if [[ -e "$TASKS_DEV_ROOT/$slice_name" || -L "$TASKS_DEV_ROOT/$slice_name" ]]; then
+				slice_ground="$TASKS_DEV_ROOT/$slice_name"
+			elif [[ -e "$TASKS_DEV_ROOT/.$slice_name" || -L "$TASKS_DEV_ROOT/.$slice_name" ]]; then
+				slice_ground="$TASKS_DEV_ROOT/.$slice_name"
+			fi
+			[[ -n "$slice_ground" ]] || continue
+			repo_path="$(readlink -f "$slice_ground" 2>/dev/null)" || repo_path="$slice_ground"
+			[[ -n "${seen[$repo_path]+x}" ]] && continue
+			seen["$repo_path"]=1
+			if [[ ! -e "$repo_path" ]]; then
+				printf 'CONSULT\tabsent-on-disk\t%s\t%s\tstructural\n' "$repo_path" "$slice_name"
+			elif [[ -z "$(git -C "$repo_path" rev-parse --git-dir 2>/dev/null)" ]]; then
+				printf 'CONSULT\tnot-a-git-work-tree\t%s\t%s\tstructural\n' "$repo_path" "$slice_name"
+			else
+				printf 'CONSULT\twork-tree\t%s\t%s\tstructural\n' "$repo_path" "$slice_name"
+			fi
+		done < <(structural_slices)
+		if [[ -n "$ground_path" ]]; then
+			repo_path="$(readlink -f "$ground_path" 2>/dev/null)" || repo_path="$ground_path"
+			if [[ "$ground_kind" == "resolved" ]] || [[ -n "$(git -C "$ground_path" rev-parse --git-dir 2>/dev/null)" ]]; then
+				printf 'CONSULT\twork-tree\t%s\t%s\tground\n' "$repo_path" "$ground"
+			elif [[ -z "${seen[$repo_path]+x}" ]]; then
+				seen["$repo_path"]=1
+				if [[ ! -e "$repo_path" ]]; then
+					printf 'CONSULT\tabsent-on-disk\t%s\t%s\tground-failed\n' "$repo_path" "$ground"
+				else
+					printf 'CONSULT\tnot-a-git-work-tree\t%s\t%s\tground-failed\n' "$repo_path" "$ground"
+				fi
+			fi
+		fi
+	else
+		printf 'CONSULT\twork-tree\t%s\t\tground\n' "$tasks_dir"
 	fi
-	[[ -n "$(git -C "$ground" rev-parse --git-dir 2>/dev/null)" ]] || return 0
-	printf '%s\n' "$ground"
 }
 
 # Classified lint findings for a file set: the lint pipeline's scan,
@@ -6363,14 +6422,13 @@ lint_classified_findings() { # <tasks_dir> <rel>...
 
 	# ---- pass 2: closure push-reconcile ------------------------------------
 	# Every recorded hash must be reachable from some ref of a consulted
-	# repository. For a store-slice board the consulted set is the resolved
-	# ground (lint_reach_repo, resolved through the structural chain) plus
-	# every structurally existing slice's ground (the dev-root
-	# correspondence over every slice carrying current/, deduplicated by
-	# physical path, so a symlinked project and its real path consult
-	# once), and a cross-repo citation resolves against some consulted
-	# repo instead of failing; a board outside the store consults
-	# the board directory itself alone, which
+	# repository. The consulted set and its probes come from the shared
+	# consult_set_scan substrate (the doctor's ORIGIN_UNRESOLVABLE pass
+	# consumes the same records, so the two surfaces cannot drift): for a
+	# store-slice board the resolved ground (the structural chain) plus
+	# every structurally existing slice's ground, deduplicated by physical
+	# path, so a symlinked project and its real path consult once; a board
+	# outside the store consults the board directory itself alone, which
 	# keeps the suite's scratch boards hermetic. Each consulted repo
 	# contributes one rev-list --all stream merged against the sorted
 	# candidate list (cands collected while consuming the scan records),
@@ -6378,50 +6436,57 @@ lint_classified_findings() { # <tasks_dir> <rel>...
 	# across streams, so a board costs one git process per consulted repo
 	# and no repo is walked twice in one lint process; no persistent cache
 	# is added because the sweep runs one process per board and cache
-	# invalidation would cost more than the bounded walk. A consulted repo
-	# absent on disk or failing the work-tree probe emits a named note and
-	# is dropped, and an origin with no commits notes its emptiness, so
-	# every degradation stays named while the pass proceeds on the
-	# resolvable remainder; a wholly unresolvable set (no ground and no
-	# resolvable origin) or a consulted set with no commits at all skips
-	# the verdict with a note naming what was consulted, rather than
-	# reporting every hash unreachable.
+	# invalidation would cost more than the bounded walk. A consulted path
+	# absent on disk or failing the work-tree probe emits a named SKIP
+	# note from its record (a failed marker- or derivation-leg ground
+	# names itself the same way) and is dropped, and an origin with no
+	# commits notes its emptiness, so every degradation stays named while
+	# the pass proceeds on the resolvable remainder; the degradation also
+	# demotes pass 3's unreachable-commit verdict to advisory (the exit
+	# signal stays content-attributable) and the ground's resolution state
+	# conditions the verdict message's "the board's repo" phrase. A wholly
+	# unresolvable set (no ground and no resolvable origin) or a consulted
+	# set with no commits at all skips the verdict with a note naming what
+	# was consulted, rather than reporting every hash unreachable.
 	local -A cand_reach=()
 	local have_history=0
+	# The consult's degradation and ground state, set by the shared
+	# substrate's records and read by pass 3.
+	local consult_degraded=0 consult_ground=0
 	if ((${#cands[@]} > 0)); then
-		local reach_repo=""
-		reach_repo="$(lint_reach_repo "$tasks_dir")"
-		local -a consult_repos=()
+		local -a consult_recs=() consult_repos=()
 		local -A consult_seen=()
-		local repo_path slice_name slice_ground
-		if [[ -n "$reach_repo" ]]; then
-			repo_path="$(readlink -f "$reach_repo")"
-			consult_seen["$repo_path"]=1
-			consult_repos+=("$repo_path")
-		fi
-		if [[ "$tasks_dir" == "$TASKS_DEV_ROOT/tasks/"* ]]; then
-			while IFS= read -r slice_name; do
-				slice_ground=""
-				if [[ -e "$TASKS_DEV_ROOT/$slice_name" || -L "$TASKS_DEV_ROOT/$slice_name" ]]; then
-					slice_ground="$TASKS_DEV_ROOT/$slice_name"
-				elif [[ -e "$TASKS_DEV_ROOT/.$slice_name" || -L "$TASKS_DEV_ROOT/.$slice_name" ]]; then
-					slice_ground="$TASKS_DEV_ROOT/.$slice_name"
-				fi
-				[[ -n "$slice_ground" ]] || continue
-				repo_path="$(readlink -f "$slice_ground" 2>/dev/null)" || repo_path="$slice_ground"
-				[[ -n "${consult_seen[$repo_path]+x}" ]] && continue
-				consult_seen["$repo_path"]=1
-				if [[ ! -e "$repo_path" ]]; then
-					printf 'SKIP\t%s\n' "unresolvable origin $repo_path (absent on disk)"
-					continue
-				fi
-				if [[ -z "$(git -C "$repo_path" rev-parse --git-dir 2>/dev/null)" ]]; then
-					printf 'SKIP\t%s\n' "unresolvable origin $repo_path (not a git work tree)"
-					continue
-				fi
-				consult_repos+=("$repo_path")
-			done < <(structural_slices)
-		fi
+		local cr_tag cr_status cr_path cr_slice cr_gstate
+		mapfile -t consult_recs < <(consult_set_scan "$tasks_dir")
+		for rec in "${consult_recs[@]+${consult_recs[@]}}"; do
+			IFS=$'\t' read -r cr_tag cr_status cr_path cr_slice cr_gstate <<<"$rec"
+			[[ "$cr_tag" == "CONSULT" ]] || continue
+			case "$cr_status" in
+				work-tree)
+					if [[ -z "${consult_seen[$cr_path]+x}" ]]; then
+						consult_seen["$cr_path"]=1
+						consult_repos+=("$cr_path")
+					fi
+					[[ "$cr_gstate" == "ground" ]] && consult_ground=1
+					;;
+				absent-on-disk)
+					consult_degraded=1
+					if [[ "$cr_gstate" == "ground-failed" ]]; then
+						printf 'SKIP\t%s\n' "unresolvable ground $cr_path (absent on disk)"
+					else
+						printf 'SKIP\t%s\n' "unresolvable origin $cr_path (absent on disk)"
+					fi
+					;;
+				not-a-git-work-tree)
+					consult_degraded=1
+					if [[ "$cr_gstate" == "ground-failed" ]]; then
+						printf 'SKIP\t%s\n' "unresolvable ground $cr_path (not a git work tree)"
+					else
+						printf 'SKIP\t%s\n' "unresolvable origin $cr_path (not a git work tree)"
+					fi
+					;;
+			esac
+		done
 		if ((${#consult_repos[@]} == 0)); then
 			printf 'SKIP\t%s\n' "no project repository resolved for $tasks_dir (the .tasksrc config, the derivation, and the dev-root correspondence name no git work tree for this slice; reachability has no ground)"
 		else
@@ -6544,15 +6609,29 @@ lint_classified_findings() { # <tasks_dir> <rel>...
 				T) ((have_history)) || continue
 					[[ -n "${cand_reach[$b]+x}" ]] && continue
 					# The verdict names its basis: a store-slice board judged
-					# against the structural consult (the board's ground plus
-					# every structurally grounded project repo), a board
-					# outside the store against its own repo alone.
+					# against the structural consult, the "the board's repo"
+					# phrase conditioned on the ground having resolved and
+					# contributed (a groundless slice's message must not claim
+					# a repo never consulted), a board outside the store
+					# against its own repo alone. The exit signal separates
+					# from the consult's degradation: with any consulted path
+					# unreadable the reachability evidence is unprovable, so
+					# the whole class rides the advisory lane (visible,
+					# counted, exiting 0) and returns hard on repair; a clean
+					# consult and knowable emptiness (an origin that resolves
+					# but holds no commits never sets the flag) keep the hard
+					# verdict.
 					if [[ "$tasks_dir" == "$TASKS_DEV_ROOT/tasks/"* ]]; then
-						msg="recorded commit $b (line $a) is unreachable from the board's repo and every structurally grounded project repo"
+						if ((consult_ground)); then
+							msg="recorded commit $b (line $a) is unreachable from the board's repo and every structurally grounded project repo"
+						else
+							msg="recorded commit $b (line $a) is unreachable from every structurally grounded project repo"
+						fi
+						lint_class_hard "$rel" && (( ! consult_degraded )) && sev=hard
 					else
 						msg="recorded commit $b (line $a) is unreachable from any branch or remote"
-					fi
-					lint_class_hard "$rel" && sev=hard ;;
+						lint_class_hard "$rel" && sev=hard
+					fi ;;
 			esac
 			if [[ "$sev" == hard ]]; then printf 'HARD %s: %s\n' "$rel" "$msg"; else printf 'ADVISORY %s: %s\n' "$rel" "$msg"; fi
 		done < <(printf '%s' "${findings_of[$rel]:-}" | grep -v '^$')
@@ -6788,7 +6867,7 @@ doctor_dependency_cycles() { # <succ-array-name>
 	done
 }
 
-# Read-only board doctor: the eleven stable problem-code classes as pure
+# Read-only board doctor: the twelve stable problem-code classes as pure
 # diagnostics. Always exits 0; lint stays the enforcement arm. The classes
 # the task protocol pins by name:
 #
@@ -6826,6 +6905,15 @@ doctor_dependency_cycles() { # <succ-array-name>
 #   PARENT_DIVERGENCE   the store-root parent missing or differing from
 #                       a fresh global assembly (store-slice invocations
 #                       only; global check, no grandfathering)
+#   ORIGIN_UNRESOLVABLE an origin of the store-slice reachability
+#                       consult (the invocation's ground or a structural
+#                       dev-root spelling) absent on disk or no git work
+#                       tree (store-slice invocations only; global
+#                       check, no grandfathering; reported through the
+#                       consult_set_scan records the lint's verdict walk
+#                       shares, and the lint demotes its
+#                       unreachable-commit verdict to advisory under the
+#                       same degradation)
 #
 # --all additionally evaluates the findings grandfathering suppresses and
 # emits them as a separate GRANDFATHERED list with their own count (the
@@ -6856,7 +6944,7 @@ cmd_doctor() {
 
 	local -a problems=() # "code\tfile\tdetail" records, sorted before emission
 	local -a gf_problems=() # the grandfathered equivalents, emitted only under --all
-	local -a DOCTOR_CODES=(DUPLICATE_ID FILE_NAMING STATUS_REASON STALE_CLAIM MISSING_DEP DEP_CYCLE MISSING_MEMBER LINK_ASYMMETRY DEAD_REPORT_LINK DASHBOARD_DIVERGENCE PARENT_DIVERGENCE)
+	local -a DOCTOR_CODES=(DUPLICATE_ID FILE_NAMING STATUS_REASON STALE_CLAIM MISSING_DEP DEP_CYCLE MISSING_MEMBER LINK_ASYMMETRY DEAD_REPORT_LINK DASHBOARD_DIVERGENCE PARENT_DIVERGENCE ORIGIN_UNRESOLVABLE)
 
 	local -a files=()
 	board_files "$tasks_dir" files
@@ -7101,6 +7189,47 @@ cmd_doctor() {
 		elif [[ "$pdiv_verdict" != "match" ]]; then
 			warn "doctor: the store-root parent check skipped (internal verdict error)"
 		fi
+	fi
+
+	# ---- pass 11: origin resolvability (store slices only)
+	# The reachability consult's degradation as a diagnostics class, one
+	# finding per unreadable consulted path: the PARENT_DIVERGENCE guard
+	# shape verbatim (canonicalize the resolved board and require its
+	# dirname to equal RESERVED_STORE_ROOT_CANON, so a symlinked slice
+	# fires, a nested pin stays inert, and a scratch board outside the
+	# store never probes the real store's origins), then the shared
+	# consult_set_scan substrate's degradation records mapped one-to-one:
+	# the file field names the degraded path's slice (the invocation
+	# board's own name for its failed ground), the detail mirrors the
+	# lint's SKIP-note wording and appends the remediation, and no
+	# rev-list walks here (the verdict stays the lint's alone; the doctor
+	# reports the environment, never verdicts). A ground leg with no
+	# candidate emits nothing: a repo-less slice is a legitimate state,
+	# not a finding.
+	local cr_rec cr_tag cr_status cr_path cr_slice cr_gstate cr_detail
+	local -a consult_recs=()
+	if canon_board="$(readlink -m "$tasks_dir" 2>/dev/null)" && [[ "$(dirname "$canon_board")" == "$RESERVED_STORE_ROOT_CANON" ]]; then
+		mapfile -t consult_recs < <(consult_set_scan "$tasks_dir")
+		for cr_rec in "${consult_recs[@]+${consult_recs[@]}}"; do
+			IFS=$'\t' read -r cr_tag cr_status cr_path cr_slice cr_gstate <<<"$cr_rec"
+			[[ "$cr_tag" == "CONSULT" ]] || continue
+			case "$cr_status" in
+				absent-on-disk)
+					if [[ "$cr_gstate" == "ground-failed" ]]; then
+						cr_detail="unresolvable ground $cr_path (absent on disk; fix the project's ground so the reachability consult can read it)"
+					else
+						cr_detail="unresolvable origin $cr_path (absent on disk; restore the repository or re-plant the dev-root spelling so the reachability consult can read it)"
+					fi
+					problems+=("ORIGIN_UNRESOLVABLE"$'\t'"$cr_slice"$'\t'"$cr_detail") ;;
+				not-a-git-work-tree)
+					if [[ "$cr_gstate" == "ground-failed" ]]; then
+						cr_detail="unresolvable ground $cr_path (not a git work tree; fix the project's ground so the reachability consult can read it)"
+					else
+						cr_detail="unresolvable origin $cr_path (not a git work tree; restore the repository or re-plant the dev-root spelling so the reachability consult can read it)"
+					fi
+					problems+=("ORIGIN_UNRESOLVABLE"$'\t'"$cr_slice"$'\t'"$cr_detail") ;;
+			esac
+		done
 	fi
 
 	# ---- emission: sorted records, fixed-order counts, exit 0 always

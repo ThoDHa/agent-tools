@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=2035
+EXPECTED_ASSERTIONS=2051
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -5673,9 +5673,10 @@ assert_not_contains "doctor stays quiet when a cycle token resolves" "$doc_out" 
 section "doctor: --json envelope"
 doc_json="$(t doctor --dir "$doc_dir" --json)"
 assert_contains "doctor --json carries the schema_version 1 marker" "$doc_json" '{"schema_version":1,"type":"doctor"'
-assert_eq "doctor --json counts all eleven codes in fixed order" \
-	'"counts":{"DUPLICATE_ID":1,"FILE_NAMING":1,"STATUS_REASON":1,"STALE_CLAIM":2,"MISSING_DEP":1,"DEP_CYCLE":1,"MISSING_MEMBER":0,"LINK_ASYMMETRY":0,"DEAD_REPORT_LINK":1,"DASHBOARD_DIVERGENCE":0,"PARENT_DIVERGENCE":0}' \
+assert_eq "doctor --json counts all twelve codes in fixed order" \
+	'"counts":{"DUPLICATE_ID":1,"FILE_NAMING":1,"STATUS_REASON":1,"STALE_CLAIM":2,"MISSING_DEP":1,"DEP_CYCLE":1,"MISSING_MEMBER":0,"LINK_ASYMMETRY":0,"DEAD_REPORT_LINK":1,"DASHBOARD_DIVERGENCE":0,"PARENT_DIVERGENCE":0,"ORIGIN_UNRESOLVABLE":0}' \
 	"$(printf '%s' "$doc_json" | grep -o '"counts":{[^}]*}')"
+assert_not_contains "a doctor run on a board outside every store root reports no origin finding" "$doc_out" "ORIGIN_UNRESOLVABLE"
 assert_eq "doctor --json pins the total" '"total":8' "$(printf '%s' "$doc_json" | grep -o '"total":[0-9]*')"
 assert_contains "doctor --json records carry code, file, and detail" "$doc_json" \
 	'{"code":"DEP_CYCLE","file":"current/CY-1-20260615-1200-cycle-a.md","detail":"dependency cycle: CY-1 -> CY-2 -> CY-1 (open: current/CY-1-20260615-1200-cycle-a.md)"}'
@@ -8322,7 +8323,10 @@ mkdir "$outside_repo"
 lint_out="$(origin_t "$origin_devroot/projA" lint 2>&1 || true)"
 outside_notes="$(grep -Fc "unresolvable origin $outside_repo (not a git work tree)" <<<"$lint_out" || true)"
 assert_eq "two dev-root spellings of one physical repo consult once" 1 "$outside_notes"
-assert_contains "the symlinked citation reports hard while its physical target is no work tree" "$lint_out" "recorded commit $outside_hash"
+assert_contains "the symlinked citation reports advisory while its physical target is no work tree" "$lint_out" "ADVISORY current/20260606-0910-ext-probe.md: recorded commit $outside_hash"
+doc_out="$(origin_t "$origin_devroot/projA" doctor)"
+doc_ext="$(grep -Fc "ORIGIN_UNRESOLVABLE ext: unresolvable origin $outside_repo (not a git work tree; restore the repository or re-plant the dev-root spelling so the reachability consult can read it)" <<<"$doc_out" || true)"
+assert_eq "two dev-root spellings of one degraded repo report one doctor finding" 1 "$doc_ext"
 rm -rf "$outside_repo"
 mv "$outside_repo.saved" "$outside_repo"
 # Either spelling alone suffices: with the symlink removed, the
@@ -8340,22 +8344,32 @@ rm -rf "$origin_store/ext" "$origin_store/twin" "$outside_root"
 mv "$origin_devroot/projB" "$origin_devroot/projB.saved"
 lint_out="$(origin_t "$origin_devroot/projA" lint 2>&1 || true)"
 assert_not_contains "an absent ground consults no origin" "$lint_out" "unresolvable origin"
-assert_contains "the origin-resident hash reports hard while its ground is absent" "$lint_out" "recorded commit $origin_b_hash"
+assert_contains "the origin-resident hash reports hard while its ground is absent" "$lint_out" "HARD current/20260606-0900-origin-probe.md: recorded commit $origin_b_hash"
 # A dangling dev-root spelling (the planted-symlink geometry when its
 # target vanishes) names its absent target and is dropped the same way.
 ln -s projB.away "$origin_devroot/projB"
 lint_out="$(origin_t "$origin_devroot/projA" lint 2>&1 || true)"
 assert_contains "a dangling dev-root spelling emits the absent-on-disk note" "$lint_out" "unresolvable origin $origin_devroot/projB.away (absent on disk)"
-assert_contains "the origin-resident hash reports hard while its ground dangles" "$lint_out" "recorded commit $origin_b_hash"
+assert_contains "the origin-resident hash reports advisory while its ground dangles" "$lint_out" "ADVISORY current/20260606-0900-origin-probe.md: recorded commit $origin_b_hash"
+assert_contains "the doctor reports the absent-on-disk origin finding with its remediation" "$(origin_t "$origin_devroot/projA" doctor)" "ORIGIN_UNRESOLVABLE projB: unresolvable origin $origin_devroot/projB.away (absent on disk; restore the repository or re-plant the dev-root spelling so the reachability consult can read it)"
 rm "$origin_devroot/projB"
 mv "$origin_devroot/projB.saved" "$origin_devroot/projB"
 
 # An origin that exists but is no work tree is named the same way.
 rm -rf "$origin_devroot/projB"
 mkdir "$origin_devroot/projB"
-lint_out="$(origin_t "$origin_devroot/projA" lint 2>&1 || true)"
+lint_rc=0
+lint_out="$(origin_t "$origin_devroot/projA" lint 2>&1)" || lint_rc=$?
 assert_contains "a non-repository ground emits the named note" "$lint_out" "unresolvable origin $origin_devroot/projB (not a git work tree)"
-assert_contains "the origin-resident hash reports hard while its origin is no work tree" "$lint_out" "recorded commit $origin_b_hash"
+assert_contains "the origin-resident hash reports advisory while its origin is no work tree" "$lint_out" "ADVISORY current/20260606-0900-origin-probe.md: recorded commit $origin_b_hash"
+assert_eq "a degraded consult's lint run exits 0 (the exit signal stays content-attributable)" "0" "$lint_rc"
+origin_doc="$(origin_t "$origin_devroot/projA" doctor)"
+assert_contains "the doctor reports the not-a-work-tree origin finding with its remediation" "$origin_doc" "ORIGIN_UNRESOLVABLE projB: unresolvable origin $origin_devroot/projB (not a git work tree; restore the repository or re-plant the dev-root spelling so the reachability consult can read it)"
+doc_rc=0; origin_t "$origin_devroot/projA" doctor >/dev/null 2>&1 || doc_rc=1
+assert_eq "the doctor keeps exit 0 with origin findings present" "0" "$doc_rc"
+origin_json="$(origin_t "$origin_devroot/projA" doctor --json)"
+assert_contains "the doctor --json record carries code, file, and detail for the degraded origin" "$origin_json" '{"code":"ORIGIN_UNRESOLVABLE","file":"projB","detail":"unresolvable origin '"$origin_devroot"'/projB (not a git work tree; restore the repository or re-plant the dev-root spelling so the reachability consult can read it)"}'
+assert_contains "the doctor --json counts carry the origin class at one" "$origin_json" '"ORIGIN_UNRESOLVABLE":1'
 rm -rf "$origin_devroot/projB"
 mkdir "$origin_devroot/projB"
 git -C "$origin_devroot/projB" init -q
@@ -8366,7 +8380,8 @@ git -C "$origin_devroot/projB" init -q
 lint_out="$(origin_t "$origin_devroot/projA" lint 2>&1 || true)"
 assert_contains "an empty ground emits the no-commits note" "$lint_out" "origin $origin_devroot/projB resolved but contributes no commits"
 assert_not_contains "the committing ground still carries the verdict (no history skip)" "$lint_out" "no reachable git history found"
-assert_contains "the origin-resident hash reports hard while its origin has no commits" "$lint_out" "recorded commit $origin_b_hash"
+assert_contains "the origin-resident hash reports hard while its origin has no commits" "$lint_out" "HARD current/20260606-0900-origin-probe.md: recorded commit $origin_b_hash"
+assert_not_contains "an empty origin fires no doctor finding" "$(origin_t "$origin_devroot/projA" doctor)" "ORIGIN_UNRESOLVABLE"
 
 # With no consulted repo carrying commits at all, each member names its
 # emptiness and the aggregate skip note names the consulted set.
@@ -8376,6 +8391,32 @@ lint_out="$(origin_t "$origin_devroot/projA" lint 2>&1 || true)"
 assert_contains "an empty ground member names its own no-commits note" "$lint_out" "origin $origin_devroot/projA resolved but contributes no commits"
 assert_contains "the aggregate skip note names every consulted repo" "$lint_out" "no reachable git history found from $origin_devroot/projA, $origin_devroot/projB"
 assert_not_contains "a consulted set with no commits reports no reachability finding" "$lint_out" "unreachable from"
+assert_not_contains "a consulted set with no commits reports no doctor origin finding" "$(origin_t "$origin_devroot/projA" doctor)" "ORIGIN_UNRESOLVABLE"
+
+# The mixed ground-failure fixture: a .tasksrc-grounded board whose
+# ground sits outside the dev-root correspondence and is no git work
+# tree while the structural origins resolve — the silent edge the
+# origin notes never named, chain-resolved so the marker leg binds the
+# ground for both surfaces.
+mkdir -p "$origin_root/mixedrepo"
+printf 'project: mixedproj\n' > "$origin_root/mixedrepo/.tasksrc"
+origin_t "$origin_root/mixedrepo" init >/dev/null
+# The aggregate fixture left every consulted repo empty; a fresh commit
+# in projA restores the history the mixed verdict needs to fire.
+echo three >"$origin_devroot/projA/three.txt"
+git -C "$origin_devroot/projA" add three.txt
+git -C "$origin_devroot/projA" commit -qm "three"
+f_mixed="$origin_store/mixedproj/current/20260606-0920-mixed-probe.md"
+printf '%s\n' '# Task: Mixed Probe' '' '**Created:** 2026-06-06 09:00' '**Status:** Triage' '**Priority:** Low' '**Progress:** 0%' '**Owner:**' '**Updated:** 2026-06-06 09:30' '' '## Table of Contents' '' '## Objective' '' '## Success Criteria' '' '## Work Log' '' '- landed commit '"$origin_b_hash"' in the sibling repo' '' '## Execution Log' >"$f_mixed"
+printf '%s\n' 'commit deadbee93 pushed to origin' >>"$f_mixed"
+lint_rc=0
+lint_out="$(origin_t "$origin_root/mixedrepo" lint 2>&1)" || lint_rc=$?
+assert_contains "a failed marker ground emits the named ground note" "$lint_out" "unresolvable ground $origin_root/mixedrepo (not a git work tree)"
+assert_contains "the failed ground's verdict reports advisory" "$lint_out" "ADVISORY current/20260606-0920-mixed-probe.md: recorded commit deadbee93"
+assert_eq "the failed ground's consult demotes the lint exit to 0" "0" "$lint_rc"
+assert_contains "the conditioned verdict drops the board's repo from a groundless consult" "$lint_out" "is unreachable from every structurally grounded project repo"
+assert_not_contains "the conditioned verdict never claims the board's repo without a ground" "$lint_out" "the board's repo and"
+assert_contains "the doctor reports the failed-ground finding with its remediation" "$(origin_t "$origin_root/mixedrepo" doctor)" "ORIGIN_UNRESOLVABLE mixedproj: unresolvable ground $origin_root/mixedrepo (not a git work tree; fix the project's ground so the reachability consult can read it)"
 rm -rf "$origin_root"
 
 section "store seam: a wholly unresolvable consulted set keeps the no-ground note"
