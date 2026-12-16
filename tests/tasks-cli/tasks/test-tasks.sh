@@ -1262,7 +1262,7 @@ assert_eq "rejected names create no file" "$nl_before" "$(ls "$TASKS_DIR/current
 
 section "new: --status is restricted to Triage and Ready outside the test seam"
 # Creation admits only the two intake states: deeper states are lifecycle
-# positions (set/claim/release/close), a directly created Blocked file
+# positions (set and close), a directly created Blocked file
 # would skip the reason coupling, and a directly created terminal file
 # would carry no closure stamps. Probes run with the clock seam unset, in
 # production conditions, via env -u like the CLI-owned-fields guard above;
@@ -1271,7 +1271,7 @@ section "new: --status is restricted to Triage and Ready outside the test seam"
 nst_before="$(ls "$TASKS_DIR/current" | wc -l)"
 nst_err="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --name "IP Status Probe" --status "In Progress" 2>&1 >/dev/null || true)"
 assert_contains "new refuses --status In Progress outside the seam" "$nst_err" "--status accepts only Triage or Ready"
-assert_contains "the refusal names the lifecycle route" "$nst_err" "set/claim/release/close"
+assert_contains "the refusal names the lifecycle route" "$nst_err" "set and close"
 nst_err="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --name "Blocked Status Probe" --status Blocked 2>&1 >/dev/null || true)"
 assert_contains "new refuses --status Blocked outside the seam" "$nst_err" "--status accepts only Triage or Ready"
 nst_err="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --name "Cancelled Status Probe" --status Cancelled 2>&1 >/dev/null || true)"

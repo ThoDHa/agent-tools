@@ -4002,7 +4002,7 @@ cmd_new() {
 		|| die "new: --name must be a single line"
 	valid_status "$status" || die "new: unknown status: $status (valid: $STATUS_VALUES)"
 	# Creation admits only the two intake states: deeper states are
-	# lifecycle positions reachable through set/claim/release/close, and a
+	# lifecycle positions reachable through set and close, and a
 	# directly created Blocked file would skip the reason coupling while a
 	# directly created terminal file would carry no closure stamps. Test
 	# boards pinning the clock seam (TASKS_TEST_CLOCK with TASKS_DIR) admit
@@ -4010,7 +4010,7 @@ cmd_new() {
 	if [[ -z "$TEST_CLOCK" ]]; then
 		case "$status" in
 			"$STATUS_TRIAGE"|"$STATUS_READY") ;;
-			*) die "new: --status accepts only $STATUS_TRIAGE or $STATUS_READY (got: $status; deeper states are lifecycle positions reachable through set/claim/release/close)" ;;
+			*) die "new: --status accepts only $STATUS_TRIAGE or $STATUS_READY (got: $status; deeper states are lifecycle positions reachable through set and close)" ;;
 		esac
 	fi
 	valid_priority "$priority" || die "new: unknown priority: $priority (valid: $PRIORITY_VALUES)"
