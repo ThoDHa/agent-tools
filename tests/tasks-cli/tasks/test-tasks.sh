@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=2051
+EXPECTED_ASSERTIONS=2106
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -36,6 +36,41 @@ export TASKS_TEST_CLOCK="2026-06-15 12:00"
 DASH="$TASKS_DIR/dashboard.md"
 
 t() { "$TASKS_BIN" "$@"; }
+
+# The CLI's own leading-ID extractor, sourced once so suite assertions
+# derive task IDs from created files exactly the way the CLI derives
+# them (one definition, no drift between the two grammars).
+source <(awk '/^task_id_of_basename\(\)/{f=1} f{print} f&&/^\}$/{exit}' "$TASKS_BIN")
+id_of() { task_id_of_basename "${1##*/}"; }
+
+# new_path: the created file path from a creation invocation. new prints
+# two lines since the ID became system-assigned: the assigned task ID
+# first (the caller's prose/dependency reference), the operational path
+# second (what every verb takes). Captures take the path from line 2;
+# assertions needing the assigned ID take it from line 1 via new_id, or
+# derive it from the created file through id_of above.
+new_path() {
+	local out rc
+	out="$(t new "$@")"; rc=$?
+	((rc == 0)) || return "$rc"
+	printf '%s\n' "$out" | sed -n '2p'
+}
+new_id() {
+	local out rc
+	out="$(t new "$@")"; rc=$?
+	((rc == 0)) || return "$rc"
+	printf '%s\n' "$out" | sed -n '1p'
+}
+# wrapped_path RUNNER args...: the created file path from a creation
+# routed through one of the suite's env-scoped wrapper runners (the
+# seam/clock helpers), taking stdout line 2 of that runner's output.
+wrapped_path() {
+	local runner="$1" out rc
+	shift
+	out="$("$runner" "$@")"; rc=$?
+	((rc == 0)) || return "$rc"
+	printf '%s\n' "$out" | sed -n '2p'
+}
 
 edit_stderr_of() { # rest is the edit invocation; echoes its stderr
 	# edit consumes stdin even when refusing, so detach it
@@ -62,7 +97,7 @@ section "init: idempotent on an existing board (G14 pin)"
 # nothing: both subdirs still exist, existing task files survive, and the
 # derived dashboard comes back byte-identical (init only ever renders,
 # and render is a pure function of the task files).
-f_idem="$(t new --id IDM-1 --name "Idempotent Init Target")"
+f_idem="$(new_path --name "Idempotent Init Target")"
 idem_board="$(cat "$DASH")"
 idem_out="$(t init)"
 assert_eq "init on an existing board reports the same directory" "$TASKS_DIR" "$idem_out"
@@ -73,12 +108,235 @@ rm -f "$f_idem"
 t render >/dev/null
 
 section "new"
-f_ip="$(t new --id API-1 --name "Refactor the Auth Flow" --status "In Progress" --priority High)"
-f_tr="$(t new --id API-2 --name "Add Rate Limiting" --priority Low)"
-f_rd="$(t new --id API-3 --name "Document Endpoints" --status Ready --priority Medium)"
+f_ip="$(new_path --name "Refactor the Auth Flow" --status "In Progress" --priority High)"
+f_tr="$(new_path --name "Add Rate Limiting" --priority Low)"
+f_rd="$(new_path --name "Document Endpoints" --status Ready --priority Medium)"
 [[ -f "$f_ip" && -f "$f_tr" && -f "$f_rd" ]] && ok "new creates task files" || bad "new creates task files"
 assert_contains "new writes canonical header" "$(cat "$f_ip")" "**Owner:**"
 assert_contains "new sets Priority" "$(cat "$f_ip")" "**Priority:** High"
+
+section "new: auto-assigned ID output contract"
+# Creation prints two lines: the assigned ID (the caller's prose and
+# dependency reference), then the created file path (the operational
+# handle every verb takes). The ID carries the uniform prefix derived
+# from the board identity name; this battery's TASKS_DIR scratch board
+# is named .tasks, whose basename sanitizes to TASKS. The scaffold's
+# Objective line carries the assigned ID exactly as the retired
+# explicit form wrote it.
+an_out="$(t new --name "Auto Number Output Probe")"
+an_id="$(sed -n '1p' <<<"$an_out")"
+an_file="$(sed -n '2p' <<<"$an_out")"
+[[ "$an_id" =~ ^TASKS-[0-9]+$ ]] && ok "creation prints the assigned ID as line 1" || bad "creation prints the assigned ID as line 1 (got [$an_id])"
+assert_contains "the assigned ID carries the board-derived uniform prefix" "$an_id" "TASKS-"
+[[ -f "$an_file" ]] && ok "creation prints the created file path as line 2" || bad "creation prints the created file path as line 2"
+[[ "$an_file" == "$TASKS_DIR/current/"* ]] && ok "the created file lands under current/" || bad "the created file lands under current/"
+[[ "$(basename "$an_file")" == "$an_id-20260615-1200-auto-number-output-probe.md" ]] \
+	&& ok "the file name is <ID>-<stamp>-<slug>.md under the derived prefix" \
+	|| bad "the file name is <ID>-<stamp>-<slug>.md under the derived prefix (got [$(basename "$an_file")])"
+assert_contains "the scaffold Objective carries the assigned ID" "$(cat "$an_file")" "[$an_id] Auto Number Output Probe"
+assert_eq "id_of derives the leading ID exactly as the CLI extractor does" "$an_id" "$(id_of "$an_file")"
+rm -f "$an_file"
+t render >/dev/null
+
+section "new: prefix derivation shapes"
+# The prefix is the board identity name uppercased and stripped to ASCII
+# letters: a --project pin names its store slice (the slice name is the
+# project name), a --dir/TASKS_DIR pin uses the board directory's
+# basename, a .tasksrc or dev-walk resolution uses the slice it
+# resolved, and non-letters (dashes, digits, dots, underscores) drop
+# out. A name sanitizing to nothing refuses creation fail-closed.
+der_root="$ROOT/derivation"
+der_t() { # <cwd> <args...>: run the CLI from <cwd> under the scratch dev root (the pins unset together: the CLI refuses the clock without TASKS_DIR)
+	local cwd="$1"; shift
+	(cd "$cwd" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$der_root/dev" "$TASKS_BIN" "$@")
+}
+mkdir -p "$der_root/dev/tasks/alpha/current" "$der_root/dev/tasks/alpha/archive" \
+	"$der_root/dev/tasks/alpha-2/current" "$der_root/dev/tasks/alpha-2/archive" \
+	"$der_root/dev/tasks/tech_3.0/current" "$der_root/dev/tasks/tech_3.0/archive" \
+	"$der_root/dev/walkproj" "$der_root/cfgproj" "$der_root/plainname/current" "$der_root/plainname/archive"
+der_a="$(der_t "$der_root" new --project alpha --name "Alpha Pinned Probe" | sed -n '1p')"
+assert_eq "a --project pin derives the slice-name prefix and starts at 1" "ALPHA-1" "$der_a"
+der_b="$(der_t "$der_root" new --project alpha-2 --name "Dash Digit Probe" | sed -n '1p')"
+assert_eq "dashes and digits drop out of the derived prefix" "ALPHA-1" "$der_b"
+der_c="$(der_t "$der_root" new --project tech_3.0 --name "Dots Underscores Probe" | sed -n '1p')"
+assert_eq "dots and underscores drop out of the derived prefix" "TECH-1" "$der_c"
+der_d="$(TASKS_DIR="$der_root/plainname" t new --name "Dir Basename Probe" | sed -n '1p')"
+assert_eq "a --dir board derives its prefix from the directory basename" "PLAINNAME-1" "$der_d"
+mkdir -p "$der_root/dev/tasks/walkproj/current" "$der_root/dev/tasks/walkproj/archive"
+der_e="$(der_t "$der_root/dev/walkproj" new --name "Dev Walk Probe" | sed -n '1p')"
+assert_eq "a dev-walk-resolved slice derives its prefix from the slice name" "WALKPROJ-1" "$der_e"
+printf 'project: cfgslice\n' > "$der_root/cfgproj/.tasksrc"
+mkdir -p "$der_root/dev/tasks/cfgslice/current" "$der_root/dev/tasks/cfgslice/archive"
+der_f="$(der_t "$der_root/cfgproj" new --name "Config Resolved Probe" | sed -n '1p')"
+assert_eq "a .tasksrc-resolved slice derives its prefix from the slice name" "CFGSLICE-1" "$der_f"
+mkdir -p "$der_root/123/current"
+if TASKS_DIR="$der_root/123" t new --name "No Letters Probe" </dev/null >/dev/null 2>&1; then
+	bad "a board name sanitizing to no letters refuses creation"
+else
+	ok "a board name sanitizing to no letters refuses creation"
+fi
+der_err="$(TASKS_DIR="$der_root/123" t new --name "No Letters Probe" 2>&1 >/dev/null || true)"
+assert_contains "the empty-derivation refusal names the board" "$der_err" "cannot derive a task ID prefix from board $der_root/123"
+assert_contains "the empty-derivation refusal names the empty derivation" "$der_err" "carries no letters"
+assert_eq "the refused creation left no file behind" "0" "$(ls "$der_root/123/current" | wc -l)"
+
+section "new: allocation scan"
+# The number is max-plus-one over the per-prefix sequence read from the
+# board files, current/ and archive/ alike, computed under the board
+# lock: archived files hold their numbers, a grandfathered hierarchical
+# ID contributes its first segment, and topical prefixes on the same
+# board do not perturb the derived-prefix scan.
+alloc_dir="$ROOT/alloc-board"
+mkdir -p "$alloc_dir/current" "$alloc_dir/archive"
+alloc_t() { TASKS_DIR="$alloc_dir" t "$@"; }
+assert_eq "a fresh board allocates 1" "ALLOCBOARD-1" "$(alloc_t new --name "Alloc First" | sed -n '1p')"
+assert_eq "the second creation takes max-plus-one" "ALLOCBOARD-2" "$(alloc_t new --name "Alloc Second" | sed -n '1p')"
+alloc_moved="$(ls "$alloc_dir/current/"ALLOCBOARD-1-*.md)"
+mv "$alloc_moved" "$alloc_dir/archive/"
+alloc_t render >/dev/null
+assert_eq "an archived file holds its number against reuse" "ALLOCBOARD-3" "$(alloc_t new --name "Alloc After Archive" | sed -n '1p')"
+printf '# Task: Grand hierarchical\n\n**Created:** 2026-01-01 09:00\n**Status:** Completed\n**Priority:** Low\n**Updated:** 2026-01-01 09:00\n\n## Objective\n' \
+	> "$alloc_dir/archive/ALLOCBOARD-1-7-20260101-0900-grand-hierarchical.md"
+printf '# Task: Topical fixture\n\n**Created:** 2026-01-01 09:00\n**Status:** Ready\n**Priority:** Low\n**Updated:** 2026-01-01 09:00\n\n## Objective\n' \
+	> "$alloc_dir/current/DASH-99-20260101-0900-topical-fixture.md"
+alloc_t render >/dev/null
+assert_eq "a grandfathered hierarchical ID contributes its first segment" "ALLOCBOARD-4" "$(alloc_t new --name "Alloc After Grand" | sed -n '1p')"
+printf '# Task: Grand hierarchical over max\n\n**Created:** 2026-01-01 09:00\n**Status:** Completed\n**Priority:** Low\n**Updated:** 2026-01-01 09:00\n\n## Objective\n' \
+	> "$alloc_dir/current/ALLOCBOARD-9-7-20260101-0900-grand-over-max.md"
+alloc_t render >/dev/null
+assert_eq "a hierarchical first segment above the running max pushes the allocation past it" "ALLOCBOARD-10" "$(alloc_t new --name "Alloc After Over-Max Grand" | sed -n '1p')"
+assert_eq "a topical prefix does not perturb the derived-prefix scan" "ALLOCBOARD-11" "$(alloc_t new --name "Alloc After Topical" | sed -n '1p')"
+
+section "new: concurrent creation serializes"
+# Parallel creators serialize on the board lock the creation span
+# holds: N concurrent invocations mint N distinct contiguous IDs, one
+# file each, and the per-creator renders leave a consistent dashboard.
+# The lock-hold seam widens the lock window so the serialization is
+# proved, not won by scheduler luck (the joint-close pins' pattern).
+conc_dir="$ROOT/conc-new-board"
+conc_new_dir="$ROOT/conc-new-out"
+mkdir -p "$conc_dir/current" "$conc_dir/archive" "$conc_new_dir"
+concfail_new=0
+conc_new_pids=()
+for i in 1 2 3 4 5 6; do
+	( TASKS_DIR="$conc_dir" TASKS_TEST_LOCK_HOLD_MS=300 t new --name "Concurrency Racer $i" >"$conc_new_dir/out.$i" 2>&1 ) &
+	conc_new_pids+=("$!")
+done
+for conc_pid in "${conc_new_pids[@]}"; do wait "$conc_pid" || concfail_new=$((concfail_new + 1)); done
+assert_eq "every concurrent creator exited 0" "0" "$concfail_new"
+conc_ids="$(for i in 1 2 3 4 5 6; do sed -n '1p' "$conc_new_dir/out.$i"; done | LC_ALL=C sort)"
+assert_eq "six creators mint six distinct IDs" "6" "$(printf '%s\n' "$conc_ids" | sort -u | wc -l)"
+assert_eq "the six IDs are contiguous from 1" "$(printf 'CONCNEWBOARD-%s\n' 1 2 3 4 5 6)" "$conc_ids"
+assert_eq "one file per creator landed" "6" "$(ls "$conc_dir/current" | grep -c '^CONCNEWBOARD-[0-9]*-')"
+assert_eq "the serialized renders leave a consistent dashboard" "6" "$(grep -c 'Concurrency Racer' "$conc_dir/dashboard.md")"
+
+section "new: --id and --force removal refusals"
+# The ID is not part of the creation contract: --id and --force are
+# recognized and refused with the removal message ahead of every other
+# validation, and nothing is created. The usage text documents the new
+# contract, not the retired flag.
+rm_before="$(ls "$TASKS_DIR/current" | wc -l)"
+newid_err="$(t new --id TASKS-98 --name "Refused Id Probe" 2>&1 >/dev/null || true)"
+refuse "new refuses a valued --id" new --id TASKS-98 --name "Refused Id Probe"
+assert_contains "the --id refusal names the removal" "$newid_err" "new: --id is removed"
+assert_contains "the --id refusal states the auto-assignment contract" "$newid_err" "the task ID is assigned from the project"
+refuse "new refuses the --id= form" new --id=TASKS-98 --name "Refused Id Probe"
+refuse "new refuses --force" new --force --name "Refused Force Probe"
+newforce_err="$(t new --force --name "Refused Force Probe" 2>&1 >/dev/null || true)"
+assert_contains "the --force refusal names the removal" "$newforce_err" "new: --force is removed"
+refuse "new refuses the --force= form" new --force=1 --name "Refused Force Probe"
+newforce_eq_err="$(t new --force=1 --name "Refused Force Probe" 2>&1 >/dev/null || true)"
+assert_contains "the --force= refusal names the removal" "$newforce_eq_err" "new: --force is removed"
+assert_eq "the refused creations left no files behind" "$rm_before" "$(ls "$TASKS_DIR/current" | wc -l)"
+assert_not_contains "the usage no longer documents new --id" "$(t help)" "new --id"
+assert_contains "the usage names the assigned-ID contract" "$(t help)" "The task ID is assigned from the board"
+
+section "new: grandfathered IDs resolve on a mixed board"
+# Boards carry topical prefixes and grandfathered hierarchical IDs
+# indefinitely (no migration renames): every read and write verb keeps
+# resolving them on a board that also carries auto-assigned tasks, and
+# creation mints only the flat uniform shape.
+grand_store="$ROOT/grand-store"
+grand_dir="$grand_store/tasks/grand-board"
+mkdir -p "$grand_dir/current" "$grand_dir/archive"
+printf '# Task: Topical Resident\n\n**Created:** 2026-06-01 09:00\n**Status:** Completed\n**Priority:** Low\n**Updated:** 2026-06-01 09:00\n\n## Objective\n' \
+	> "$grand_dir/current/LRU-4-20260601-0900-topical-resident.md"
+printf '# Task: Hierarchical Resident\n\n**Created:** 2026-06-01 09:00\n**Status:** Ready\n**Priority:** Low\n**Updated:** 2026-06-01 09:00\n\n## Objective\n\n## Success Criteria\n\n- [x] TODO\n' \
+	> "$grand_dir/current/ORCH-4-6-8-20260601-0900-hierarchical-resident.md"
+grand_t() { TASKS_DIR="$grand_dir" TASKS_DEV_ROOT="$grand_store" t "$@"; }
+grand_auto="$(TASKS_DIR="$grand_dir" new_path --name "Mixed Board Auto Task")"
+grand_topical="$grand_dir/current/LRU-4-20260601-0900-topical-resident.md"
+grand_hier="$grand_dir/current/ORCH-4-6-8-20260601-0900-hierarchical-resident.md"
+assert_contains "show resolves a grandfathered topical ID" "$(grand_t show "$(basename "$grand_topical")" --raw)" "# Task: Topical Resident"
+grand_t claim "$(basename "$grand_topical")" --owner grand-claimer >/dev/null
+assert_contains "claim owns a grandfathered topical file" "$(grep -oP '^\*\*Owner:\*\*\s+\K.*' "$grand_topical")" "grand-claimer"
+grand_t release "$(basename "$grand_topical")" --generation "$(gen_of "$grand_topical")" >/dev/null
+[[ -e "$grand_topical.claim" ]] && bad "release clears a grandfathered topical claim" || ok "release clears a grandfathered topical claim"
+grand_t set "$grand_hier" Priority=High >/dev/null
+assert_contains "set writes a grandfathered hierarchical file" "$(grep -oP '^\*\*Priority:\*\*\s+\K.*' "$grand_hier")" "High"
+grand_t edit "$grand_topical" --section Objective --append <<<"- topical edit probe" >/dev/null
+assert_contains "edit appends a grandfathered topical file" "$(cat "$grand_topical")" "topical edit probe"
+grand_t log "$grand_hier" --from grand "hierarchical log probe" >/dev/null
+assert_contains "log appends a grandfathered hierarchical file" "$(cat "$grand_hier")" "grand: hierarchical log probe"
+grand_report="$(printf 'grandfathered report body\n' | grand_t report "$grand_hier" --slug grand-probe --from grand-claimer --digest "grandfathered deposit")"
+assert_eq "report deposits against a grandfathered hierarchical file" \
+	"$grand_dir/reports/$(basename "$grand_hier")/01-grand-probe.md" "$grand_report"
+[[ -f "$grand_report" ]] && ok "the grandfathered report deposit lands" || bad "the grandfathered report deposit lands"
+grand_t link "$(basename "$grand_topical")" "grand-board/$(id_of "$grand_hier")" >/dev/null
+assert_eq "link writes a grandfathered declarer's Linked field" "grand-board/ORCH-4-6-8" \
+	"$(grep -oP '^\*\*Linked:\*\*\s+\K.*' "$grand_topical")"
+assert_eq "link writes the grandfathered target's Linked field back" "grand-board/LRU-4" \
+	"$(grep -oP '^\*\*Linked:\*\*\s+\K.*' "$grand_hier")"
+TASKS_TEST_CLOCK="2026-06-16 08:00" grand_t close "$grand_hier" >/dev/null
+assert_eq "close completes a grandfathered hierarchical file" "Completed" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$grand_hier")"
+grand_t archive "$grand_topical" >/dev/null
+[[ -f "$grand_dir/archive/$(basename "$grand_topical")" ]] && ok "archive moves a grandfathered topical file" || bad "archive moves a grandfathered topical file"
+assert_contains "the mixed board renders the auto-assigned task" "$(cat "$grand_dir/dashboard.md")" "Mixed Board Auto Task"
+assert_eq "creation on a grandfathered board continues the derived sequence" "GRANDBOARD-2" "$(grand_t new --name "Mixed Board Second" | sed -n '1p')"
+
+section "new: flat-ID dependency closure gate"
+# The child-creation flow needs no CLI surface: a child is created by
+# plain new, and the parent's dependency surfaces cite the child's
+# auto-assigned flat ID; the closure gate blocks until the child is
+# terminal, on the section and declaration-line surface classes, with
+# no hierarchical ID grammar anywhere.
+dep_dir="$ROOT/dep-board"
+mkdir -p "$dep_dir/current" "$dep_dir/archive"
+dep_t() { TASKS_DIR="$dep_dir" t "$@"; }
+dep_parent="$(TASKS_DIR="$dep_dir" new_path --name "Flat Gate Parent" --status Ready)"
+dep_child="$(TASKS_DIR="$dep_dir" new_path --name "Flat Gate Child" --status Ready)"
+dep_child_id="$(id_of "$dep_child")"
+[[ -f "$dep_parent" && -f "$dep_child" ]] && ok "parent and child created through plain new" || bad "parent and child created through plain new"
+[[ "$dep_child_id" =~ ^DEPBOARD-[0-9]+$ ]] && ok "the child's assigned ID is flat" || bad "the child's assigned ID is flat (got [$dep_child_id])"
+dep_t edit "$dep_parent" --section Dependencies --append <<<"- $dep_child_id" >/dev/null
+assert_contains "the parent's Dependencies section names the child's flat ID" "$(dep_t show "$dep_parent" --section Dependencies)" "$dep_child_id"
+if dep_t close "$dep_parent" </dev/null >/dev/null 2>&1; then
+	bad "an open flat-ID child blocks the parent's close"
+else
+	ok "an open flat-ID child blocks the parent's close"
+fi
+dep_err="$(dep_t close "$dep_parent" 2>&1 >/dev/null || true)"
+assert_contains "the block refusal names the child's flat ID" "$dep_err" "$dep_child_id"
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$dep_parent"
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$dep_child"
+TASKS_TEST_CLOCK="2026-06-16 09:00" dep_t close "$dep_child" >/dev/null
+assert_eq "the child closes clean through its own close" "Completed" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$dep_child")"
+TASKS_TEST_CLOCK="2026-06-16 09:30" dep_t close "$dep_parent" >/dev/null
+assert_eq "the terminal child unlocks the parent's close" "Completed" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$dep_parent")"
+dep_parent2="$(TASKS_DIR="$dep_dir" new_path --name "Flat Gate Decl Parent" --status Ready)"
+dep_child2="$(TASKS_DIR="$dep_dir" new_path --name "Flat Gate Decl Child" --status Ready)"
+dep_child2_id="$(id_of "$dep_child2")"
+dep_t edit "$dep_parent2" --section Objective --append <<<"**Child tasks:** $dep_child2_id" >/dev/null
+if dep_t close "$dep_parent2" </dev/null >/dev/null 2>&1; then
+	bad "a declared flat-ID child blocks through the declaration line"
+else
+	ok "a declared flat-ID child blocks through the declaration line"
+fi
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$dep_child2"
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$dep_parent2"
+TASKS_TEST_CLOCK="2026-06-16 10:00" dep_t close "$dep_child2" >/dev/null
+TASKS_TEST_CLOCK="2026-06-16 10:30" dep_t close "$dep_parent2" >/dev/null
+assert_eq "the terminal declared child unlocks the declaration-line parent" "Completed" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$dep_parent2")"
 
 section "set (progress + updated)"
 t set "$f_ip" Progress=45% >/dev/null
@@ -198,7 +456,7 @@ section "release: tokenless foreign release refused, tokened release completes c
 # This section is the updated pin; the behavior-change record rides the
 # same landing (child Work Log + report) per the protocol's
 # behavior-change rule.
-f_xo="$(t new --id XOWN-1 --name "Cross Owner Release Target")"
+f_xo="$(new_path --name "Cross Owner Release Target")"
 t claim "$f_xo" --owner session-alice >/dev/null
 assert_contains "claim sets the owning session" "$(grep -oP '^\*\*Owner:\*\*\s+\K.*' "$f_xo")" "session-alice"
 xo_err_file="$ROOT/xo-release-err.txt"
@@ -218,7 +476,7 @@ assert_contains "a refused foreign release leaves Owner set" "$(grep -oP '^\*\*O
 # reclaimed owner drops it holding only the token - the quote-2 repro,
 # where even after reclaim a fresh-pid caller's session_id() matches
 # nothing and the token is the sole evidence it holds.
-f_xok="$(t new --id XOWN-2 --name "Tokened Foreign Release Target")"
+f_xok="$(new_path --name "Tokened Foreign Release Target")"
 TASKS_SESSION=session-alice t claim "$f_xok" >/dev/null
 TASKS_SESSION=manager t reclaim "$f_xok" --owner session-bob >/dev/null
 xok_err_file="$ROOT/xok-release-err.txt"
@@ -249,7 +507,7 @@ section "ABA guard: a stale generation's late release cannot drop a successor's 
 # generation decides: the stale token is refused even under the successor's
 # identity, the successor's claim survives intact, and the successor's own
 # correct-token release succeeds.
-f_aba="$(t new --id ABA-1 --name "ABA Guard Target")"
+f_aba="$(new_path --name "ABA Guard Target")"
 TASKS_SESSION=session-aba t claim "$f_aba" >/dev/null
 gen1="$(sed -n 's/^generation //p' "$f_aba.claim")"
 [[ "$gen1" =~ ^[0-9a-f]{16}$ ]] && ok "claim sidecar carries a generation token" || bad "claim sidecar carries a generation token"
@@ -274,7 +532,7 @@ rm -f "$f_aba"
 # holder replays, and a tokenless release under that identity must refuse
 # - before the token requirement, it deleted the successor's claim with
 # no token at all.
-f_aba2="$(t new --id ABA-2 --name "ABA Unguarded Interleaving")"
+f_aba2="$(new_path --name "ABA Unguarded Interleaving")"
 TASKS_SESSION=session-replayed t claim "$f_aba2" >/dev/null
 TASKS_SESSION=manager t reclaim "$f_aba2" --owner session-replayed >/dev/null
 gen_reissued="$(gen_of "$f_aba2")"
@@ -296,7 +554,7 @@ t render >/dev/null
 # token-required message, a stale token presented from a foreign
 # identity trips the mismatch guard before the ownership verdict, and
 # only the reissued token closes, dropping the successor's claim.
-f_aba3="$(t new --id ABA-3 --name "ABA Close Interleaving")"
+f_aba3="$(new_path --name "ABA Close Interleaving")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_aba3"
 TASKS_SESSION=session-closeplay t claim "$f_aba3" >/dev/null
 gen_close1="$(gen_of "$f_aba3")"
@@ -323,7 +581,7 @@ t render >/dev/null
 # presenting the claim's token, and a foreign session holding the
 # current token completes the close cross-process (the TASKS-2 flip),
 # the quote-3 recovery flow without sidecar surgery.
-f_fc="$(t new --id FCL-1 --name "Foreign Close Target")"
+f_fc="$(new_path --name "Foreign Close Target")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_fc"
 t claim "$f_fc" --owner session-holder >/dev/null
 fc_err="$(TASKS_SESSION=session-foreign t close "$f_fc" 2>&1 >/dev/null || true)"
@@ -336,7 +594,7 @@ assert_contains "the refused foreign close leaves the status open" "$(grep -oP '
 TASKS_SESSION=session-holder t close "$f_fc" --generation "$(gen_of "$f_fc")" >/dev/null
 [[ ! -f "$f_fc.claim" ]] && ok "the owner's own tokened close releases the claim" || bad "the owner's own tokened close releases the claim"
 assert_contains "the owner's close lands the closure" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$f_fc")" "Completed"
-f_fc2="$(t new --id FCL-2 --name "Tokened Foreign Close Target")"
+f_fc2="$(new_path --name "Tokened Foreign Close Target")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_fc2"
 TASKS_SESSION=session-holder t claim "$f_fc2" >/dev/null
 TASKS_SESSION=session-foreign t close "$f_fc2" --generation "$(gen_of "$f_fc2")" >/dev/null
@@ -352,7 +610,7 @@ section "expiry-on-read: an expired claim refuses takeover and routes to the man
 # sized past the fleet's multi-hour usage-limit parks), so 06-14 11:00 is
 # expired against the pinned 06-15 12:00 clock, and 06-14 12:00 (exactly
 # TTL) is the not-expired boundary.
-f_exp="$(t new --id EXP-1 --name "Expired Claim Target")"
+f_exp="$(new_path --name "Expired Claim Target")"
 t claim "$f_exp" --owner session-expired >/dev/null
 printf '%s\ngeneration 0123456789abcdef\ncreated 2026-06-14 11:00\n' "session-expired" >"$f_exp.claim"
 exp_err="$(t claim "$f_exp" --owner newcomer 2>&1 >/dev/null || true)"
@@ -392,7 +650,7 @@ section "claim heartbeat: log and report checkpoints refresh the owning session'
 # session's checkpoint never extends the claim and says so on stderr
 # (the reclaimed-then-resumed worker discovers the takeover at its next
 # checkpoint instead of failing on a later write).
-f_hb="$(t new --id HB-1 --name "Heartbeat Target")"
+f_hb="$(new_path --name "Heartbeat Target")"
 t claim "$f_hb" --owner session-hb >/dev/null
 printf '%s\ngeneration 0123456789abcdef\ncreated 2026-06-14 07:00\n' "session-hb" >"$f_hb.claim"
 hb_err="$(TASKS_TEST_CLOCK="2026-06-15 13:00" TASKS_SESSION=session-hb t log "$f_hb" "heartbeat checkpoint" 2>&1 >/dev/null)"
@@ -418,7 +676,7 @@ rm -f "$ROOT/hb-foreign-err.txt"
 # completes under the same env value. This is the quote-1 anchor's
 # remediation path: one stable value per harness session closes the
 # per-process degradation the hostname-pid default causes.
-f_hb2="$(t new --id HB-2 --name "Stable Session Heartbeat Target")"
+f_hb2="$(new_path --name "Stable Session Heartbeat Target")"
 hb2_err="$(TASKS_SESSION=session-stable t claim "$f_hb2" 2>&1 >/dev/null)"
 assert_not_contains "a TASKS_SESSION-claimed claim emits no warning" "$hb2_err" "warning:"
 hb2_err2="$(TASKS_TEST_CLOCK="2026-06-15 18:00" TASKS_SESSION=session-stable t log "$f_hb2" "stable checkpoint" 2>&1 >/dev/null)"
@@ -436,7 +694,7 @@ section "claim: unset identity warns on stderr and still succeeds"
 # hostname-pid fallback of the claiming process, so the next invocation
 # is a stranger to this claim and no heartbeat can refresh; the claim
 # still succeeds and the warning names the override.
-f_cw="$(t new --id CW-1 --name "Unset Identity Claim Target")"
+f_cw="$(new_path --name "Unset Identity Claim Target")"
 cw_err_file="$ROOT/cw-claim-err.txt"
 env -u TASKS_SESSION "$TASKS_BIN" claim "$f_cw" >/dev/null 2>"$cw_err_file"; cw_rc=$?
 assert_eq "the unset-identity claim still succeeds" "0" "$cw_rc"
@@ -445,10 +703,10 @@ assert_contains "the unset-identity warning names the per-process consequence" "
 [[ -f "$f_cw.claim" ]] && ok "the unset-identity claim still writes the sidecar" || bad "the unset-identity claim still writes the sidecar"
 cw_owner="$(sed -n '1p' "$f_cw.claim")"
 [[ "$cw_owner" =~ ^.+-[0-9]+$ ]] && ok "the unset-identity owner reads as hostname-pid" || bad "the unset-identity owner reads as hostname-pid"
-f_cw2="$(t new --id CW-2 --name "Quiet Claim Session Target")"
+f_cw2="$(new_path --name "Quiet Claim Session Target")"
 cw2_err="$(TASKS_SESSION=session-quiet t claim "$f_cw2" 2>&1 >/dev/null)"
 assert_eq "a TASKS_SESSION-set claim emits no warning" "" "$cw2_err"
-f_cw3="$(t new --id CW-3 --name "Quiet Claim Owner Target")"
+f_cw3="$(new_path --name "Quiet Claim Owner Target")"
 cw3_err="$(env -u TASKS_SESSION "$TASKS_BIN" claim "$f_cw3" --owner session-explicit 2>&1 >/dev/null)"
 assert_eq "an --owner claim emits no warning" "" "$cw3_err"
 TASKS_SESSION="$cw_owner" t release "$f_cw" --generation "$(gen_of "$f_cw")" >/dev/null
@@ -462,7 +720,7 @@ section "claim.expired records once per generation"
 # not N: the ledger tail carries the open expired episode for the
 # generation, and reclaim closes it so a re-expired successor records
 # fresh.
-f_e6="$(t new --id EXPD-1 --name "Expired Probe Dedup")"
+f_e6="$(new_path --name "Expired Probe Dedup")"
 t claim "$f_e6" --owner session-dead >/dev/null
 printf '%s\ngeneration 0123456789abcdef\ncreated 2026-06-14 11:00\n' "session-dead" >"$f_e6.claim"
 e6_before="$(t events --json | grep -oP '"total":\K[0-9]+')"
@@ -492,9 +750,9 @@ section "live-board migration: legacy owner-only sidecars gain tokens, owners su
 # migrated owner releases with the token the sidecar now carries (read
 # below the way a real owner captures it); an owner that lost it routes
 # through manager reclaim, so the upgrade strands nobody.
-f_m1="$(t new --id MIG-1 --name "Migration One")"
-f_m2="$(t new --id MIG-2 --name "Migration Two")"
-f_m3="$(t new --id MIG-3 --name "Migration Three")"
+f_m1="$(new_path --name "Migration One")"
+f_m2="$(new_path --name "Migration Two")"
+f_m3="$(new_path --name "Migration Three")"
 printf '%s\n' "session-mig-1" >"$f_m1.claim"
 printf '%s\n' "session-mig-2" >"$f_m2.claim"
 printf '%s\n' "session-mig-3" >"$f_m3.claim"
@@ -534,7 +792,7 @@ rm -f "$f_m1" "$f_m2" "$f_m3" "$f_m1.claim" "$f_m3.claim"
 t render >/dev/null
 
 section "reclaim: manager-owned recovery, explicit and idempotent"
-f_rec="$(t new --id REC-1 --name "Reclaim Target")"
+f_rec="$(new_path --name "Reclaim Target")"
 rec_out="$(TASKS_SESSION=manager t reclaim "$f_rec")"
 assert_contains "reclaim without a claim is a no-op success" "$rec_out" "no claim to reclaim"
 t claim "$f_rec" --owner session-stalled >/dev/null
@@ -555,12 +813,12 @@ t render >/dev/null
 rm -f "$f_rec"
 
 section "claims sweep states: fresh, expired, orphan, terminal"
-f_cl_fresh="$(t new --id CLF-1 --name "Claim Fresh")"
+f_cl_fresh="$(new_path --name "Claim Fresh")"
 t claim "$f_cl_fresh" --owner session-fresh >/dev/null
-f_cl_dead="$(t new --id CLD-1 --name "Claim Dead")"
+f_cl_dead="$(new_path --name "Claim Dead")"
 printf '%s\ngeneration 1111222233334444\ncreated 2026-06-14 07:00\n' "session-dead" >"$f_cl_dead.claim"
 printf '%s\ngeneration 5555666677778888\ncreated 2026-06-15 12:00\n' "session-orphan" >"$TASKS_DIR/current/GHOST-1.md.claim"
-f_cl_term="$(t new --id CLT-1 --name "Claim Terminal")"
+f_cl_term="$(new_path --name "Claim Terminal")"
 t set "$f_cl_term" Status=Cancelled "Status Reason=sweep probe" >/dev/null
 printf '%s\ngeneration 9999aaaabbbbcccc\ncreated 2026-06-15 12:00\n' "session-left" >"$f_cl_term.claim"
 cl_out="$(t claims)"
@@ -584,7 +842,7 @@ section "typed event ledger: claim lifecycle and attempt provenance"
 # runs from the repo checkout, so the git provenance fields are populated
 # here; the empty case is the unparseable-context fallback, pinned by
 # shape only.
-f_ev="$(t new --id EVT-1 --name "Event Ledger Target")"
+f_ev="$(new_path --name "Event Ledger Target")"
 ev_rel="current/$(basename "$f_ev")"
 t claim "$f_ev" --owner session-worker >/dev/null
 t log "$f_ev" --from session-worker "checkpoint one" >/dev/null
@@ -621,7 +879,7 @@ assert_contains "the release-verb completion records the not-run outcome" "$ev_c
 assert_contains "the completed record names the releasing session" "$ev_completed" '"released_by":"session-worker"'
 
 section "typed event ledger: outcome per release arm"
-f_evc="$(t new --id EVT-2 --name "Event Outcome Close")"
+f_evc="$(new_path --name "Event Outcome Close")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_evc"
 t claim "$f_evc" --owner session-closer >/dev/null
 TASKS_SESSION=session-closer t close "$f_evc" --generation "$(gen_of "$f_evc")" >/dev/null
@@ -629,13 +887,13 @@ evc2_completed="$(t events --task "current/$(basename "$f_evc")" --json | grep '
 assert_contains "the close completion records the pass outcome" "$evc2_completed" '"outcome":"pass"'
 evc2_row="$(t events --task "current/$(basename "$f_evc")" --type attempt.completed | grep '^EVENT' | tail -1)"
 assert_contains "the human row shows the execution outcome" "$evc2_row" "outcome=pass"
-f_evt="$(t new --id EVT-3 --name "Event Outcome Cancel")"
+f_evt="$(new_path --name "Event Outcome Cancel")"
 t set "$f_evt" Status=Blocked "Status Reason=cancel probe" >/dev/null
 t claim "$f_evt" --owner session-canceler >/dev/null
 TASKS_SESSION=session-canceler t close "$f_evt" --cancelled --generation "$(gen_of "$f_evt")" >/dev/null
 evt_completed="$(t events --task "current/$(basename "$f_evt")" --json | grep 'attempt.completed' | tail -1)"
 assert_contains "the cancelled closure records the outcome" "$evt_completed" '"outcome":"cancelled"'
-f_evs="$(t new --id EVT-4 --name "Event Outcome Terminal Set")"
+f_evs="$(new_path --name "Event Outcome Terminal Set")"
 t claim "$f_evs" --owner session-setter >/dev/null
 TASKS_SESSION=session-setter t set "$f_evs" --generation "$(gen_of "$f_evs")" Status=Cancelled "Status Reason=set probe" >/dev/null
 evs_completed="$(t events --task "current/$(basename "$f_evs")" --json | grep 'attempt.completed' | tail -1)"
@@ -643,7 +901,7 @@ assert_contains "the terminal-set release records the outcome" "$evs_completed" 
 rm -f "$f_evc" "$f_evt" "$f_evs"
 # A release with no started record for the task (a hand-written drift
 # sidecar) completes unpaired: attempt_id is omitted, never empty.
-f_evu="$(t new --id EVT-5 --name "Event Unpaired Completion")"
+f_evu="$(new_path --name "Event Unpaired Completion")"
 printf '%s\ngeneration 1111222233334444\ncreated 2026-06-15 12:00\n' "session-drift" >"$f_evu.claim"
 TASKS_SESSION=session-drift t release "$f_evu" --generation 1111222233334444 >/dev/null
 evu_completed="$(t events --task "current/$(basename "$f_evu")" --json | grep 'attempt.completed' | tail -1)"
@@ -656,18 +914,18 @@ t render >/dev/null
 # or errored attempt with its real execution verdict, so a failed fix
 # round reads outcome=fail in the events reader and stays distinguishable
 # from an unstarted one (a plain release); any other value refuses.
-f_evf="$(t new --id EVT-6 --name "Event Release Outcome Fail")"
+f_evf="$(new_path --name "Event Release Outcome Fail")"
 t claim "$f_evf" --owner session-failer >/dev/null
 TASKS_SESSION=session-failer t release "$f_evf" --generation "$(gen_of "$f_evf")" --outcome fail >/dev/null
 evf_completed="$(t events --task "current/$(basename "$f_evf")" --json | grep 'attempt.completed' | tail -1)"
 assert_contains "the released-with-fail attempt reads outcome=fail" "$evf_completed" '"outcome":"fail"'
 assert_not_contains "the failed release stays distinguishable from not-run" "$evf_completed" '"outcome":"not-run"'
-f_eve="$(t new --id EVT-7 --name "Event Release Outcome Error")"
+f_eve="$(new_path --name "Event Release Outcome Error")"
 t claim "$f_eve" --owner session-errer >/dev/null
 TASKS_SESSION=session-errer t release "$f_eve" --generation "$(gen_of "$f_eve")" --outcome=error >/dev/null
 eve_completed="$(t events --task "current/$(basename "$f_eve")" --json | grep 'attempt.completed' | tail -1)"
 assert_contains "the released-with-error attempt reads outcome=error" "$eve_completed" '"outcome":"error"'
-f_evo="$(t new --id EVT-8 --name "Event Release Outcome Constrained")"
+f_evo="$(new_path --name "Event Release Outcome Constrained")"
 t claim "$f_evo" --owner session-outcomer >/dev/null
 evo_gen="$(gen_of "$f_evo")"
 evo_err="$(TASKS_SESSION=session-outcomer t release "$f_evo" --generation "$evo_gen" --outcome pass 2>&1 >/dev/null || true)"
@@ -773,7 +1031,7 @@ evc_root="$ROOT/events-concurrent"
 t init --dir "$evc_root/.tasks" >/dev/null
 ev_pids=()
 for i in 1 2 3 4 5 6; do
-	evc_file="$(t new --dir "$evc_root/.tasks" --id "EVC-$i" --name "Concurrent Event Target")"
+	evc_file="$(t new --dir "$evc_root/.tasks" --name "Concurrent Event Target" | sed -n '2p')"
 	( t claim --dir "$evc_root/.tasks" "$evc_file" --owner "evc-$i" >/dev/null 2>&1 \
 		&& TASKS_SESSION="evc-$i" t release --dir "$evc_root/.tasks" "$evc_file" --generation "$(sed -n 's/^generation //p' "$evc_file.claim")" >/dev/null 2>&1 ) &
 	ev_pids+=("$!")
@@ -821,7 +1079,7 @@ dirout="$(t init --dir "$dirtasks")"
 assert_eq "init --dir reports the requested directory" "$dirtasks" "$dirout"
 [[ -d "$dirtasks/current" && -d "$dirtasks/archive" && -f "$dirtasks/dashboard.md" ]] \
 	&& ok "init --dir scaffolds the requested directory" || bad "init --dir scaffolds the requested directory"
-f_dir="$(t new --id DIR-1 --name "Dir Flag Task" --dir "$dirtasks")"
+f_dir="$(new_path --name "Dir Flag Task" --dir "$dirtasks")"
 [[ -f "$f_dir" ]] && ok "new --dir creates the task in the requested directory" || bad "new --dir creates the task in the requested directory"
 t set --dir "$dirtasks" "$(basename "$f_dir")" Status=Ready Progress=25% >/dev/null
 t render --dir "$dirtasks"
@@ -840,7 +1098,7 @@ assert_contains "init refuses a valueless --dir" "$init_guard_err" "init: --dir 
 render_guard_err="$(t render --dir --bogus 2>&1 >/dev/null || true)"
 assert_contains "render refuses a valueless --dir" "$render_guard_err" "render: --dir requires a value"
 new_guard_err="$(t new --id --API-9 2>&1 >/dev/null || true)"
-assert_contains "new refuses a valueless --id" "$new_guard_err" "new: --id requires a value"
+assert_contains "new refuses a valueless --id with the removal message" "$new_guard_err" "new: --id is removed"
 set_guard_err="$(t set --dir --bogus 2>&1 >/dev/null || true)"
 assert_contains "set refuses a valueless --dir" "$set_guard_err" "set: --dir requires a value"
 claim_guard_err="$(t claim "$f_tr" --owner --bogus 2>&1 >/dev/null || true)"
@@ -852,7 +1110,7 @@ assert_contains "init refuses a trailing --dir" "$init_guard_err" "init: --dir r
 render_guard_err="$(t render --dir 2>&1 >/dev/null || true)"
 assert_contains "render refuses a trailing --dir" "$render_guard_err" "render: --dir requires a value"
 new_guard_err="$(t new --id 2>&1 >/dev/null || true)"
-assert_contains "new refuses a trailing --id" "$new_guard_err" "new: --id requires a value"
+assert_contains "new refuses a trailing --id with the removal message" "$new_guard_err" "new: --id is removed"
 set_guard_err="$(t set --dir 2>&1 >/dev/null || true)"
 assert_contains "set refuses a trailing --dir" "$set_guard_err" "set: --dir requires a value"
 claim_guard_err="$(t claim "$f_tr" --owner 2>&1 >/dev/null || true)"
@@ -866,13 +1124,13 @@ section "--flag=VALUE long form"
 # verbatim while the space form stays exactly as it is today.
 escdir="$ROOT/longform/.tasks"
 t init --dir="$escdir" >/dev/null
-f_esc1="$(t new --id=ESC-1 --name=--force --status=Ready --priority=High --dir="$escdir")"
+f_esc1="$(new_path --name=--force --status=Ready --priority=High --dir="$escdir")"
 [[ -f "$f_esc1" ]] && ok "new accepts long-form options" || bad "new accepts long-form options"
 assert_contains "new --name=--force writes the raw name" "$(head -1 "$f_esc1")" "# Task: --force"
-assert_contains "new --name=--force writes the raw objective" "$(cat "$f_esc1")" "[ESC-1] --force"
+assert_contains "new --name=--force writes the raw objective" "$(cat "$f_esc1")" "[$(id_of "$f_esc1")] --force"
 assert_contains "new --status= writes the status" "$(cat "$f_esc1")" "**Status:** Ready"
 assert_contains "new --priority= writes the priority" "$(cat "$f_esc1")" "**Priority:** High"
-f_esc2="$(t new --id=ESC-2 --name "Long Form Target")"
+f_esc2="$(new_path --name "Long Form Target")"
 [[ -f "$f_esc2" ]] && ok "long and space forms mix in one invocation" || bad "long and space forms mix in one invocation"
 t render --dir="$escdir" >/dev/null
 assert_contains "render --dir= rebuilds the requested board" "$(cat "$escdir/dashboard.md")" "--force"
@@ -903,13 +1161,13 @@ assert_contains "edit --section= replaces the body" "$(cat "$f_esc2")" "Long for
 show_lf="$(t show "$f_esc2" --tail=1)"
 assert_eq "show --tail=1 prints one entry" "1" "$(grep -c '^### ' <<<"$show_lf")"
 assert_contains "show --tail= includes the newest entry" "$show_lf" "Worker-LF2: Long form log entry"
-refuse "new rejects an empty --name= value" new --id=ESC-9 --name=
+refuse "new rejects an empty --name= value" new --name=
 refuse "report rejects an empty --slug= value" report "$f_esc2" --slug= --digest d
 refuse "new rejects an unknown long-form option" new --bogus=x
 assert_contains "usage documents the long-form escape" "$(t help)" '--name=--force'
 
 section "concurrent set serializes (no lost update)"
-f_cs="$(t new --id API-4 --name "Concurrency Set Target")"
+f_cs="$(new_path --name "Concurrency Set Target")"
 concdir="$(mktemp -d)"
 concfail=0
 file_field() { grep -oP "^\\*\\*$1:\\*\\*\\s+\\K.*" "$f_cs"; }
@@ -940,17 +1198,17 @@ section "status enum validation"
 refuse "set rejects an unknown status" set "$f_cs" Status=Bogus
 assert_contains "rejected status leaves the file untouched" \
 	"$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$f_cs")" "Triage"
-refuse "new rejects an unknown status" new --id API-5 --name "Bogus Status Task" --status Bogus
+refuse "new rejects an unknown status" new --name "Bogus Status Task" --status Bogus
 if t set "$f_cs" Status=Blocked "Status Reason=enum probe" >/dev/null 2>&1; then ok "set accepts a valid status"; else bad "set accepts a valid status"; fi
 t set "$f_cs" Status=Triage >/dev/null
 
 section "priority enum validation"
 # The Priority vocabulary is pinned to the corpus's own set (Low, Medium,
 # High); new and set must reject anything else before any write lands.
-f_pri="$(t new --id PRI-1 --name "Priority Enum Target")"
+f_pri="$(new_path --name "Priority Enum Target")"
 pri_before="$(cat "$f_pri")"
-pri_err="$(t new --id PRI-2 --name "Bad Priority" --priority Critical 2>&1 >/dev/null || true)"
-refuse "new rejects an unknown priority" new --id PRI-2 --name "Bad Priority" --priority Critical
+pri_err="$(t new --name "Bad Priority" --priority Critical 2>&1 >/dev/null || true)"
+refuse "new rejects an unknown priority" new --name "Bad Priority" --priority Critical
 assert_contains "new's priority refusal names the vocabulary" "$pri_err" "valid: Low, Medium, High"
 pri_err="$(t set "$f_pri" Priority=Critical 2>&1 >/dev/null || true)"
 refuse "set rejects an unknown priority" set "$f_pri" Priority=Critical
@@ -958,7 +1216,7 @@ assert_contains "set's priority refusal names the vocabulary" "$pri_err" "valid:
 assert_eq "rejected priorities leave the file byte-identical" "$pri_before" "$(cat "$f_pri")"
 refuse "set rejects an empty-value Priority pair" set "$f_pri" Priority=
 if t set "$f_pri" Priority=High >/dev/null 2>&1; then ok "set accepts a valid priority"; else bad "set accepts a valid priority"; fi
-f_pri_low="$(t new --id PRI-3 --name "Low Priority Task" --priority Low)"
+f_pri_low="$(new_path --name "Low Priority Task" --priority Low)"
 assert_contains "new writes a valid priority" "$(grep -oP '^\*\*Priority:\*\*\s+\K.*' "$f_pri_low")" "Low"
 rm -f "$f_pri" "$f_pri_low"
 t render >/dev/null
@@ -967,7 +1225,7 @@ section "set: Progress must be N% form"
 # The render's percent normalization is a legacy-file fallback, not a
 # license for set: a bare number is refused outright instead of landing
 # unmarked and getting silently coerced at render time.
-f_prg="$(t new --id PRG-1 --name "Progress Format Target")"
+f_prg="$(new_path --name "Progress Format Target")"
 prg_before="$(cat "$f_prg")"
 prg_err="$(t set "$f_prg" Progress=45 2>&1 >/dev/null || true)"
 refuse "set rejects a bare-number Progress" set "$f_prg" Progress=45
@@ -992,39 +1250,14 @@ assert_eq "Progress deletion stays allowed" "0" "$(grep -c '^\*\*Progress:\*\*' 
 rm -f "$f_prg"
 t render >/dev/null
 
-section "new: duplicate ID guard"
-# An ID names one piece of work across the whole board: a second new with
-# a live ID must refuse instead of silently splitting it across two files,
-# current/ and archive/ alike. --force is the documented override for
-# deliberate reuse, and the dash-anchored glob must not false-positive on
-# a longer ID sharing a prefix.
-f_d1="$(t new --id DUP-1 --name "Duplicate Guard First")"
-dup_err="$(t new --id DUP-1 --name "Duplicate Guard Second" 2>&1 >/dev/null || true)"
-refuse "new refuses a duplicate task ID in current/" new --id DUP-1 --name "Duplicate Guard Second"
-assert_contains "duplicate refusal names the existing file" "$dup_err" "$(basename "$f_d1")"
-assert_contains "duplicate refusal names the override" "$dup_err" "--force"
-mv "$f_d1" "$TASKS_DIR/archive/"
-t render >/dev/null
-dup_err="$(t new --id DUP-1 --name "Duplicate Guard Third" 2>&1 >/dev/null || true)"
-refuse "new refuses a duplicate task ID in archive/" new --id DUP-1 --name "Duplicate Guard Third"
-assert_contains "archive-side refusal carries the same override note" "$dup_err" "--force"
-mv "$TASKS_DIR/archive/$(basename "$f_d1")" "$TASKS_DIR/current/"
-t render >/dev/null
-f_d2="$(t new --id DUP-1 --name "Duplicate Guard Second" --force)"
-[[ -f "$f_d2" ]] && ok "--force admits a deliberate ID reuse" || bad "--force admits a deliberate ID reuse"
-f_d3="$(t new --id DUP-11 --name "Near Miss ID")"
-[[ -f "$f_d3" ]] && ok "a longer ID sharing a prefix is not a duplicate" || bad "a longer ID sharing a prefix is not a duplicate"
-rm -f "$f_d1" "$f_d2" "$f_d3"
-t render >/dev/null
-
 section "new: --name must be a single line"
 # The name titles the level-1 heading and the dashboard row; a newline
 # would inject bogus structure into both, so it is refused outright.
 nl_before="$(ls "$TASKS_DIR/current" | wc -l)"
-nl_err="$(t new --id NL-1 --name "$(printf 'two\nlines')" 2>&1 >/dev/null || true)"
-refuse "new rejects a multi-line --name" new --id NL-1 --name "$(printf 'two\nlines')"
+nl_err="$(t new --name "$(printf 'two\nlines')" 2>&1 >/dev/null || true)"
+refuse "new rejects a multi-line --name" new --name "$(printf 'two\nlines')"
 assert_contains "multi-line refusal states the single-line contract" "$nl_err" "--name must be a single line"
-refuse "new rejects a CR-bearing --name" new --id NL-2 --name "$(printf 'cr\rname')"
+refuse "new rejects a CR-bearing --name" new --name "$(printf 'cr\rname')"
 assert_eq "rejected names create no file" "$nl_before" "$(ls "$TASKS_DIR/current" | wc -l)"
 
 section "new: --status is restricted to Triage and Ready outside the test seam"
@@ -1035,24 +1268,25 @@ section "new: --status is restricted to Triage and Ready outside the test seam"
 # production conditions, via env -u like the CLI-owned-fields guard above;
 # the battery's own fixtures (created under the exported TASKS_TEST_CLOCK)
 # keep the full vocabulary through the seam.
-nst_err="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --id NST-1 --name "IP Status Probe" --status "In Progress" 2>&1 >/dev/null || true)"
+nst_before="$(ls "$TASKS_DIR/current" | wc -l)"
+nst_err="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --name "IP Status Probe" --status "In Progress" 2>&1 >/dev/null || true)"
 assert_contains "new refuses --status In Progress outside the seam" "$nst_err" "--status accepts only Triage or Ready"
 assert_contains "the refusal names the lifecycle route" "$nst_err" "set/claim/release/close"
-nst_err="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --id NST-2 --name "Blocked Status Probe" --status Blocked 2>&1 >/dev/null || true)"
+nst_err="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --name "Blocked Status Probe" --status Blocked 2>&1 >/dev/null || true)"
 assert_contains "new refuses --status Blocked outside the seam" "$nst_err" "--status accepts only Triage or Ready"
-nst_err="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --id NST-3 --name "Cancelled Status Probe" --status Cancelled 2>&1 >/dev/null || true)"
+nst_err="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --name "Cancelled Status Probe" --status Cancelled 2>&1 >/dev/null || true)"
 assert_contains "new refuses --status Cancelled outside the seam" "$nst_err" "--status accepts only Triage or Ready"
-nst_err="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --id NST-4 --name "Completed Status Probe" --status Completed 2>&1 >/dev/null || true)"
+nst_err="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --name "Completed Status Probe" --status Completed 2>&1 >/dev/null || true)"
 assert_contains "new refuses --status Completed outside the seam" "$nst_err" "--status accepts only Triage or Ready"
-assert_eq "the refused creations left no files behind" "0" "$(ls "$TASKS_DIR/current" | grep -c '^NST-[1-4]-')"
-if env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --id NST-1 --name "IP Status Probe" --status "In Progress" </dev/null >/dev/null 2>&1; then bad "new --status In Progress exits nonzero outside the seam"; else ok "new --status In Progress exits nonzero outside the seam"; fi
-nst_f="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --id NST-5 --name "Ready Status Probe" --status Ready)"
+assert_eq "the refused creations left no files behind" "$nst_before" "$(ls "$TASKS_DIR/current" | wc -l)"
+if env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --name "IP Status Probe" --status "In Progress" </dev/null >/dev/null 2>&1; then bad "new --status In Progress exits nonzero outside the seam"; else ok "new --status In Progress exits nonzero outside the seam"; fi
+nst_f="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --name "Ready Status Probe" --status Ready | sed -n '2p')"
 assert_contains "new accepts --status Ready outside the seam" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$nst_f")" "Ready"
-nst_t="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --id NST-6 --name "Triage Status Probe" --status Triage)"
+nst_t="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --name "Triage Status Probe" --status Triage | sed -n '2p')"
 assert_contains "new accepts --status Triage outside the seam" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$nst_t")" "Triage"
-nst_d="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --id NST-7 --name "Default Status Probe")"
+nst_d="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" new --name "Default Status Probe" | sed -n '2p')"
 assert_contains "the default status stays Triage outside the seam" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$nst_d")" "Triage"
-nst_s="$(t new --id NST-8 --name "Seam Status Probe" --status "In Progress")"
+nst_s="$(new_path --name "Seam Status Probe" --status "In Progress")"
 assert_contains "the seam admits deeper states for fixtures" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$nst_s")" "In Progress"
 rm -f "$nst_f" "$nst_t" "$nst_d" "$nst_s"
 t render >/dev/null
@@ -1062,7 +1296,7 @@ section "set: Owner is claim-owned"
 # (atomically, alongside its O_EXCL sidecar) and cleared by release. The
 # refusal is unconditional - it does not open under the battery's clock
 # seam, which exists for timeline backdating, not ownership.
-f_own="$(t new --id OWN-1 --name "Owner Guard Target")"
+f_own="$(new_path --name "Owner Guard Target")"
 own_before="$(cat "$f_own")"
 own_err="$(t set "$f_own" Owner=ghost-session 2>&1 >/dev/null || true)"
 refuse "set refuses an Owner write" set "$f_own" Owner=ghost-session
@@ -1082,13 +1316,13 @@ section "terminal status transitions release a live claim"
 # through set is the one terminal write that would otherwise leave the
 # sidecar behind (Completed goes through close, and the seam-admitted
 # Completed pair is pinned for the same guarantee).
-f_t1="$(t new --id TRL-1 --name "Terminal Release Target")"
+f_t1="$(new_path --name "Terminal Release Target")"
 t claim "$f_t1" --owner sess-terminal >/dev/null
 TASKS_SESSION=sess-terminal t set "$f_t1" --generation "$(gen_of "$f_t1")" Status=Cancelled "Status Reason=terminal probe" >/dev/null
 [[ ! -f "$f_t1.claim" ]] && ok "set to Cancelled removes the claim sidecar" || bad "set to Cancelled removes the claim sidecar"
 assert_eq "set to Cancelled leaves Owner present and empty" "1" "$(grep -c '^\*\*Owner:\*\*$' "$f_t1")"
 assert_contains "set to Cancelled lands the status" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$f_t1")" "Cancelled"
-f_t2="$(t new --id TRL-2 --name "Terminal Completed Target")"
+f_t2="$(new_path --name "Terminal Completed Target")"
 t claim "$f_t2" --owner sess-completed >/dev/null
 TASKS_SESSION=sess-completed t set "$f_t2" --generation "$(gen_of "$f_t2")" Status=Completed >/dev/null
 [[ ! -f "$f_t2.claim" ]] && ok "set to Completed removes the claim sidecar" || bad "set to Completed removes the claim sidecar"
@@ -1098,7 +1332,7 @@ assert_eq "set to Completed leaves Owner present and empty" "1" "$(grep -c '^\*\
 # owner's own tokenless transition refuses too (identity strings
 # replay), and the owner's own transition with the claim's token
 # releases.
-f_t5="$(t new --id TRL-5 --name "Foreign Terminal Set Target")"
+f_t5="$(new_path --name "Foreign Terminal Set Target")"
 t claim "$f_t5" --owner sess-holder >/dev/null
 fset_err="$(TASKS_SESSION=sess-foreign t set "$f_t5" Status=Cancelled "Status Reason=foreign probe" 2>&1 >/dev/null || true)"
 [[ -f "$f_t5.claim" ]] && ok "a foreign terminal-set leaves the claim intact" || bad "a foreign terminal-set leaves the claim intact"
@@ -1113,7 +1347,7 @@ TASKS_SESSION=sess-holder t set "$f_t5" --generation "$(gen_of "$f_t5")" Status=
 # The flip (TASKS-2) on the terminal-set arm: a stale token from a
 # foreign identity still dies on the ABA guard first, and a foreign
 # session holding the claim's current token completes the transition.
-f_t6="$(t new --id TRL-6 --name "Tokened Foreign Terminal Set Target")"
+f_t6="$(new_path --name "Tokened Foreign Terminal Set Target")"
 t claim "$f_t6" --owner sess-holder >/dev/null
 t6_stale="$(gen_of "$f_t6")"
 TASKS_SESSION=manager t reclaim "$f_t6" --owner sess-successor >/dev/null
@@ -1123,12 +1357,12 @@ assert_contains "a stale token's foreign terminal-set trips the ABA guard first"
 TASKS_SESSION=sess-foreign t set "$f_t6" --generation "$(gen_of "$f_t6")" Status=Cancelled "Status Reason=foreign probe" >/dev/null
 [[ ! -f "$f_t6.claim" ]] && ok "the tokened foreign terminal-set releases the claim" || bad "the tokened foreign terminal-set releases the claim"
 assert_contains "the tokened foreign terminal-set lands the status" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$f_t6")" "Cancelled"
-f_t3="$(t new --id TRL-3 --name "Stale Claim On Terminal")"
+f_t3="$(new_path --name "Stale Claim On Terminal")"
 t set "$f_t3" Status=Cancelled "Status Reason=stale probe" >/dev/null
 printf 'sess-stale\n' >"$f_t3.claim"
 t set "$f_t3" Priority=High >/dev/null
 [[ ! -f "$f_t3.claim" ]] && ok "a set on an already-terminal file releases its stale sidecar" || bad "a set on an already-terminal file releases its stale sidecar"
-f_t4="$(t new --id TRL-4 --name "Open Set Claim Target")"
+f_t4="$(new_path --name "Open Set Claim Target")"
 t claim "$f_t4" --owner sess-open >/dev/null
 t set "$f_t4" Priority=High >/dev/null
 [[ -f "$f_t4.claim" ]] && ok "an open-status set keeps the live claim" || bad "an open-status set keeps the live claim"
@@ -1137,7 +1371,7 @@ rm -f "$f_t1" "$f_t2" "$f_t3" "$f_t4" "$f_t5" "$f_t6"
 t render >/dev/null
 
 section "set: unknown header keys are rejected before any write"
-f_kv="$(t new --id SET-1 --name "Set Validation Target")"
+f_kv="$(new_path --name "Set Validation Target")"
 kv_hdr() { awk '/^## /{exit} {print}' "$f_kv"; }
 kv_before="$(cat "$f_kv")"
 kv_err="$(t set "$f_kv" "StatusReason=blocked for probe" 2>&1 >/dev/null || true)"
@@ -1194,7 +1428,7 @@ section "set: re-inserted template fields land at their canonical slot"
 # A field deleted with Key= must re-insert at its template position (the
 # new-task scaffold's order), never at end of header; the dashboard parser
 # and humans both key on that order.
-f_pos="$(t new --id POS-1 --name "Canonical Insert Target")"
+f_pos="$(new_path --name "Canonical Insert Target")"
 t set "$f_pos" "Checkpoint Gating=none" >/dev/null
 pos_order() {
 	awk '/^## /{exit} {if (match($0, /^\*\*[^*:]+:\*\*/)) print substr($0, RSTART+2, RLENGTH-5)}' "$f_pos"
@@ -1233,7 +1467,7 @@ rm -f "$f_pos"
 t render >/dev/null
 
 section "set: backslash values survive verbatim"
-f_bs="$(t new --id BS-1 --name "Backslash Target")"
+f_bs="$(new_path --name "Backslash Target")"
 # Checkpoint Gating and Duration are the free-form carriers here (the
 # subject is backslash survival through the header writer, not the field
 # semantics; Duration admits fixture values under the battery's clock seam).
@@ -1265,7 +1499,7 @@ rm -f "$malformed"
 t render >/dev/null
 
 section "pipes and brackets in names/values render escaped"
-f_pipe="$(t new --id API-6 --name "Piped | Name ](evil")"
+f_pipe="$(new_path --name "Piped | Name ](evil")"
 pipe_row="$(grep -F 'Piped' "$DASH")"
 assert_contains "pipe and brackets in name are escaped" "$pipe_row" 'Piped \| Name \](evil'
 assert_not_contains "raw pipe does not split the name cell" "$pipe_row" "Piped | Name"
@@ -1283,7 +1517,7 @@ rm -f "$f_pipe"
 t render >/dev/null
 
 section "backslash names and numeric slugs keep task ID parity"
-f_bs="$(t new --id API-7 --name "Back\\slash Name")"
+f_bs="$(new_path --name "Back\\slash Name")"
 printf '%s\n' \
 	"# Task: Twelve Factor" \
 	"" \
@@ -1305,7 +1539,7 @@ printf '%s\n' \
 	"## Work Log" \
 	> "$TASKS_DIR/current/NSF-5-20190101-0100-3-body.md"
 t render >/dev/null
-bs_row="$(grep -F 'API-7' "$DASH")"
+bs_row="$(grep -F "$(id_of "$f_bs")" "$DASH")"
 assert_contains "backslash in name is doubled in the cell" "$bs_row" 'Back\\slash Name'
 assert_not_contains "single backslash does not survive in the cell" "$bs_row" "Back\slash Name"
 nsf_rows="$(grep -F 'NSF-5: ' "$DASH" | cut -d'|' -f2)"
@@ -1323,7 +1557,6 @@ section "task ID extraction: bash mirror and assembler taskid() agree"
 # the script), the other the real assembler (render over fixture files,
 # ID read back from the dashboard row's label). A disagreement would let
 # a child declared by ID miss the very file the dashboard shows.
-source <(awk '/^task_id_of_basename\(\)/{f=1} f{print} f&&/^\}$/{exit}' "$TASKS_BIN")
 tid_names=("NUM-1.md" "NUM-2-20260101-1200.md" "NUM-3-20260101-1200-9-lives.md" \
 	"NUM-4-20260101-1200-12.md" "NUM-5-20260101-1200-20260102-1300.md" \
 	"NUM-6-20260101-1200-20260102-1300-again.md" "NUM-7-12.md" "NUM-8-2026.md" \
@@ -1390,9 +1623,9 @@ assert_eq "render output is stable between runs" "$mid" "$after"
 section "render: one awk pass per file, zero grep spawns"
 spawn_dir="$ROOT/spawn-board"
 t init --dir "$spawn_dir" >/dev/null
-t new --dir "$spawn_dir" --id SPW-1 --name "Spawn Count Ready" --status Ready >/dev/null
-t new --dir "$spawn_dir" --id SPW-2 --name "Spawn Count Wip" --status "In Progress" --priority High >/dev/null
-t new --dir "$spawn_dir" --id SPW-3 --name "Spawn Count Done" --status Completed >/dev/null
+t new --dir "$spawn_dir" --name "Spawn Count Ready" --status Ready >/dev/null
+t new --dir "$spawn_dir" --name "Spawn Count Wip" --status "In Progress" --priority High >/dev/null
+t new --dir "$spawn_dir" --name "Spawn Count Done" --status Completed >/dev/null
 printf '%s\n' \
 	"# Task: Spawn Count Legacy" \
 	"" \
@@ -1434,7 +1667,7 @@ assert_eq "shimmed render output equals the unshimmed render" "$unshimmed_board"
 section "render: dash-leading relative --dir is guarded"
 dash_dir="$ROOT/-board"
 t init --dir "$dash_dir" >/dev/null
-t new --dir "$dash_dir" --id DSH-1 --name "Dash Leading Board" >/dev/null
+t new --dir "$dash_dir" --name "Dash Leading Board" >/dev/null
 if (cd "$ROOT" && t render --dir "-board" >/dev/null); then
 	ok "render succeeds on a dash-leading relative dir"
 else
@@ -1449,7 +1682,7 @@ else
 fi
 tilde_dir="$ROOT/~board"
 t init --dir "$tilde_dir" >/dev/null
-t new --dir "$tilde_dir" --id TLB-1 --name "Tilde Board" >/dev/null
+t new --dir "$tilde_dir" --name "Tilde Board" >/dev/null
 if (cd "$ROOT" && t render --dir "~board" >/dev/null); then
 	ok "render succeeds on a tilde-leading relative dir"
 else
@@ -1464,7 +1697,7 @@ fi
 section "render: mid-render failure leaves no temp residue"
 fail_dir="$ROOT/fail-board"
 t init --dir "$fail_dir" >/dev/null
-t new --dir "$fail_dir" --id FRL-1 --name "Failure Residue" --status Ready >/dev/null
+t new --dir "$fail_dir" --name "Failure Residue" --status Ready >/dev/null
 t render --dir "$fail_dir" >/dev/null
 board_before="$(cat "$fail_dir/dashboard.md")"
 fail_shim="$ROOT/fail-shim"
@@ -1486,8 +1719,7 @@ assert_eq "failed render leaves the board file untouched" "$board_before" "$(cat
 section "multi-key header writes commit in one pass"
 mk_dir="$ROOT/mk-board"
 t init --dir "$mk_dir" >/dev/null
-t new --dir "$mk_dir" --id MKW-1 --name "Multi Key Target" --status Ready >/dev/null
-mkfile="$(ls "$mk_dir/current" | grep MKW-1)"
+mkfile="$(basename "$(new_path --name "Multi Key Target" --status Ready --dir "$mk_dir")")"
 mk_shim="$ROOT/mk-shim"
 mk_counts="$ROOT/mk-counts"
 mkdir -p "$mk_shim" "$mk_counts"
@@ -1526,8 +1758,7 @@ assert_eq "simultaneously-missing keys insert in canonical order" \
 section "set_header_field deletes on an empty value (internal seam)"
 sf_dir="$ROOT/seam-board"
 t init --dir "$sf_dir" >/dev/null
-t new --dir "$sf_dir" --id SFH-1 --name "Seam Fix Probe" --status Ready >/dev/null
-sfname="$(ls "$sf_dir/current" | grep SFH-1)"
+sfname="$(basename "$(new_path --name "Seam Fix Probe" --status Ready --dir "$sf_dir")")"
 sffile="$sf_dir/current/$sfname"
 grep -q '^\*\*Progress:\*\*' "$sffile" && ok "probe file carries the Progress field" \
 	|| bad "probe file carries the Progress field"
@@ -1548,7 +1779,7 @@ fi
 rm -rf "$sf_dir"
 
 section "report: deposit path, numbering, Work Log entry"
-f_rp="$(t new --id RPT-1 --name "Report Deposit Target")"
+f_rp="$(new_path --name "Report Deposit Target")"
 rpbase="$(basename "$f_rp")"
 rpdir="$TASKS_DIR/reports/$rpbase"
 t set "$f_rp" Updated="2020-01-01 00:00" >/dev/null
@@ -1654,7 +1885,7 @@ mgr_reports_after="$(grep -cE '^### [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}
 assert_eq "report re-defaults a whitespace-only --from to Manager" "$((mgr_reports_before + 1))" "$mgr_reports_after"
 
 section "report: links resolve from current/ and archive/"
-f_res="$(t new --id RPT-2 --name "Link Resolution Target")"
+f_res="$(new_path --name "Link Resolution Target")"
 resbase="$(basename "$f_res")"
 printf 'resolution body\n' | t report "$f_res" --slug recon --from Worker-B --digest "resolution check" >/dev/null
 [[ -f "$TASKS_DIR/current/../reports/$resbase/01-recon.md" ]] \
@@ -1671,7 +1902,7 @@ printf 'archived body\n' | t report "$TASKS_DIR/archive/$resbase" --slug post-ar
 rm -f "$TASKS_DIR/archive/$resbase"
 
 section "report: concurrent deposits serialize"
-f_cc="$(t new --id RPT-3 --name "Concurrent Report Target")"
+f_cc="$(new_path --name "Concurrent Report Target")"
 ccbase="$(basename "$f_cc")"
 ccdir="$(mktemp -d)"
 for i in 1 2 3 4 5; do
@@ -1700,7 +1931,7 @@ assert_eq "concurrent deposits record all five digests" "5" \
 rm -rf "$ccdir"
 
 section "log: manager entry, Updated bump, render"
-f_lg="$(t new --id LOG-1 --name "Log Entry Target")"
+f_lg="$(new_path --name "Log Entry Target")"
 t set "$f_lg" Updated="2020-01-01 00:00" >/dev/null
 lg_latest_before="$(grep -oP '^\*\*Latest Update:\*\*\s+\K.*' "$f_lg")"
 t log "$f_lg" "Dispatches held pending decision" >/dev/null
@@ -1731,7 +1962,7 @@ assert_eq "rejected logs leave Updated untouched" "$lg_updated_before" \
 	"$(grep -oP '^\*\*Updated:\*\*\s+\K.*' "$f_lg")"
 
 section "log: --from attribution"
-f_lf="$(t new --id LOG-2 --name "Log From Target")"
+f_lf="$(new_path --name "Log From Target")"
 t set "$f_lf" Updated="2020-01-01 00:00" >/dev/null
 t log "$f_lf" --from Worker-C "Checkpoint reached, suite green" >/dev/null
 lf_entry="$(grep -E '^### [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}: Worker-C: Checkpoint reached, suite green$' "$f_lf" || true)"
@@ -1841,7 +2072,7 @@ rm -f "$hless"
 t render >/dev/null
 
 section "edit: replace section body"
-f_ed="$(t new --id EDT-1 --name "Edit Section Target")"
+f_ed="$(new_path --name "Edit Section Target")"
 t set "$f_ed" Updated="2020-01-01 00:00" >/dev/null
 ed_body="$ROOT/edit-body.md"
 cat >"$ed_body" <<'EOF'
@@ -1864,12 +2095,12 @@ ed_tail="$(awk '/^## Execution Log$/{f=1} f' "$f_ed")"
 assert_contains "replace reaches a section at end of file" "$ed_tail" "Tail section body"
 
 section "edit: append under an existing section"
-f_ea="$(t new --id EDT-2 --name "Edit Append Target")"
+f_ea="$(new_path --name "Edit Append Target")"
 t set "$f_ea" Updated="2020-01-01 00:00" >/dev/null
 printf 'Appended tail line\n' | t edit "$f_ea" --section Objective --append >/dev/null
 ea_region="$(awk '/^## Objective$/{f=1;next} /^## Success Criteria$/{f=0} f' "$f_ea")"
 assert_eq "append keeps the existing body and adds the tail" \
-	"$(printf '\n[EDT-2] Edit Append Target\n\nAppended tail line')" "$ea_region"
+	"$(printf '\n[%s] Edit Append Target\n\nAppended tail line' "$(id_of "$f_ea")")" "$ea_region"
 printf 'First appended line\n' | t edit "$f_ea" --section "Work Log" --append >/dev/null
 ea_log="$(awk '/^## Work Log$/{f=1;next} /^## Execution Log$/{f=0} f' "$f_ea")"
 assert_eq "append onto an empty section writes the body" \
@@ -2004,7 +2235,7 @@ section "edit: Work Log entry anchors are CLI-stamped (forgery stance: guarded)"
 # taking them as ordinary deeper headings.
 forge_anchor="$ROOT/forge-anchor.md"
 printf '### 2026-01-01 00:00: Manager: forged entry\n' >"$forge_anchor"
-f_forg="$(t new --id FRG-1 --name "Forgery Guard Target")"
+f_forg="$(new_path --name "Forgery Guard Target")"
 forge_before="$(cat "$f_forg")"
 forge_err="$(t edit "$f_forg" --section "Work Log" --append "$forge_anchor" 2>&1 >/dev/null || true)"
 refuse "edit refuses an anchor line appended to Work Log" edit "$f_forg" --section "Work Log" --append "$forge_anchor"
@@ -2026,7 +2257,7 @@ section "edit: creates missing template sections at their canonical position"
 # file; each must be creatable through edit at the template's slot, never
 # requiring a hand edit. Creating them in reverse order forces every
 # insertion to re-anchor, and the final layout must still be canonical.
-f_cr="$(t new --id EDT-5 --name "Section Creation Target")"
+f_cr="$(new_path --name "Section Creation Target")"
 t set "$f_cr" Updated="2020-01-01 00:00" >/dev/null
 printf -- '- [ ] child criterion\n' | t edit "$f_cr" --section "Task Breakdown" >/dev/null
 printf 'Red: repro tests first, then green\n' | t edit "$f_cr" --section "TDD Workflow" >/dev/null
@@ -2072,7 +2303,7 @@ assert_eq "refused creation leaves the file byte-identical" "$cr_before" "$(cat 
 # file untouched. Under root the chmod cannot provoke mktemp, so the
 # assertions are skipped rather than run as no-ops.
 if ((EUID != 0)); then
-	f_cr2="$(t new --id EDT-6 --name "Creation Failure Target")"
+	f_cr2="$(new_path --name "Creation Failure Target")"
 	cr2_perm="$(stat -c %a "$TASKS_DIR/current")"
 	chmod 500 "$TASKS_DIR/current"
 	cr2_err="$(printf 'denied\n' | t edit "$f_cr2" --section "Risk Assessment" 2>&1 >/dev/null || true)"
@@ -2158,7 +2389,7 @@ rm -f "$subsec"
 t render >/dev/null
 
 section "concurrent edit and log serialize (no lost update)"
-f_ce="$(t new --id EDT-3 --name "Concurrency Edit Target")"
+f_ce="$(new_path --name "Concurrency Edit Target")"
 ce_body="$ROOT/conc-edit-body.md"
 ce_concdir="$(mktemp -d)"
 ce_fail=0
@@ -2192,7 +2423,7 @@ assert_eq "concurrent edit and log lose no update across rounds" "0" "$ce_fail"
 rm -rf "$ce_concdir"
 
 section "show: header fields and last N entries"
-f_sh="$(t new --id SHW-1 --name "Show Target")"
+f_sh="$(new_path --name "Show Target")"
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do t log "$f_sh" "Entry number $i" >/dev/null; done
 sh_md5_before="$(md5sum "$f_sh" | cut -d' ' -f1)"
 dash_md5_before="$(md5sum "$DASH" | cut -d' ' -f1)"
@@ -2221,7 +2452,7 @@ assert_contains "show refuses a flag-shaped --tail value" "$tail_flag_err" "show
 showdir_flag_err="$(t show "$f_sh" --dir --bogus 2>&1 >/dev/null || true)"
 assert_contains "show refuses a flag-shaped --dir value" "$showdir_flag_err" "show: --dir requires a value"
 refuse "show rejects a missing task file" show NOPE-9.md
-f_nolog="$(t new --id SHW-2 --name "Show No Log Target")"
+f_nolog="$(new_path --name "Show No Log Target")"
 out_empty="$(t show "$f_nolog")"
 assert_contains "show works on a task without entries" "$out_empty" "# Task: Show No Log Target"
 assert_eq "show without entries prints none" "0" "$(grep -c '^### ' <<<"$out_empty")"
@@ -2254,6 +2485,24 @@ section "render: lanes sort chronologically and cells carry task IDs"
 orddir="$ROOT/order/.tasks"
 t init --dir "$orddir" >/dev/null
 ordboard="$orddir/dashboard.md"
+# The ordering fixtures are planted directly (ordering is the subject
+# under test, not the creation path): their ID labels include
+# grandfathered shapes the flat creation grammar no longer mints, and
+# their Created/Completed stamps are deliberately non-chronological
+# against ID order. Header shape matches the canonical template fields.
+ord_plant() { # <basename .md omitted> <name> <Status> <Created> <Completed> <Duration> [extra header line]
+	local base="$1" name="$2" status="$3" created="$4" completed="$5" duration="$6" extra="${7:-}"
+	{
+		printf '# Task: %s\n\n' "$name"
+		[[ -n "$created" ]] && printf '**Created:** %s\n' "$created"
+		printf '**Status:** %s\n' "$status"
+		[[ -n "$extra" ]] && printf '%s\n' "$extra"
+		printf '**Priority:** Low\n'
+		[[ -n "$completed" ]] && printf '**Completed:** %s\n' "$completed"
+		[[ -n "$duration" ]] && printf '**Duration:** %s\n' "$duration"
+		printf '**Updated:** 2026-01-01 00:00\n\n## Objective\n'
+	} > "$orddir/current/$base.md"
+}
 ord_rows() { # lane next-lane; prints the lane's task rows
 	awk -v lane="## $1" -v after="## ${2:-}" \
 		'after != "" && index($0, after) == 1 { f = 0 }
@@ -2266,20 +2515,12 @@ ord_labels() { # lane next-lane; prints each row's link text in lane order
 # Triage fixture: Created order deliberately disagrees with both filename
 # order and ID order, and the tie group covers the segment-numeric rules
 # (ORD-2 < ORD-2-1 < ORD-10 < ORD-1231).
-f_o2="$(t new --id ORD-2 --name "Tie Task Two" --dir "$orddir")"
-f_o21="$(t new --id ORD-2-1 --name "Tie Task Child" --dir "$orddir")"
-f_o10="$(t new --id ORD-10 --name "Tie Task Ten" --dir "$orddir")"
-f_o1231="$(t new --id ORD-1231 --name "Tie Task Twelve Thirty One" --dir "$orddir")"
-f_o9="$(t new --id ORD-9 --name "Early Task" --dir "$orddir")"
-f_o3="$(t new --id ORD-3 --name "Late Task" --dir "$orddir")"
-for ord_f in "$f_o9" "$f_o2" "$f_o21" "$f_o10" "$f_o1231" "$f_o3"; do
-	case "$(basename "$ord_f")" in
-		ORD-9-*) ord_created="2025-01-15 08:30" ;;
-		ORD-3-*) ord_created="2026-05-20 11:00" ;;
-		*) ord_created="2026-03-02 10:00" ;;
-	esac
-	t set --dir "$orddir" "$(basename "$ord_f")" "Created=$ord_created" Updated="2026-01-01 00:00" >/dev/null
-done
+ord_plant "ORD-9-20250115-0830-early-task" "Early Task" "Triage" "2025-01-15 08:30" "" ""
+ord_plant "ORD-2-20260302-1000-tie-task-two" "Tie Task Two" "Triage" "2026-03-02 10:00" "" ""
+ord_plant "ORD-2-1-20260302-1000-tie-task-child" "Tie Task Child" "Triage" "2026-03-02 10:00" "" ""
+ord_plant "ORD-10-20260302-1000-tie-task-ten" "Tie Task Ten" "Triage" "2026-03-02 10:00" "" ""
+ord_plant "ORD-1231-20260302-1000-tie-task-twelve-thirty-one" "Tie Task Twelve Thirty One" "Triage" "2026-03-02 10:00" "" ""
+ord_plant "ORD-3-20260520-1100-late-task" "Late Task" "Triage" "2026-05-20 11:00" "" ""
 # A task file with no leading ID component and no Created field: bare
 # name fallback and last place in its lane.
 cat >"$orddir/current/99991231-2359-no-id-task.md" <<'EOF'
@@ -2308,39 +2549,31 @@ assert_contains "filename without a leading ID renders the bare descriptive name
 	"$(ord_rows Triage Ready)" "| [No ID Task](./current/99991231-2359-no-id-task.md) |"
 assert_not_contains "no-ID fallback adds no ID prefix" \
 	"$(ord_labels Triage Ready)" "No ID Task:"
-f_o31="$(t new --id ORD-31 --name "Ready Older" --status Ready --dir "$orddir")"
-f_o30="$(t new --id ORD-30 --name "Ready Younger" --status Ready --dir "$orddir")"
-t set --dir "$orddir" "$(basename "$f_o31")" Created="2026-04-01 09:00" Updated="2026-01-01 00:00" >/dev/null
-t set --dir "$orddir" "$(basename "$f_o30")" Created="2026-04-05 09:00" Updated="2026-01-01 00:00" >/dev/null
+ord_plant "ORD-31-20260401-0900-ready-older" "Ready Older" "Ready" "2026-04-01 09:00" "" ""
+ord_plant "ORD-30-20260405-0900-ready-younger" "Ready Younger" "Ready" "2026-04-05 09:00" "" ""
+t render --dir "$orddir" >/dev/null
 assert_eq "Ready sorts by Created ascending regardless of task ID order" \
 	"$(printf '%s\n' "ORD-31: Ready Older" "ORD-30: Ready Younger")" \
 	"$(ord_labels Ready "In Progress")"
-f_o20="$(t new --id ORD-20 --name "Active Younger" --status "In Progress" --dir "$orddir")"
-f_oa21="$(t new --id ORD-21 --name "Active Older" --status "In Progress" --dir "$orddir")"
-t set --dir "$orddir" "$(basename "$f_o20")" Created="2026-03-10 09:00" Updated="2026-06-01 00:00" >/dev/null
-t set --dir "$orddir" "$(basename "$f_oa21")" Created="2026-01-10 09:00" Updated="2026-02-01 00:00" >/dev/null
+ord_plant "ORD-21-20260110-0900-active-older" "Active Older" "In Progress" "2026-01-10 09:00" "" ""
+ord_plant "ORD-20-20260310-0900-active-younger" "Active Younger" "In Progress" "2026-03-10 09:00" "" ""
+t render --dir "$orddir" >/dev/null
 assert_eq "In Progress sorts by Created even though the lane shows no Created column" \
 	"$(printf '%s\n' "ORD-21: Active Older" "ORD-20: Active Younger")" \
 	"$(ord_labels "In Progress" "Blocked/Cancelled")"
-f_o32="$(t new --id ORD-32 --name "Stuck Younger" --dir "$orddir")"
-f_o33="$(t new --id ORD-33 --name "Stuck Older" --dir "$orddir")"
-t set --dir "$orddir" "$(basename "$f_o32")" Status=Blocked "Status Reason=order probe" Created="2026-02-02 09:00" Updated="2026-01-01 00:00" >/dev/null
-t set --dir "$orddir" "$(basename "$f_o33")" Status=Blocked "Status Reason=order probe" Created="2026-02-01 09:00" Updated="2026-01-01 00:00" >/dev/null
+ord_plant "ORD-33-20260201-0900-stuck-older" "Stuck Older" "Blocked" "2026-02-01 09:00" "" "" "**Status Reason:** order probe"
+ord_plant "ORD-32-20260202-0900-stuck-younger" "Stuck Younger" "Blocked" "2026-02-02 09:00" "" "" "**Status Reason:** order probe"
+t render --dir "$orddir" >/dev/null
 assert_eq "Blocked/Cancelled sorts by Created ascending" \
 	"$(printf '%s\n' "ORD-33: Stuck Older" "ORD-32: Stuck Younger")" \
 	"$(ord_labels "Blocked/Cancelled" Completed)"
-f_o6="$(t new --id ORD-6 --name "Done Early" --dir "$orddir")"
-f_o7="$(t new --id ORD-7 --name "Done Mid" --dir "$orddir")"
-f_o40="$(t new --id ORD-40 --name "Done Late" --dir "$orddir")"
-f_o8="$(t new --id ORD-8 --name "Done Undated" --dir "$orddir")"
-f_o5="$(t new --id ORD-5 --name "Done Tie Five" --dir "$orddir")"
-f_o45="$(t new --id ORD-45 --name "Done Tie Forty Five" --dir "$orddir")"
-t set --dir "$orddir" "$(basename "$f_o6")" Status=Completed Completed="2026-02-01 12:00" Duration="1h" Updated="2026-01-01 00:00" >/dev/null
-t set --dir "$orddir" "$(basename "$f_o5")" Status=Completed Completed="2026-03-15 08:00" Duration="1h" Updated="2026-01-01 00:00" >/dev/null
-t set --dir "$orddir" "$(basename "$f_o45")" Status=Completed Completed="2026-03-15 08:00" Duration="1h" Updated="2026-01-01 00:00" >/dev/null
-t set --dir "$orddir" "$(basename "$f_o7")" Status=Completed Completed="2026-04-01 12:00" Duration="2h" Updated="2026-01-01 00:00" >/dev/null
-t set --dir "$orddir" "$(basename "$f_o40")" Status=Completed Completed="2026-06-01 12:00" Duration="3h" Updated="2026-01-01 00:00" >/dev/null
-t set --dir "$orddir" "$(basename "$f_o8")" Status=Completed Duration="4h" Updated="2026-01-01 00:00" >/dev/null
+ord_plant "ORD-6-20260105-0900-done-early" "Done Early" "Completed" "2026-01-05 09:00" "2026-02-01 12:00" "1h"
+ord_plant "ORD-7-20260106-0900-done-mid" "Done Mid" "Completed" "2026-01-06 09:00" "2026-04-01 12:00" "2h"
+ord_plant "ORD-40-20260107-0900-done-late" "Done Late" "Completed" "2026-01-07 09:00" "2026-06-01 12:00" "3h"
+ord_plant "ORD-8-20260108-0900-done-undated" "Done Undated" "Completed" "" "" "4h"
+ord_plant "ORD-5-20260109-0900-done-tie-five" "Done Tie Five" "Completed" "2026-01-09 09:00" "2026-03-15 08:00" "1h"
+ord_plant "ORD-45-20260110-0900-done-tie-forty-five" "Done Tie Forty Five" "Completed" "2026-01-10 09:00" "2026-03-15 08:00" "1h"
+t render --dir "$orddir" >/dev/null
 assert_eq "Completed sorts by Completed newest-first, ties segment-numerically, undated last" \
 	"$(printf '%s\n' \
 		"ORD-40: Done Late" \
@@ -2350,16 +2583,14 @@ assert_eq "Completed sorts by Completed newest-first, ties segment-numerically, 
 		"ORD-6: Done Early" \
 		"ORD-8: Done Undated")" \
 	"$(ord_labels Completed Archive)"
-mv "$f_o40" "$orddir/archive/"
+mv "$orddir/current/ORD-40-20260107-0900-done-late.md" "$orddir/archive/"
 # The dated archived row's Completed stamp disagrees with its ID order
 # (ORD-42 completes between ORD-40 and nothing, out of ID sequence), so
 # the Archive pin cannot pass on insertion or ID order.
-f_o42="$(t new --id ORD-42 --name "Done Archived Mid" --dir "$orddir")"
-t set --dir "$orddir" "$(basename "$f_o42")" Status=Completed Completed="2026-03-20 10:00" Duration="1h" Updated="2026-01-01 00:00" >/dev/null
-mv "$f_o42" "$orddir/archive/"
-f_o41="$(t new --id ORD-41 --name "Archived Undated" --dir "$orddir")"
-t set --dir "$orddir" "$(basename "$f_o41")" Status=Completed Duration="5h" Updated="2026-01-01 00:00" >/dev/null
-mv "$f_o41" "$orddir/archive/"
+ord_plant "ORD-42-20260113-0900-done-archived-mid" "Done Archived Mid" "Completed" "2026-01-13 09:00" "2026-03-20 10:00" "1h"
+mv "$orddir/current/ORD-42-20260113-0900-done-archived-mid.md" "$orddir/archive/"
+ord_plant "ORD-41-20260114-0900-archived-undated" "Archived Undated" "Completed" "" "" "5h"
+mv "$orddir/current/ORD-41-20260114-0900-archived-undated.md" "$orddir/archive/"
 t render --dir "$orddir" >/dev/null
 assert_eq "Archive sorts by Completed newest-first with undated last" \
 	"$(printf '%s\n' "ORD-40: Done Late" "ORD-42: Done Archived Mid" "ORD-41: Archived Undated")" \
@@ -2370,14 +2601,14 @@ assert_eq "list lanes read the same newest-first order as the dashboard lanes" \
 	"$( { ord_labels Completed | cut -d: -f1 | sed 's/^/Completed /'
 	      ord_labels Archive | cut -d: -f1 | sed 's/^/Archive /'; } )"
 # Residual ties (same date, same task ID) still render exactly once each
-# and repeated renders stay byte-identical.
-f_dup1="$(t new --id ORD-50 --name "Duplicate ID Task" --dir "$orddir")"
-# --force: the deliberate duplicate is the fixture under test here (the
-# subject is residual-tie rendering, not the duplicate ID guard).
-f_dup2="$(t new --id ORD-50 --name "Duplicate ID Task" --force --dir "$orddir")"
-[[ "$f_dup1" != "$f_dup2" ]] && ok "duplicate-ID creation yields two files" || bad "duplicate-ID creation yields two files"
-t set --dir "$orddir" "$(basename "$f_dup1")" Created="2026-07-07 07:07" Updated="2026-01-01 00:00" >/dev/null
-t set --dir "$orddir" "$(basename "$f_dup2")" Created="2026-07-07 07:07" Updated="2026-01-01 00:00" >/dev/null
+# and repeated renders stay byte-identical. Both files are planted (the
+# subject is residual-tie rendering, not creation): same leading ID,
+# same Created stamp, distinct file-name stamps.
+ord_plant "ORD-50-20260707-0707-duplicate-id-task" "Duplicate ID Task" "Triage" "2026-07-07 07:07" "" ""
+ord_plant "ORD-50-20260707-0707-duplicate-id-task-2" "Duplicate ID Task" "Triage" "2026-07-07 07:07" "" ""
+[[ -f "$orddir/current/ORD-50-20260707-0707-duplicate-id-task.md" \
+	&& -f "$orddir/current/ORD-50-20260707-0707-duplicate-id-task-2.md" ]] \
+	&& ok "the two residual-tie files are distinct on disk" || bad "the two residual-tie files are distinct on disk"
 t render --dir "$orddir" >/dev/null
 dup_count="$(ord_labels Triage Ready | grep -cF 'ORD-50: Duplicate ID Task')"
 assert_eq "residual ties on date and task ID both render" "2" "$dup_count"
@@ -2393,13 +2624,10 @@ section "render: mixed-width Completed stamps normalize before the descending fl
 # derivation pads the bare date to the day's midnight, and the same-day
 # timed row must render above the bare row. The CLI write path only
 # emits canonical stamps; the bare shape here mirrors the hand-edited
-# stamps the live boards carry, admitted through the sanctioned set
-# seam like the rest of this board's fixtures. Red against a binary
-# that skips the pad.
-f_o43="$(t new --id ORD-43 --name "Done Bare Date" --dir "$orddir")"
-f_o44="$(t new --id ORD-44 --name "Done Timed Same Day" --dir "$orddir")"
-t set --dir "$orddir" "$(basename "$f_o43")" Status=Completed Completed="2026-06-01" Duration="1h" Updated="2026-01-01 00:00" >/dev/null
-t set --dir "$orddir" "$(basename "$f_o44")" Status=Completed Completed="2026-06-01 09:00" Duration="1h" Updated="2026-01-01 00:00" >/dev/null
+# stamps the live boards carry, planted directly like the rest of this
+# board's fixtures. Red against a binary that skips the pad.
+ord_plant "ORD-43-20260111-0900-done-bare-date" "Done Bare Date" "Completed" "2026-01-11 09:00" "2026-06-01" "1h"
+ord_plant "ORD-44-20260112-0900-done-timed-same-day" "Done Timed Same Day" "Completed" "2026-01-12 09:00" "2026-06-01 09:00" "1h"
 t render --dir "$orddir" >/dev/null
 assert_eq "same-day bare Completed stamp sorts below the same-day datetime" \
 	"$(printf '%s\n' "ORD-44: Done Timed Same Day" "ORD-43: Done Bare Date")" \
@@ -2421,7 +2649,9 @@ git -C "$lint_repo" add seed.txt
 git -C "$lint_repo" commit -qm "seed"
 lint_reach="$(git -C "$lint_repo" rev-parse HEAD)"
 t init --dir "$lint_dir" >/dev/null
-f_lp="$(t new --id LP-1 --name "Lint Probe Target" --dir "$lint_dir")"
+f_lp="$(new_path --name "Lint Probe Target" --dir "$lint_dir")"
+lp_reports="$(basename "$f_lp")"
+lp_reports="${lp_reports%.md}"
 
 if t lint --dir "$lint_dir" >/dev/null 2>&1; then ok "lint passes a clean board"; else bad "lint passes a clean board"; fi
 lint_sum="$(t lint --dir "$lint_dir" | tail -1)"
@@ -2431,7 +2661,7 @@ assert_contains "clean lint reports zero hard" "$lint_sum" "0 hard"
 sed -i 's/^\*\*Latest Update:.*/**Latest Update:** [2026-10-23 10:1X] hand-stamped probe/' "$f_lp"
 lint_out="$(t lint --dir "$lint_dir" 2>&1 || true)"
 assert_contains "lint flags a hand-stamped header field as hard" "$lint_out" \
-	"HARD current/LP-1-"
+	"HARD current/$(basename "$f_lp")"
 assert_contains "lint names the non-CLI-shaped field" "$lint_out" "header Latest Update not CLI-shaped"
 if t lint --dir "$lint_dir" >/dev/null 2>&1; then bad "lint exits 1 on hard findings"; else ok "lint exits 1 on hard findings"; fi
 
@@ -2449,14 +2679,14 @@ printf '\n## Execution Log\n\n- restored\n' >>"$f_lp"
 # Body-space drift stays advisory even on an open task (Option-1: prose is
 # free-form), and dead-link detection resolves ../reports/ from the file's
 # own directory.
-printf '%s\n' 'see [report](../reports/LP-1-20260615-1200-lint-probe-target/01-gone.md) here' >>"$f_lp"
+printf '%s\n' "see [report](../reports/$lp_reports/01-gone.md) here" >>"$f_lp"
 lint_out="$(t lint --dir "$lint_dir" 2>&1 || true)"
 assert_contains "lint flags a dead report link" "$lint_out" "dead report link"
 if t lint --dir "$lint_dir" >/dev/null 2>&1; then ok "dead links stay advisory on open tasks"; else bad "dead links stay advisory on open tasks"; fi
 # Backticked format placeholders and explicitly annotated dead links are
 # not live links and must not fire.
 printf '%s\n' 'canonical form `[ts] digest ([report](../reports/...))` stays literal' >>"$f_lp"
-printf '%s\n' '**Report:** [07-gone.md](../reports/LP-1-20260615-1200-lint-probe-target/07-gone.md) (dead link: renumbered before deposit)' >>"$f_lp"
+printf '%s\n' "**Report:** [07-gone.md](../reports/$lp_reports/07-gone.md) (dead link: renumbered before deposit)" >>"$f_lp"
 lint_dead="$(t lint --dir "$lint_dir" --verbose | grep -c 'dead report link')"
 assert_eq "the skipped pair adds no dead-link finding" "1" "$lint_dead"
 
@@ -2561,7 +2791,7 @@ rm -f "$f_lp.claim"
 sed -i 's/^\*\*Status:.*/**Status:** Cancelled/' "$f_lp"
 lint_out="$(t lint --dir "$lint_dir" 2>&1 || true)"
 assert_contains "lint flags Cancelled without a Status Reason as hard" "$lint_out" \
-	"HARD current/LP-1-"
+	"HARD current/$(basename "$f_lp")"
 assert_contains "the Cancelled coupling finding names the missing reason" "$lint_out" \
 	"Status Cancelled requires a Status Reason"
 if t lint --dir "$lint_dir" >/dev/null 2>&1; then bad "lint exits 1 on Cancelled without a reason"; else ok "lint exits 1 on Cancelled without a reason"; fi
@@ -2610,7 +2840,7 @@ rm -f "$lint_dir/archive/20240101-0901-archived-open.md"
 # Advisory cap: the default output truncates and names the remainder;
 # --verbose lists every finding.
 for i in $(seq 1 30); do
-	printf '%s\n' "see [report](../reports/LP-1-20260615-1200-lint-probe-target/$i-filler.md)" >>"$f_lp"
+	printf '%s\n' "see [report](../reports/$lp_reports/$i-filler.md)" >>"$f_lp"
 done
 lint_out="$(t lint --dir "$lint_dir" 2>&1 || true)"
 assert_contains "default lint caps the advisory listing" "$lint_out" "more advisory findings (run tasks lint --verbose to list all)"
@@ -2628,7 +2858,7 @@ section "set: CLI-owned header fields are refused outside the test seam"
 # TASKS_TEST_CLOCK exported, so these probes unset it locally; every
 # assertion runs in the parent because the harness counters are
 # in-process.
-guard_target="$(t new --id GRD-5 --name "Guard Probe Target")"
+guard_target="$(new_path --name "Guard Probe Target")"
 guard_before="$(cat "$guard_target")"
 guard_err="$(env -u TASKS_TEST_CLOCK "$TASKS_BIN" set "$guard_target" "Completed=2026-01-01 00:00" 2>&1 >/dev/null || true)"
 assert_contains "set refuses Completed outside the seam" "$guard_err" "'Completed' is CLI-owned"
@@ -2662,7 +2892,7 @@ assert_contains "the clock dies without an exported TASKS_DIR" "$guard_err" "hon
 # The redirect's target, pinned under the same production conditions: set
 # cannot land Cancelled, so the reason rides Blocked and survives close
 # --cancelled.
-guard_reason="$(t new --id GRD-6 --name "Cancelled Reason Route Probe")"
+guard_reason="$(new_path --name "Cancelled Reason Route Probe")"
 env -u TASKS_TEST_CLOCK "$TASKS_BIN" set "$guard_reason" "Status=Blocked" "Status Reason=awaiting decision" >/dev/null
 TASKS_TEST_CLOCK="2026-06-16 09:00" t close "$guard_reason" --cancelled >/dev/null
 assert_eq "the sanctioned Cancelled route lands the closure" "Cancelled" "$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$guard_reason")"
@@ -2679,7 +2909,7 @@ section "close and stamp: closure stamping through the locked write path"
 # Plain-close fixtures carry their Success Criteria checked: the completion
 # gate (section below) refuses unchecked boxes, and these probes exercise
 # the stamping, not the gate.
-f_cl="$(t new --id CLS-9 --name "Closure Probe")"
+f_cl="$(new_path --name "Closure Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_cl"
 TASKS_TEST_CLOCK="2026-06-15 09:00" t log "$f_cl" "first anchor" >/dev/null
 TASKS_TEST_CLOCK="2026-06-15 11:30" t log "$f_cl" "second anchor" >/dev/null
@@ -2711,14 +2941,14 @@ assert_eq "stamp keeps Duration derived from the anchors" "2h 30m" \
 
 # A multi-day span renders in the compact d/h form; fewer than two
 # parseable anchors yields N/A.
-f_md="$(t new --id CLS-10 --name "Multi Day Probe")"
+f_md="$(new_path --name "Multi Day Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_md"
 TASKS_TEST_CLOCK="2026-06-15 08:00" t log "$f_md" "day one" >/dev/null
 TASKS_TEST_CLOCK="2026-06-18 11:00" t log "$f_md" "day four" >/dev/null
 TASKS_TEST_CLOCK="2026-06-18 12:00" t close "$f_md" >/dev/null
 assert_eq "close renders multi-day durations in the compact form" "3d 3h" \
 	"$(grep -oP '^\*\*Duration:\*\*\s+\K.*' "$f_md")"
-f_na="$(t new --id CLS-11 --name "No Anchor Probe")"
+f_na="$(new_path --name "No Anchor Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_na"
 refuse "stamp refuses a task that is not Completed" stamp "$f_na"
 TASKS_TEST_CLOCK="2026-06-16 12:00" t close "$f_na" >/dev/null
@@ -2728,7 +2958,7 @@ assert_eq "close without two anchors stamps N/A" "N/A" \
 # Closing from Blocked drops the Status Reason and releases the claim:
 # the header contract carries the reason only under Blocked/Cancelled, and
 # a closed task owns nothing.
-f_blk="$(t new --id CLS-12 --name "Blocked Closure Probe")"
+f_blk="$(new_path --name "Blocked Closure Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_blk"
 t set "$f_blk" Status=Blocked "Status Reason=waiting on deps" >/dev/null
 t claim "$f_blk" --owner sess-closer >/dev/null
@@ -2747,7 +2977,7 @@ section "close: the completion gate (unchecked boxes, named children, --force ov
 # ignored. --force closes past a refusing gate and records the override as
 # a Work Log anchor stamped at closure, so the elapsed Duration spans
 # first anchor to closure on the forced path.
-f_gate="$(t new --id CGT-1 --name "Closure Gate Probe")"
+f_gate="$(new_path --name "Closure Gate Probe")"
 TASKS_TEST_CLOCK="2026-06-15 09:00" t log "$f_gate" "first anchor" >/dev/null
 TASKS_TEST_CLOCK="2026-06-15 10:00" t log "$f_gate" "second anchor" >/dev/null
 gate_before="$(cat "$f_gate")"
@@ -2765,39 +2995,39 @@ refuse "close without --force exits nonzero" close "$f_gate"
 # lines, and **Child tasks:** declaration lines, with the parent's own ID
 # and an ID that names no board file ignored there. Completing the child
 # unlocks the parent.
-f_gate_child="$(t new --id CGT-2 --name "Gate Child Probe")"
-f_gate_prose="$(t new --id CGT-3 --name "Gate Prose Probe")"
+f_gate_child="$(new_path --name "Gate Child Probe")"
+f_gate_prose="$(new_path --name "Gate Prose Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_gate_prose"
-TASKS_TEST_CLOCK="2026-06-16 07:00" t log "$f_gate_prose" "work follows CGT-2; tracked here as CGT-3; NOPE-9 names no board task" >/dev/null
+TASKS_TEST_CLOCK="2026-06-16 07:00" t log "$f_gate_prose" "work follows $(id_of "$f_gate_child"); tracked here as $(id_of "$f_gate_prose"); NOPE-9 names no board task" >/dev/null
 TASKS_TEST_CLOCK="2026-06-16 07:30" t close "$f_gate_prose" >/dev/null
 assert_eq "a Work Log prose citation of an open sibling closes clean" "Completed" \
 	"$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$f_gate_prose")"
-f_gate_own="$(t new --id CGT-4 --name "Gate Own ID Probe")"
+f_gate_own="$(new_path --name "Gate Own ID Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_gate_own"
-t edit "$f_gate_own" --section Dependencies --append <<<"- CGT-4 is this file's own ID and NOPE-9 names no board task" >/dev/null
+t edit "$f_gate_own" --section Dependencies --append <<<"- $(id_of "$f_gate_own") is this file's own ID and NOPE-9 names no board task" >/dev/null
 t close "$f_gate_own" >/dev/null
 assert_eq "own ID and unknown tokens on a dependency surface are ignored" "Completed" \
 	"$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$f_gate_own")"
-f_gate_parent="$(t new --id CGT-5 --name "Gate Parent Probe")"
+f_gate_parent="$(new_path --name "Gate Parent Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_gate_parent"
-t edit "$f_gate_parent" --section Dependencies --append <<<"- CGT-2" >/dev/null
+t edit "$f_gate_parent" --section Dependencies --append <<<"- $(id_of "$f_gate_child")" >/dev/null
 gate_err="$(t close "$f_gate_parent" 2>&1 >/dev/null || true)"
-assert_contains "close refuses a child declared in the Dependencies section" "$gate_err" "unfinished named child task(s): CGT-2"
+assert_contains "close refuses a child declared in the Dependencies section" "$gate_err" "unfinished named child task(s): $(id_of "$f_gate_child")"
 refuse "the child gate refuses before any write" close "$f_gate_parent"
-f_gate_field="$(t new --id CGT-6 --name "Gate Dependencies Field Probe")"
+f_gate_field="$(new_path --name "Gate Dependencies Field Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_gate_field"
-t edit "$f_gate_field" --section Objective --append <<<"**Dependencies:** CGT-2" >/dev/null
+t edit "$f_gate_field" --section Objective --append <<<"**Dependencies:** $(id_of "$f_gate_child")" >/dev/null
 gate_err="$(t close "$f_gate_field" 2>&1 >/dev/null || true)"
-assert_contains "close refuses a child named on a Dependencies field line" "$gate_err" "unfinished named child task(s): CGT-2"
-f_gate_decl="$(t new --id CGT-7 --name "Gate Declaration Probe")"
+assert_contains "close refuses a child named on a Dependencies field line" "$gate_err" "unfinished named child task(s): $(id_of "$f_gate_child")"
+f_gate_decl="$(new_path --name "Gate Declaration Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_gate_decl"
-t edit "$f_gate_decl" --section Objective --append <<<"**Child tasks:** CGT-2" >/dev/null
+t edit "$f_gate_decl" --section Objective --append <<<"**Child tasks:** $(id_of "$f_gate_child")" >/dev/null
 gate_err="$(t close "$f_gate_decl" 2>&1 >/dev/null || true)"
-assert_contains "close refuses a declared child task" "$gate_err" "unfinished named child task(s): CGT-2"
+assert_contains "close refuses a declared child task" "$gate_err" "unfinished named child task(s): $(id_of "$f_gate_child")"
 gate_out="$(TASKS_TEST_CLOCK="2026-06-16 07:45" t close "$f_gate_field" --force)"
 assert_contains "close --force closes past a declared child" "$gate_out" "closed $(basename "$f_gate_field")"
 assert_contains "the override note names the declared child" \
-	"$(awk '/^## Work Log/{f=1} f' "$f_gate_field")" "unfinished named child task(s): CGT-2"
+	"$(awk '/^## Work Log/{f=1} f' "$f_gate_field")" "unfinished named child task(s): $(id_of "$f_gate_child")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_gate_child"
 TASKS_TEST_CLOCK="2026-06-16 08:00" t close "$f_gate_child" >/dev/null
 t close "$f_gate_parent" >/dev/null
@@ -2820,7 +3050,7 @@ gate_err="$(t close "$f_gate" --cancelled --force 2>&1 >/dev/null || true)"
 assert_contains "the cancelled path refuses --force" "$gate_err" "--force gates the completion path only"
 
 # --force on a gate that passes is a plain closure: no override note.
-f_gate_ready="$(t new --id CGT-4 --name "Gate Ready Probe")"
+f_gate_ready="$(new_path --name "Gate Ready Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_gate_ready"
 t close "$f_gate_ready" --force >/dev/null
 assert_not_contains "close --force on a ready gate writes no override note" \
@@ -2830,24 +3060,24 @@ assert_not_contains "close --force on a ready gate writes no override note" \
 # heading: a line-initial **Dependencies:** citation inside a Work Log
 # entry quotes the template form as prose, so it closes clean, while the
 # same line in the header region still refuses.
-f_gate_logfield="$(t new --id CGT-8 --name "Gate Log Field Probe")"
-f_gate_sibling="$(t new --id CGT-9 --name "Gate Log Field Sibling")"
+f_gate_logfield="$(new_path --name "Gate Log Field Probe")"
+f_gate_sibling="$(new_path --name "Gate Log Field Sibling")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_gate_logfield"
-TASKS_TEST_CLOCK="2026-06-16 09:00" t log "$f_gate_logfield" "$(printf 'digest quoting the template field form\n**Dependencies:** CGT-9')" >/dev/null
+TASKS_TEST_CLOCK="2026-06-16 09:00" t log "$f_gate_logfield" "$(printf 'digest quoting the template field form\n**Dependencies:** %s' "$(id_of "$f_gate_sibling")")" >/dev/null
 TASKS_TEST_CLOCK="2026-06-16 09:15" t close "$f_gate_logfield" >/dev/null
 assert_eq "a Work Log field-form citation of an open sibling closes clean" "Completed" \
 	"$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$f_gate_logfield")"
-f_gate_hdrfield="$(t new --id CGT-10 --name "Gate Header Field Probe")"
+f_gate_hdrfield="$(new_path --name "Gate Header Field Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_gate_hdrfield"
-sed -i '0,/^## /s//**Dependencies:** CGT-9\n&/' "$f_gate_hdrfield"
+sed -i "0,/^## /s//**Dependencies:** $(id_of "$f_gate_sibling")\n&/" "$f_gate_hdrfield"
 gate_err="$(t close "$f_gate_hdrfield" 2>&1 >/dev/null || true)"
-assert_contains "a header-region field-form line still refuses" "$gate_err" "unfinished named child task(s): CGT-9"
+assert_contains "a header-region field-form line still refuses" "$gate_err" "unfinished named child task(s): $(id_of "$f_gate_sibling")"
 
 # The ^``` fence toggle rides the shared criteria counter: a fenced
 # example box inside Success Criteria counts zero in both the closure
 # gate and the lint, so close proceeds without --force and the closed
 # file reports no unchecked-box advisory.
-f_gate_fence="$(t new --id CGT-11 --name "Gate Fence Probe")"
+f_gate_fence="$(new_path --name "Gate Fence Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_gate_fence"
 t edit "$f_gate_fence" --section "Success Criteria" --append <<'IN' >/dev/null
 Fenced example:
@@ -2872,7 +3102,7 @@ section "close: the ~ superseded annotation resolves unticked criteria"
 # so the elapsed Duration spans first anchor to closure. Plain unticked
 # boxes still refuse, listing only themselves, and --force carries the
 # superseded fragment in the override note.
-f_tilde="$(t new --id TIL-1 --name "Superseded Annotation Probe")"
+f_tilde="$(new_path --name "Superseded Annotation Probe")"
 TASKS_TEST_CLOCK="2026-06-16 06:00" t log "$f_tilde" "only anchor" >/dev/null
 sed -i 's/^- \[ \] TODO$/- ~ [ ] old criterion, superseded by the redesign/' "$f_tilde"
 TASKS_TEST_CLOCK="2026-06-16 06:30" t close "$f_tilde" >/dev/null
@@ -2883,7 +3113,7 @@ assert_contains "the close entry lists the superseded criteria" "$tilde_log" \
 	"close: 1 superseded Success Criteria: old criterion, superseded by the redesign"
 assert_eq "the superseded note anchor bounds the elapsed Duration" "30m" \
 	"$(grep -oP '^\*\*Duration:\*\*\s+\K.*' "$f_tilde")"
-f_tilde_mix="$(t new --id TIL-2 --name "Mixed Boxes Probe")"
+f_tilde_mix="$(new_path --name "Mixed Boxes Probe")"
 sed -i 's/^- \[ \] TODO$/- ~ [ ] superseded criterion/' "$f_tilde_mix"
 t edit "$f_tilde_mix" --section "Success Criteria" --append <<<"- [ ] still open criterion" >/dev/null
 gate_err="$(t close "$f_tilde_mix" 2>&1 >/dev/null || true)"
@@ -2910,7 +3140,7 @@ section "close: verdict markers and the unverifiable gate"
 # their own. Fenced example markers count zero in both consumers, a
 # verdict citation outside Success Criteria classifies as nothing, and
 # plain-box files (no verdict tags) classify exactly as before.
-f_vv="$(t new --id VVD-1 --name "Unverifiable Gate Probe")"
+f_vv="$(new_path --name "Unverifiable Gate Probe")"
 TASKS_TEST_CLOCK="2026-06-16 10:00" t log "$f_vv" "only anchor" >/dev/null
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_vv"
 t edit "$f_vv" --section "Success Criteria" --append <<<"- [x] unestablishable claim (verdict: unverifiable)" >/dev/null
@@ -2932,7 +3162,7 @@ assert_contains "the override note names the verdict finding" "$vv_log" \
 
 # The documented exception admits the closure: the same criterion with
 # (exception: ...) on the line closes without --force.
-f_vv_ok="$(t new --id VVD-2 --name "Excepted Verdict Probe")"
+f_vv_ok="$(new_path --name "Excepted Verdict Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_vv_ok"
 t edit "$f_vv_ok" --section "Success Criteria" --append \
 	<<<"- [x] unestablishable claim (verdict: unverifiable) (exception: design-review sign-off recorded in the Decision Log)" >/dev/null
@@ -2942,7 +3172,7 @@ assert_eq "the documented exception admits the closure" "Completed" \
 
 # Refuted and verified verdicts carry no gate rule of their own: a
 # refuted claim left unticked refuses as a plain unticked box.
-f_vv_ref="$(t new --id VVD-3 --name "Refuted Classification Probe")"
+f_vv_ref="$(new_path --name "Refuted Classification Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_vv_ref"
 t edit "$f_vv_ref" --section "Success Criteria" --append <<<"- [ ] disproven claim (verdict: refuted)" >/dev/null
 vv_err="$(t close "$f_vv_ref" 2>&1 >/dev/null || true)"
@@ -2952,7 +3182,7 @@ assert_not_contains "the refuted verdict adds no gate finding of its own" "$vv_e
 # The verdict dimension is box-state-agnostic: a ~-superseded criterion
 # carrying an unexcepted unverifiable verdict refuses too, and the
 # finding names it stripped of the superseded marker prefix.
-f_vv_sup="$(t new --id VVD-5 --name "Superseded Verdict Probe")"
+f_vv_sup="$(new_path --name "Superseded Verdict Probe")"
 sed -i 's/^- \[ \] TODO$/- ~ [ ] replaced claim (verdict: unverifiable)/' "$f_vv_sup"
 vv_err="$(t close "$f_vv_sup" 2>&1 >/dev/null || true)"
 assert_contains "a superseded criterion with an unexcepted unverifiable verdict refuses" "$vv_err" "fails the closure gate"
@@ -2961,7 +3191,7 @@ assert_contains "the verdict finding strips the superseded marker prefix" "$vv_e
 assert_not_contains "the superseded verdict finding adds no unticked count" "$vv_err" "unchecked Success Criteria boxes"
 
 # Fenced example verdict markers count zero in the gate and the lint.
-f_vv_fence="$(t new --id VVD-4 --name "Verdict Fence Probe")"
+f_vv_fence="$(new_path --name "Verdict Fence Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_vv_fence"
 t edit "$f_vv_fence" --section "Success Criteria" --append <<'IN' >/dev/null
 Example markers:
@@ -2981,7 +3211,7 @@ assert_not_contains "lint reports no drift for the fenced verdict criteria" "$vv
 # counts agree across the gate's refusal findings (close leg, Status
 # untouched) and the lint's advisories (lint leg, the same file hand-set
 # Completed the way the lint section's direct fixtures are).
-f_vv_agree="$(t new --id VVA-1 --name "Verdict Agreement Probe")"
+f_vv_agree="$(new_path --name "Verdict Agreement Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_vv_agree"
 t edit "$f_vv_agree" --section "Success Criteria" --append <<'IN' >/dev/null
 - [x] verified claim (verdict: verified)
@@ -3009,7 +3239,7 @@ assert_not_contains "a verified verdict reports no drift anywhere" "$vv_lint" \
 # file with an unexcepted unverifiable gets the corrected refusal nudge
 # instead of the closure nudge the gate would refuse, and documenting the
 # exception restores the plain closure nudge.
-f_vv_nudge="$(t new --id VVN-1 --name "Verdict Nudge Probe")"
+f_vv_nudge="$(new_path --name "Verdict Nudge Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO (verdict: unverifiable)/' "$f_vv_nudge"
 vv_lint="$(t lint --verbose 2>&1 || true)"
 assert_contains "the open all-checked nudge names the unverifiable block" "$vv_lint" \
@@ -3039,7 +3269,7 @@ t render >/dev/null
 # The CLI path: the deposit `tasks report` prints is exactly the path an
 # evidence pointer names, and a pointer at that live deposit closes clean
 # without --force or exception.
-f_evc_live="$(t new --id EVC-1 --name "Evidence Live Link")"
+f_evc_live="$(new_path --name "Evidence Live Link")"
 ev_deposit="$(t report "$f_evc_live" --slug ev-live --from worker --digest "live evidence" <<<"evidence body")"
 ev_rel="${ev_deposit#"$TASKS_DIR"/}"
 sed -i "s|^- \[ \] TODO$|- [x] TODO (evidence: ../${ev_rel})|" "$f_evc_live"
@@ -3052,7 +3282,7 @@ assert_eq "an evidence pointer at the deposited report closes clean" "Completed"
 # A dead pointer refuses the gate: the finding names the target and its
 # criterion, the file stays byte-identical, and --force is the only way
 # past without an exception.
-f_evc_dead="$(t new --id EVC-2 --name "Evidence Dead Link")"
+f_evc_dead="$(new_path --name "Evidence Dead Link")"
 sed -i "s|^- \[ \] TODO$|- [x] TODO (evidence: ../reports/$(basename "$f_evc_dead")/99-gone.md)|" "$f_evc_dead"
 evd_before="$(cat "$f_evc_dead")"
 evd_err="$(t close "$f_evc_dead" 2>&1 >/dev/null || true)"
@@ -3063,7 +3293,7 @@ assert_eq "the refused evidence closure leaves the file byte-identical" "$evd_be
 refuse "the evidence gate refuses without --force" close "$f_evc_dead"
 
 # The documented exception admits the dead pointer: one line, not a form.
-f_evc_exc="$(t new --id EVC-3 --name "Evidence Excepted Link")"
+f_evc_exc="$(new_path --name "Evidence Excepted Link")"
 sed -i "s|^- \[ \] TODO$|- [x] TODO (evidence: ../reports/$(basename "$f_evc_exc")/99-gone.md) (exception: deposit loss accepted in the Decision Log)|" "$f_evc_exc"
 TASKS_TEST_CLOCK="2026-06-16 12:30" t close "$f_evc_exc" >/dev/null
 assert_eq "the documented exception admits the dead-evidence closure" "Completed" \
@@ -3071,7 +3301,7 @@ assert_eq "the documented exception admits the dead-evidence closure" "Completed
 
 # --force closes past the dead pointer and records the finding in the
 # override note, the same audit trail every other gate class rides.
-f_evc_force="$(t new --id EVC-4 --name "Evidence Force Probe")"
+f_evc_force="$(new_path --name "Evidence Force Probe")"
 sed -i "s|^- \[ \] TODO$|- [x] TODO (evidence: ../reports/$(basename "$f_evc_force")/99-gone.md)|" "$f_evc_force"
 evf_out="$(TASKS_TEST_CLOCK="2026-06-16 12:40" t close "$f_evc_force" --force)"
 assert_contains "close --force closes past the dead evidence pointer" "$evf_out" "closed $(basename "$f_evc_force")"
@@ -3081,14 +3311,14 @@ assert_contains "the override note names the dead evidence finding" "$evf_log" \
 
 # Legacy grandfathering: a file predating evidence pointers carries none,
 # so nothing evidence-shaped fires and closure proceeds exactly as before.
-f_evc_legacy="$(t new --id EVC-5 --name "Evidence Legacy Probe")"
+f_evc_legacy="$(new_path --name "Evidence Legacy Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] established without a pointer/' "$f_evc_legacy"
 evl_out="$(TASKS_TEST_CLOCK="2026-06-16 12:50" t close "$f_evc_legacy" 2>&1)"
 assert_not_contains "a file without evidence pointers raises no evidence finding" "$evl_out" "dead evidence link"
 assert_contains "a legacy file without evidence pointers still closes" "$evl_out" "closed $(basename "$f_evc_legacy")"
 
 # Fenced example pointers count zero in the gate.
-f_evc_fence="$(t new --id EVC-6 --name "Evidence Fence Probe")"
+f_evc_fence="$(new_path --name "Evidence Fence Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_evc_fence"
 t edit "$f_evc_fence" --section "Success Criteria" --append <<'IN' >/dev/null
 Example pointers:
@@ -3103,7 +3333,7 @@ assert_eq "fenced evidence pointers do not block close" "Completed" \
 
 # An evidence-shaped pointer outside Success Criteria is prose: citation
 # is not evidence, and the gate never classifies it.
-f_evc_prose="$(t new --id EVC-7 --name "Evidence Prose Probe")"
+f_evc_prose="$(new_path --name "Evidence Prose Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_evc_prose"
 t log "$f_evc_prose" "cites (evidence: ../reports/nosuch/99-gone.md) as prose" >/dev/null
 evp_out="$(TASKS_TEST_CLOCK="2026-06-16 13:10" t close "$f_evc_prose" 2>&1)"
@@ -3117,7 +3347,7 @@ t render >/dev/null
 # open file lints clean, the same file pointed at a missing target picks
 # up the advisory dead-link finding and the doctor's DEAD_REPORT_LINK
 # record, and close refuses through the same scan (one shared verdict).
-f_evc_lint="$(t new --id EVC-8 --name "Evidence Liveness Probe")"
+f_evc_lint="$(new_path --name "Evidence Liveness Probe")"
 sed -i "s|^- \[ \] TODO$|- [x] TODO (evidence: ../reports/$(basename "$f_evc_lint")/01-here.md)|" "$f_evc_lint"
 mkdir -p "$TASKS_DIR/reports/$(basename "$f_evc_lint")"
 printf 'deposit\n' >"$TASKS_DIR/reports/$(basename "$f_evc_lint")/01-here.md"
@@ -3141,7 +3371,7 @@ t render >/dev/null
 # Legacy grandfathering on the read side: a terminal file whose evidence
 # pointer went dead never blocks (archived files are grandfathered), and
 # the --all view still surfaces the shape as a grandfathered record.
-f_evc_arc="$(t new --id EVC-9 --name "Evidence Grandfather Probe")"
+f_evc_arc="$(new_path --name "Evidence Grandfather Probe")"
 sed -i "s|^- \[ \] TODO$|- [x] TODO (evidence: ../reports/$(basename "$f_evc_arc")/99-gone.md)|" "$f_evc_arc"
 sed -i 's/^\*\*Status:.*/**Status:** Completed/' "$f_evc_arc"
 t archive "$f_evc_arc" >/dev/null
@@ -3158,7 +3388,7 @@ t render >/dev/null
 # exists, so a ticked criterion cannot prove itself with its own task
 # file (or any tree file); the gate refuses, and lint and the doctor
 # flag the same escaping target through the one shared resolution.
-f_evc_trav="$(t new --id EVC-10 --name "Evidence Traversal Probe")"
+f_evc_trav="$(new_path --name "Evidence Traversal Probe")"
 sed -i "s|^- \[ \] TODO$|- [x] TODO (evidence: ../reports/../current/$(basename "$f_evc_trav"))|" "$f_evc_trav"
 trav_before="$(cat "$f_evc_trav")"
 trav_err="$(t close "$f_evc_trav" 2>&1 >/dev/null || true)"
@@ -3178,7 +3408,7 @@ t render >/dev/null
 
 # Per-match records: every citation on a criterion line is validated, so
 # a dead second evidence tag cannot hide behind a live first one.
-f_evc_two="$(t new --id EVC-11 --name "Evidence Two Tag Probe")"
+f_evc_two="$(new_path --name "Evidence Two Tag Probe")"
 ev_dep2="$(t report "$f_evc_two" --slug ev-two --from worker --digest "two-tag probe" <<<"body")"
 ev_rel2="${ev_dep2#"$TASKS_DIR"/}"
 sed -i "s|^- \[ \] TODO$|- [x] TODO (evidence: ../${ev_rel2}) (evidence: ../reports/$(basename "$f_evc_two")/99-gone.md)|" "$f_evc_two"
@@ -3192,19 +3422,19 @@ assert_contains "the two-tag refusal names the dead second tag" "$ev2_err" \
 # ../reports/ semantics as the tag form, dead-refusing at close, live
 # closing clean. Detection stays scoped to claim lines, so a markdown
 # link cited in the Work Log keeps classifying as prose for the gate.
-f_evc_md="$(t new --id EVC-12 --name "Evidence Markdown Probe")"
+f_evc_md="$(new_path --name "Evidence Markdown Probe")"
 sed -i "s|^- \[ \] TODO$|- [x] TODO cites [deposit](../reports/$(basename "$f_evc_md")/99-gone.md)|" "$f_evc_md"
 md_err="$(t close "$f_evc_md" 2>&1 >/dev/null || true)"
 assert_contains "a dead markdown citation on a ticked criterion refuses close" "$md_err" \
 	"dead evidence link(s) on Success Criteria without a documented exception"
-f_evc_md2="$(t new --id EVC-13 --name "Evidence Markdown Live Probe")"
+f_evc_md2="$(new_path --name "Evidence Markdown Live Probe")"
 md_dep="$(t report "$f_evc_md2" --slug ev-md --from worker --digest "markdown probe" <<<"body")"
 md_rel="${md_dep#"$TASKS_DIR"/}"
 sed -i "s|^- \[ \] TODO$|- [x] TODO cites [deposit](../${md_rel})|" "$f_evc_md2"
 TASKS_TEST_CLOCK="2026-06-16 13:20" t close "$f_evc_md2" >/dev/null
 assert_eq "a live markdown citation on a ticked criterion closes clean" "Completed" \
 	"$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$f_evc_md2")"
-f_evc_wl="$(t new --id EVC-14 --name "Evidence Work Log Scope Probe")"
+f_evc_wl="$(new_path --name "Evidence Work Log Scope Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] established without a pointer/' "$f_evc_wl"
 t log "$f_evc_wl" "links [a gone report](../reports/nosuch/99-gone.md) as prose" >/dev/null
 wl_out="$(TASKS_TEST_CLOCK="2026-06-16 13:30" t close "$f_evc_wl" 2>&1)"
@@ -3213,7 +3443,7 @@ assert_contains "the Work-Log-cited markdown link closes without the gate" "$wl_
 
 # The lint scanner skips fenced content for the tag form too (companion
 # to EVC-6's gate pin): a fenced example tag picks up no advisory.
-f_evc_fence2="$(t new --id EVC-15 --name "Evidence Lint Fence Probe")"
+f_evc_fence2="$(new_path --name "Evidence Lint Fence Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_evc_fence2"
 t edit "$f_evc_fence2" --section "Success Criteria" --append <<'IN' >/dev/null
 Example pointers:
@@ -3234,7 +3464,7 @@ section "archive: terminal tasks move to archive/"
 # the lock, drops any claim sidecar on the way, and re-renders. Reports
 # deposited before and after the move share one reports dir keyed by the
 # preserved basename, so every ../reports/ link keeps resolving.
-f_ar="$(t new --id ARC-1 --name "Archive Move Target")"
+f_ar="$(new_path --name "Archive Move Target")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_ar"
 ar_err="$(t archive "$f_ar" 2>&1 >/dev/null || true)"
 refuse "archive refuses a non-terminal task" archive "$f_ar"
@@ -3258,13 +3488,13 @@ assert_contains "the archived file links the post-archive report" \
 refuse "archive refuses an already-archived task" archive "$TASKS_DIR/archive/$(basename "$f_ar")"
 refuse "archive refuses an unknown task file" archive NOPE-9.md
 refuse "archive without a taskfile is refused" archive
-f_ar2="$(t new --id ARC-2 --name "Archive Claim Drop")"
+f_ar2="$(new_path --name "Archive Claim Drop")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_ar2"
 t close "$f_ar2" >/dev/null
 printf 'sess-ghost\n' >"$f_ar2.claim"
 t archive "$f_ar2" >/dev/null
 [[ ! -f "$TASKS_DIR/archive/$(basename "$f_ar2").claim" ]] && ok "archive drops a stale claim sidecar" || bad "archive drops a stale claim sidecar"
-f_ar3="$(t new --id ARC-3 --name "Archive Cancelled Target")"
+f_ar3="$(new_path --name "Archive Cancelled Target")"
 t set "$f_ar3" Status=Cancelled "Status Reason=archive probe" >/dev/null
 t archive "$f_ar3" >/dev/null
 [[ -f "$TASKS_DIR/archive/$(basename "$f_ar3")" ]] && ok "a Cancelled task archives" || bad "a Cancelled task archives"
@@ -3279,7 +3509,7 @@ section "close --cancelled: terminal-transition symmetry"
 # carries hand-derived closure data. Both paths are pinned here and in the
 # close/stamp section above: plain close stamps Completed+Duration+Updated,
 # close --cancelled stamps Duration+Updated with no Completed field.
-f_cc="$(t new --id CCX-1 --name "Cancelled Closure Probe")"
+f_cc="$(new_path --name "Cancelled Closure Probe")"
 TASKS_TEST_CLOCK="2026-06-15 09:00" t log "$f_cc" "first anchor" >/dev/null
 TASKS_TEST_CLOCK="2026-06-15 11:00" t log "$f_cc" "second anchor" >/dev/null
 t set "$f_cc" Status=Blocked "Status Reason=waiting on requeue" >/dev/null
@@ -3307,7 +3537,7 @@ assert_eq "the refused --cancelled keeps Updated untouched" "$cc_upd_before" "$(
 # contract ties the reason to Blocked/Cancelled), naming the sanctioned
 # route; a refused call leaves the file byte-identical. The reason reuse
 # on the success path is pinned above (waiting on requeue survives).
-f_cn="$(t new --id CCX-2 --name "Cancelled Reason Refusal Probe")"
+f_cn="$(new_path --name "Cancelled Reason Refusal Probe")"
 cn_before="$(cat "$f_cn")"
 cn_err="$(t close "$f_cn" --cancelled 2>&1 >/dev/null || true)"
 assert_contains "close --cancelled refuses a task with no Status Reason" "$cn_err" \
@@ -3328,7 +3558,7 @@ section "stamp --repair: malformed CLI-owned fields get a CLI route back"
 # write: Updated and Duration from clock and anchors, Latest Update as a
 # dated line naming the tool that wrote it, Completed per the file's
 # status (deleted on an open task, where absence is canonical).
-f_rpr="$(t new --id RPR-1 --name "Repair Probe Target")"
+f_rpr="$(new_path --name "Repair Probe Target")"
 TASKS_TEST_CLOCK="2026-06-15 09:00" t log "$f_rpr" "anchor one" >/dev/null
 TASKS_TEST_CLOCK="2026-06-15 09:30" t log "$f_rpr" "anchor two" >/dev/null
 sed -i 's/^\*\*Latest Update:.*/**Latest Update:** hand-mangled garbage/' "$f_rpr"
@@ -3354,7 +3584,7 @@ rm -f "$f_rpr"
 # alone, and a missing Completed re-stamps alone, each leaving the
 # well-formed siblings untouched; a clean file reports nothing to repair
 # without a write.
-f_sc="$(t new --id RPR-2 --name "Repair Scope Probe")"
+f_sc="$(new_path --name "Repair Scope Probe")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_sc"
 TASKS_TEST_CLOCK="2026-06-15 09:00" t log "$f_sc" "anchor one" >/dev/null
 TASKS_TEST_CLOCK="2026-06-15 11:00" t log "$f_sc" "anchor two" >/dev/null
@@ -3382,7 +3612,7 @@ assert_contains "a clean file reports nothing to repair" "$sc_out" "nothing to r
 assert_eq "the nothing-to-repair pass leaves the file byte-identical" "$sc_before" "$(cat "$f_sc")"
 rm -f "$f_sc"
 
-f_rpc="$(t new --id RPR-2 --name "Repair Completed Target")"
+f_rpc="$(new_path --name "Repair Completed Target")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_rpc"
 TASKS_TEST_CLOCK="2026-06-15 08:00" t log "$f_rpc" "first anchor" >/dev/null
 TASKS_TEST_CLOCK="2026-06-15 09:00" t log "$f_rpc" "second anchor" >/dev/null
@@ -3428,7 +3658,7 @@ guard_board="$guard_root/.tasks"
 trap 'rm -rf "$ROOT" "$guard_root"' EXIT
 
 mkdir -p "$guard_board/current"
-refuse_err="$( cd "$guard_root" && unset TASKS_DIR TASKS_TEST_CLOCK && t new --id GRD-1 --name "No Board Refusal Probe" </dev/null 2>&1 >/dev/null || true )"
+refuse_err="$( cd "$guard_root" && unset TASKS_DIR TASKS_TEST_CLOCK && t new --name "No Board Refusal Probe" </dev/null 2>&1 >/dev/null || true )"
 assert_contains "new refuses when only a local .tasks exists" "$refuse_err" "no task board found from"
 assert_contains "the refusal enumerates the chain that resolved nothing" "$refuse_err" "no .tasksrc config, and no derived slice"
 assert_contains "the refusal leads with the universal remediations, init conditioned on dev-root derivability" "$refuse_err" "plant a .tasksrc config with a project line, pass --dir, or run 'tasks init' inside a project under"
@@ -3441,10 +3671,10 @@ report_err="$( cd "$guard_root" && unset TASKS_DIR TASKS_TEST_CLOCK && t report 
 assert_contains "report refuses the unresolving root" "$report_err" "no task board found from"
 init_err="$( cd "$guard_root" && unset TASKS_DIR TASKS_TEST_CLOCK && t init </dev/null 2>&1 >/dev/null || true )"
 assert_contains "init refuses to scaffold outside the dev root with no mapping" "$init_err" "no task board found from"
-if ls "$guard_board/current/"GRD-1-*.md >/dev/null 2>&1; then
-	bad "the refused probes wrote nothing into the local .tasks"
-else
+if [[ -z "$(ls -A "$guard_board/current" 2>/dev/null)" ]]; then
 	ok "the refused probes wrote nothing into the local .tasks"
+else
+	bad "the refused probes wrote nothing into the local .tasks"
 fi
 if [[ -d "$guard_board" ]]; then
 	ok "the planted local .tasks stays in place, unresolved"
@@ -3462,9 +3692,9 @@ assert_contains "show dies with the no-board error on the unresolving root" "$sh
 # TASKS_DIR are chain members and reach the planted local board
 # directly; the board is reachable exactly when named.
 t init --dir "$guard_board" >/dev/null
-flag_file="$(t new --id GRD-2 --name "Flag Pin Probe" --dir "$guard_board")"
+flag_file="$(new_path --name "Flag Pin Probe" --dir "$guard_board")"
 [[ -f "$flag_file" ]] && ok "write lands under an explicit --dir pin" || bad "write lands under an explicit --dir pin"
-env_file="$( TASKS_DIR="$guard_board"; t new --id GRD-3 --name "Env Pin Probe" )"
+env_file="$( TASKS_DIR="$guard_board"; t new --name "Env Pin Probe" | sed -n '2p' )"
 [[ -f "$env_file" ]] && ok "write lands under a TASKS_DIR pin" || bad "write lands under a TASKS_DIR pin"
 mkdir "$guard_root/nested"
 nested_err="$( cd "$guard_root/nested" && unset TASKS_DIR TASKS_TEST_CLOCK && t show "$(basename "$flag_file")" </dev/null 2>&1 >/dev/null || true )"
@@ -3478,7 +3708,7 @@ section "resolve: task file arguments are contained to the board root"
 # root (readlink -f, so traversal and symlinks cannot smuggle a write past
 # a string prefix). Explicit --dir boards and relative in-board paths keep
 # working: containment compares resolved paths, not spellings.
-f_ctn="$(t new --id CTN-1 --name "Containment Probe")"
+f_ctn="$(new_path --name "Containment Probe")"
 refuse "a nonexistent path outside the board is not found" show "$ROOT/outside.md"
 printf 'not a task file\n' >"$ROOT/outside.md"
 ctn_err="$(t show "$ROOT/outside.md" 2>&1 >/dev/null || true)"
@@ -3490,7 +3720,7 @@ assert_contains "the traversal refusal resolves the real path" "$ctn_err" "resol
 ln -s "$ROOT/outside.md" "$TASKS_DIR/current/escape.md"
 refuse "a symlink pointing outside the board is refused" show "$TASKS_DIR/current/escape.md"
 rm -f "$TASKS_DIR/current/escape.md" "$ROOT/outside.md"
-f_ctn2="$(t new --id CTN-2 --name "Traversal Probe")"
+f_ctn2="$(new_path --name "Traversal Probe")"
 mv "$f_ctn2" "$TASKS_DIR/archive/"
 t show "$TASKS_DIR/current/../archive/$(basename "$f_ctn2")" >/dev/null \
 	&& ok "in-board traversal remains readable" || bad "in-board traversal remains readable"
@@ -5993,20 +6223,21 @@ assert_eq "the scan yields no I records from a link-only file" "" "$lk_scan_i"
 section "link: the verb declares the set symmetrically"
 
 # The set members, created on three slices.
-lk_la1="$(lk_t new --project alpha --id LA-1 --name "Link Alpha One")"
-lk_lb1="$(lk_t new --project beta --id LB-1 --name "Link Beta One")"
-lk_lg1="$(lk_t new --project gamma --id LG-1 --name "Link Gamma One")"
-lk_lb2="$(lk_t new --project beta --id LB-2 --name "Link Archive Probe")"
+lk_la1="$(wrapped_path lk_t new --project alpha --name "Link Alpha One")"
+lk_lb1="$(wrapped_path lk_t new --project beta --name "Link Beta One")"
+lk_lg1="$(wrapped_path lk_t new --project gamma --name "Link Gamma One")"
+lk_lb2="$(wrapped_path lk_t new --project beta --name "Link Archive Probe")"
+lk_la1_id="$(id_of "$lk_la1")"; lk_lb1_id="$(id_of "$lk_lb1")"; lk_lg1_id="$(id_of "$lk_lg1")"; lk_lb2_id="$(id_of "$lk_lb2")"
 
 # The verb writes every member's Linked field naming the other members,
 # from a foreign cwd, with --project alone naming the declaring board.
 ( cd "$ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$lk_devroot" \
-	"$TASKS_BIN" link --project alpha "$(basename "$lk_la1")" beta/LB-1 gamma/LG-1 ) >/dev/null
-assert_eq "the declarer's Linked field names the other members" "beta/LB-1 gamma/LG-1" \
+	"$TASKS_BIN" link --project alpha "$(basename "$lk_la1")" beta/${lk_lb1_id} gamma/${lk_lg1_id} ) >/dev/null
+assert_eq "the declarer's Linked field names the other members" "beta/${lk_lb1_id} gamma/${lk_lg1_id}" \
 	"$(grep -oP '^\*\*Linked:\*\*\s+\K.*' "$lk_la1")"
-assert_eq "a far-side member's Linked field names the set back" "alpha/LA-1 gamma/LG-1" \
+assert_eq "a far-side member's Linked field names the set back" "alpha/${lk_la1_id} gamma/${lk_lg1_id}" \
 	"$(grep -oP '^\*\*Linked:\*\*\s+\K.*' "$lk_lb1")"
-assert_eq "the third member's Linked field names the set" "alpha/LA-1 beta/LB-1" \
+assert_eq "the third member's Linked field names the set" "alpha/${lk_la1_id} beta/${lk_lb1_id}" \
 	"$(grep -oP '^\*\*Linked:\*\*\s+\K.*' "$lk_lg1")"
 lk_log="$(awk '/^## Work Log/{f=1} f' "$lk_la1")"
 assert_contains "the declaration rides a Work Log entry on the declarer" "$lk_log" "declared the 3-member link set"
@@ -6023,21 +6254,21 @@ assert_contains "unknown project refuses by name" "$lk_err" "link: unknown proje
 assert_contains "the refusal names the structurally enumerated projects" "$lk_err" "the store's project boards are: alpha, beta, gamma"
 lk_err="$(lk_t link --project alpha "$(basename "$lk_la1")" beta/NOPE-9 </dev/null 2>&1 >/dev/null || true)"
 assert_contains "unknown task ID on the named project refuses" "$lk_err" "no board file for beta/NOPE-9"
-lk_err="$(lk_t link --project alpha "$(basename "$lk_la1")" alpha/LA-1 </dev/null 2>&1 >/dev/null || true)"
-assert_contains "self-link refuses" "$lk_err" "refusing self-link: alpha/LA-1"
+lk_err="$(lk_t link --project alpha "$(basename "$lk_la1")" alpha/${lk_la1_id} </dev/null 2>&1 >/dev/null || true)"
+assert_contains "self-link refuses" "$lk_err" "refusing self-link: alpha/${lk_la1_id}"
 lk_err="$(lk_t link --project alpha "$(basename "$lk_la1")" betaLB-1 </dev/null 2>&1 >/dev/null || true)"
 assert_contains "a malformed token refuses naming the grammar" "$lk_err" "malformed link token: betaLB-1"
-lk_err="$(lk_t link --project alpha --dir "$lk_devroot/tasks/beta" "$(basename "$lk_la1")" beta/LB-1 </dev/null 2>&1 >/dev/null || true)"
+lk_err="$(lk_t link --project alpha --dir "$lk_devroot/tasks/beta" "$(basename "$lk_la1")" beta/${lk_lb1_id} </dev/null 2>&1 >/dev/null || true)"
 assert_contains "the --project/--dir selector competition refuses" "$lk_err" "--project and --dir are competing board selectors"
 
 # A terminal target, then an archived one, both refuse.
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_lb2"
 lk_t close --project beta "$(basename "$lk_lb2")" >/dev/null
-lk_err="$(lk_t link --project alpha "$(basename "$lk_la1")" beta/LB-2 </dev/null 2>&1 >/dev/null || true)"
-assert_contains "a terminal target refuses" "$lk_err" "refusing terminal target: beta/LB-2"
+lk_err="$(lk_t link --project alpha "$(basename "$lk_la1")" beta/${lk_lb2_id} </dev/null 2>&1 >/dev/null || true)"
+assert_contains "a terminal target refuses" "$lk_err" "refusing terminal target: beta/${lk_lb2_id}"
 lk_t archive --project beta "$(basename "$lk_lb2")" >/dev/null
-lk_err="$(lk_t link --project alpha "$(basename "$lk_la1")" beta/LB-2 </dev/null 2>&1 >/dev/null || true)"
-assert_contains "an archived target refuses" "$lk_err" "refusing archived target: beta/LB-2"
+lk_err="$(lk_t link --project alpha "$(basename "$lk_la1")" beta/${lk_lb2_id} </dev/null 2>&1 >/dev/null || true)"
+assert_contains "an archived target refuses" "$lk_err" "refusing archived target: beta/${lk_lb2_id}"
 assert_eq "the refusal family leaves every member byte-identical" "$lk_before" "$(cat "$lk_lb1")"
 
 section "link: the closure gate on the completion close path"
@@ -6051,9 +6282,9 @@ lk_gate_err="$(lk_t close --project alpha "$(basename "$lk_la1")" </dev/null 2>&
 assert_contains "the solo close of a linked member refuses" "$lk_gate_err" "fails the closure gate"
 assert_contains "the refusal names the link finding" "$lk_gate_err" "non-terminal linked task(s):"
 assert_contains "the refusal names a blocking sibling by project, file, and status" "$lk_gate_err" \
-	"beta/LB-1 (beta/current/$(basename "$lk_lb1"), Status: Triage)"
+	"beta/${lk_lb1_id} (beta/current/$(basename "$lk_lb1"), Status: Triage)"
 assert_contains "the refusal names the second sibling too" "$lk_gate_err" \
-	"gamma/LG-1 (gamma/current/$(basename "$lk_lg1"), Status: Triage)"
+	"gamma/${lk_lg1_id} (gamma/current/$(basename "$lk_lg1"), Status: Triage)"
 assert_contains "the refusal offers the --force route" "$lk_gate_err" "close anyway with --force"
 assert_eq "the refused closure leaves the member byte-identical" "$lk_gate_before" "$(cat "$lk_la1")"
 
@@ -6061,11 +6292,11 @@ assert_eq "the refused closure leaves the member byte-identical" "$lk_gate_befor
 # field (the edit channel is a sanctioned declaration input) to add a
 # ghost member and the declarer's own token changes nothing the gate
 # sees.
-sed -i 's|^\*\*Linked:\*\* beta/LB-1 gamma/LG-1$|**Linked:** beta/LB-1 gamma/LG-1 ghost/NX-9 alpha/LA-1|' "$lk_la1"
+sed -i "s|^\\*\\*Linked:\\*\\* beta/${lk_lb1_id} gamma/${lk_lg1_id}\$|**Linked:** beta/${lk_lb1_id} gamma/${lk_lg1_id} ghost/NX-9 alpha/${lk_la1_id}|" "$lk_la1"
 lk_gate_err="$(lk_t close --project alpha "$(basename "$lk_la1")" </dev/null 2>&1 >/dev/null || true)"
 assert_contains "the gate still refuses on the real siblings after a prose field edit" "$lk_gate_err" "non-terminal linked task(s):"
 assert_not_contains "an unknown member token stays inert for the gate" "$lk_gate_err" "NX-9"
-assert_not_contains "a self-link token stays inert for the gate" "$lk_gate_err" "alpha/LA-1 ("
+assert_not_contains "a self-link token stays inert for the gate" "$lk_gate_err" "alpha/${lk_la1_id} ("
 
 # --force overrides the link gate like every other finding, recording
 # the override (with the link finding) as the Work Log anchor; the
@@ -6081,9 +6312,10 @@ assert_eq "the forced closure leaves the siblings open" "Triage" "$(grep -oP '^\
 # The cancellation bypass: close --cancelled is one task's own exit, so
 # a linked member cancels past the gate; the cancelled member then
 # satisfies its far side's gate as terminal.
-lk_lb3="$(lk_t new --project beta --id LB-3 --name "Link Cancel Probe")"
-lk_lg2="$(lk_t new --project gamma --id LG-2 --name "Link Cancel Far Side")"
-lk_t link --project beta "$(basename "$lk_lb3")" gamma/LG-2 >/dev/null
+lk_lb3="$(wrapped_path lk_t new --project beta --name "Link Cancel Probe")"
+lk_lg2="$(wrapped_path lk_t new --project gamma --name "Link Cancel Far Side")"
+lk_lb3_id="$(id_of "$lk_lb3")"; lk_lg2_id="$(id_of "$lk_lg2")"
+lk_t link --project beta "$(basename "$lk_lb3")" gamma/${lk_lg2_id} >/dev/null
 lk_t set --project beta "$(basename "$lk_lb3")" Status=Blocked "Status Reason=link probe" >/dev/null
 lk_cancel_out="$(lk_t close --project beta --cancelled "$(basename "$lk_lb3")")"
 assert_contains "close --cancelled bypasses the link gate" "$lk_cancel_out" "cancelled $(basename "$lk_lb3")"
@@ -6110,14 +6342,15 @@ section "link: the archive path gate"
 lk_arch_err="$(lk_t archive --project alpha "$(basename "$lk_la1")" </dev/null 2>&1 >/dev/null || true)"
 assert_contains "the archive path refuses a member with open linked siblings" "$lk_arch_err" "has non-terminal linked task(s):"
 assert_contains "the archive refusal names the blocking sibling" "$lk_arch_err" \
-	"beta/LB-1 (beta/current/$(basename "$lk_lb1"), Status: Triage)"
+	"beta/${lk_lb1_id} (beta/current/$(basename "$lk_lb1"), Status: Triage)"
 
 # An archived Completed sibling satisfies a live member's gate (header
 # status resolution): LB-2 was archived Completed above; a prose
 # declaration naming it closes clean.
-lk_la9="$(lk_t new --project alpha --id LA-9 --name "Link Archived Resolution Probe")"
+lk_la9="$(wrapped_path lk_t new --project alpha --name "Link Archived Resolution Probe")"
+lk_la9_id="$(id_of "$lk_la9")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_la9"
-lk_t edit --project alpha "$(basename "$lk_la9")" --section Objective --append <<<"**Linked:** beta/LB-2" >/dev/null
+lk_t edit --project alpha "$(basename "$lk_la9")" --section Objective --append <<<"**Linked:** beta/${lk_lb2_id}" >/dev/null
 lk_t close --project alpha "$(basename "$lk_la9")" >/dev/null
 assert_eq "an archived Completed sibling satisfies the gate by header status" "Completed" \
 	"$(grep -oP '^\*\*Status:\*\*\s+\K.*' "$lk_la9")"
@@ -6142,10 +6375,11 @@ section "link: the joint close (--with-linked)"
 # A three-board set with one member failing its own gate: the
 # all-or-nothing precheck refuses the whole set and no member's header
 # changes.
-lk_ja1="$(lk_t new --project alpha --id JA-1 --name "Joint Alpha")"
-lk_jb1="$(lk_t new --project beta --id JB-1 --name "Joint Beta")"
-lk_jg1="$(lk_t new --project gamma --id JG-1 --name "Joint Gamma")"
-lk_t link --project alpha "$(basename "$lk_ja1")" beta/JB-1 gamma/JG-1 >/dev/null
+lk_ja1="$(wrapped_path lk_t new --project alpha --name "Joint Alpha")"
+lk_jb1="$(wrapped_path lk_t new --project beta --name "Joint Beta")"
+lk_jg1="$(wrapped_path lk_t new --project gamma --name "Joint Gamma")"
+lk_ja1_id="$(id_of "$lk_ja1")"; lk_jb1_id="$(id_of "$lk_jb1")"; lk_jg1_id="$(id_of "$lk_jg1")"
+lk_t link --project alpha "$(basename "$lk_ja1")" beta/${lk_jb1_id} gamma/${lk_jg1_id} >/dev/null
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_ja1"
 lk_ja1_before="$(cat "$lk_ja1")"; lk_jb1_before="$(cat "$lk_jb1")"; lk_jg1_before="$(cat "$lk_jg1")"
 lk_joint_err="$(lk_t close --project alpha --with-linked "$(basename "$lk_ja1")" </dev/null 2>&1 >/dev/null || true)"
@@ -6183,7 +6417,8 @@ assert_contains "joint closure stamps Updated" "$lk_hdr" "**Updated:**"
 
 # The undefined flag combinations refuse: the joint close is the
 # completion path, and --force/--cancelled are one-task semantics.
-lk_jc2="$(lk_t new --project alpha --id JA-2 --name "Joint Combo Probe")"
+lk_jc2="$(wrapped_path lk_t new --project alpha --name "Joint Combo Probe")"
+lk_jc2_id="$(id_of "$lk_jc2")"
 lk_joint_err="$(lk_t close --project alpha --cancelled --with-linked "$(basename "$lk_jc2")" </dev/null 2>&1 >/dev/null || true)"
 assert_contains "the joint close refuses --cancelled" "$lk_joint_err" "--with-linked closes the completion path only"
 lk_joint_err="$(lk_t close --project alpha --force --with-linked "$(basename "$lk_jc2")" </dev/null 2>&1 >/dev/null || true)"
@@ -6192,7 +6427,8 @@ assert_contains "the joint close refuses --force" "$lk_joint_err" "--force overr
 # A member with no links: the resolved set is the member alone, so the
 # joint close degenerates to the solo completion (all gates still
 # apply).
-lk_jx1="$(lk_t new --project alpha --id JX-1 --name "Joint Set of One")"
+lk_jx1="$(wrapped_path lk_t new --project alpha --name "Joint Set of One")"
+lk_jx1_id="$(id_of "$lk_jx1")"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_jx1"
 lk_joint_out="$(lk_t close --project alpha --with-linked "$(basename "$lk_jx1")")"
 assert_contains "a set of one closes through the joint path" "$lk_joint_out" "closed $(basename "$lk_jx1")"
@@ -6201,16 +6437,17 @@ assert_contains "a set of one closes through the joint path" "$lk_joint_out" "cl
 # is the symmetric connected component, so closing the head closes the
 # member its edge names and the member THAT member names, while the
 # solo gate reaches only its own edge (the pairwise check).
-lk_ja3="$(lk_t new --project alpha --id JA-3 --name "Joint Chain A")"
-lk_jb9="$(lk_t new --project beta --id JB-9 --name "Joint Chain B")"
-lk_jg4="$(lk_t new --project gamma --id JG-4 --name "Joint Chain C")"
-lk_t link --project alpha "$(basename "$lk_ja3")" beta/JB-9 >/dev/null
-sed -i 's|^\*\*Linked:\*\* alpha/JA-3$|**Linked:** alpha/JA-3 gamma/JG-4|' "$lk_jb9"
+lk_ja3="$(wrapped_path lk_t new --project alpha --name "Joint Chain A")"
+lk_jb9="$(wrapped_path lk_t new --project beta --name "Joint Chain B")"
+lk_jg4="$(wrapped_path lk_t new --project gamma --name "Joint Chain C")"
+lk_ja3_id="$(id_of "$lk_ja3")"; lk_jb9_id="$(id_of "$lk_jb9")"; lk_jg4_id="$(id_of "$lk_jg4")"
+lk_t link --project alpha "$(basename "$lk_ja3")" beta/$(id_of "$lk_jb9") >/dev/null
+sed -i "s|^\*\*Linked:\*\* alpha/$(id_of "$lk_ja3")$|**Linked:** alpha/$(id_of "$lk_ja3") gamma/$(id_of "$lk_jg4")|" "$lk_jb9"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_ja3" "$lk_jb9" "$lk_jg4"
 lk_chain_err="$(lk_t close --project alpha "$(basename "$lk_ja3")" </dev/null 2>&1 >/dev/null || true)"
 assert_contains "the solo gate on a chain head names its own edge" "$lk_chain_err" \
-	"beta/JB-9 (beta/current/$(basename "$lk_jb9"), Status: Triage)"
-assert_not_contains "the solo gate does not reach the transitive member" "$lk_chain_err" "JG-4"
+	"beta/${lk_jb9_id} (beta/current/$(basename "$lk_jb9"), Status: Triage)"
+assert_not_contains "the solo gate does not reach the transitive member" "$lk_chain_err" "$(id_of "$lk_jg4")"
 lk_chain_out="$(lk_t close --project alpha --with-linked "$(basename "$lk_ja3")")"
 assert_contains "the joint close composes the chain: the head" "$lk_chain_out" "closed $(basename "$lk_ja3")"
 assert_contains "the joint close composes the chain: the middle member" "$lk_chain_out" "closed $(basename "$lk_jb9")"
@@ -6223,12 +6460,13 @@ assert_eq "the chain's far end stamps Completed" "Completed" \
 # complete without deadlock (one shared helper holds every involved
 # board in LC_ALL=C order, so concurrent multi-board writers serialize
 # on the shared board lock instead of cycling).
-lk_pa1="$(lk_t new --project alpha --id KA-1 --name "Lock Race Set One A")"
-lk_pb1="$(lk_t new --project beta --id KB-1 --name "Lock Race Set One B")"
-lk_pg1="$(lk_t new --project gamma --id KG-1 --name "Lock Race Set Two G")"
-lk_pb2="$(lk_t new --project beta --id KB-2 --name "Lock Race Set Two B")"
-lk_t link --project alpha "$(basename "$lk_pa1")" beta/KB-1 >/dev/null
-lk_t link --project gamma "$(basename "$lk_pg1")" beta/KB-2 >/dev/null
+lk_pa1="$(wrapped_path lk_t new --project alpha --name "Lock Race Set One A")"
+lk_pb1="$(wrapped_path lk_t new --project beta --name "Lock Race Set One B")"
+lk_pg1="$(wrapped_path lk_t new --project gamma --name "Lock Race Set Two G")"
+lk_pb2="$(wrapped_path lk_t new --project beta --name "Lock Race Set Two B")"
+lk_pa1_id="$(id_of "$lk_pa1")"; lk_pb1_id="$(id_of "$lk_pb1")"; lk_pg1_id="$(id_of "$lk_pg1")"; lk_pb2_id="$(id_of "$lk_pb2")"
+lk_t link --project alpha "$(basename "$lk_pa1")" beta/${lk_pb1_id} >/dev/null
+lk_t link --project gamma "$(basename "$lk_pg1")" beta/${lk_pb2_id} >/dev/null
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_pa1" "$lk_pb1" "$lk_pg1" "$lk_pb2"
 ( lk_t close --project alpha --with-linked "$(basename "$lk_pa1")" >/dev/null 2>&1 ) &
 lk_pid1=$!
@@ -6250,10 +6488,11 @@ assert_eq "the second set's shared-board member closed through its own set" "Com
 # loser refuses cleanly with the named member's own already-Completed
 # refusal (the designed no-re-close rule; no deadlock, no member closed
 # twice).
-lk_ra1="$(lk_t new --project alpha --id RA-1 --name "Race Same Set A")"
-lk_rb1="$(lk_t new --project beta --id RB-1 --name "Race Same Set B")"
-lk_rg1="$(lk_t new --project gamma --id RG-1 --name "Race Same Set G")"
-lk_t link --project alpha "$(basename "$lk_ra1")" beta/RB-1 gamma/RG-1 >/dev/null
+lk_ra1="$(wrapped_path lk_t new --project alpha --name "Race Same Set A")"
+lk_rb1="$(wrapped_path lk_t new --project beta --name "Race Same Set B")"
+lk_rg1="$(wrapped_path lk_t new --project gamma --name "Race Same Set G")"
+lk_ra1_id="$(id_of "$lk_ra1")"; lk_rb1_id="$(id_of "$lk_rb1")"; lk_rg1_id="$(id_of "$lk_rg1")"
+lk_t link --project alpha "$(basename "$lk_ra1")" beta/${lk_rb1_id} gamma/${lk_rg1_id} >/dev/null
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_ra1" "$lk_rb1" "$lk_rg1"
 ( lk_t close --project alpha --with-linked "$(basename "$lk_ra1")" 2>"$ROOT/race-same-1.err" >/dev/null ) &
 lk_spid1=$!
@@ -6283,12 +6522,13 @@ assert_eq "the same-set race closes the raced member exactly once" "Completed" \
 # renders cannot finish under 1100ms, while the lockless parallel shape
 # runs both holds concurrently), and both closes exiting 0 proves the
 # armed hold leaves the locks live and the verbs healthy.
-lk_lh1="$(lk_t new --project alpha --id LH-1 --name "Armed Lock Race A")"
-lk_lh2="$(lk_t new --project beta --id LH-2 --name "Armed Lock Race B")"
-lk_lh3="$(lk_t new --project gamma --id LH-3 --name "Armed Lock Race G")"
-lk_lh4="$(lk_t new --project beta --id LH-4 --name "Armed Lock Race B Two")"
-lk_t link --project alpha "$(basename "$lk_lh1")" beta/LH-2 >/dev/null
-lk_t link --project gamma "$(basename "$lk_lh3")" beta/LH-4 >/dev/null
+lk_lh1="$(wrapped_path lk_t new --project alpha --name "Armed Lock Race A")"
+lk_lh2="$(wrapped_path lk_t new --project beta --name "Armed Lock Race B")"
+lk_lh3="$(wrapped_path lk_t new --project gamma --name "Armed Lock Race G")"
+lk_lh4="$(wrapped_path lk_t new --project beta --name "Armed Lock Race B Two")"
+lk_lh1_id="$(id_of "$lk_lh1")"; lk_lh2_id="$(id_of "$lk_lh2")"; lk_lh3_id="$(id_of "$lk_lh3")"; lk_lh4_id="$(id_of "$lk_lh4")"
+lk_t link --project alpha "$(basename "$lk_lh1")" beta/${lk_lh2_id} >/dev/null
+lk_t link --project gamma "$(basename "$lk_lh3")" beta/${lk_lh4_id} >/dev/null
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lk_lh1" "$lk_lh2" "$lk_lh3" "$lk_lh4"
 lk_ta() { # <slice> <hold-ms> <args...>: lk_t with the lock-hold seam armed (the TASKS_DIR co-gate satisfied by the writer's own slice; the clock stays unset so only this seam arms)
 	local slice="$1" ms="$2"; shift 2
@@ -6318,15 +6558,16 @@ assert_eq "the armed second set's member closed through its own set" "Completed"
 # co-member (the plan's write-path ruling: extending a set rides the
 # edit channel, and the asymmetric residue is the read-side child's
 # LINK_ASYMMETRY class), leaving the far member's own field untouched.
-lk_rla="$(lk_t new --project alpha --id RA-2 --name "Relink Far A")"
-lk_rlb="$(lk_t new --project beta --id SB-1 --name "Relink Shared B")"
-lk_rlg="$(lk_t new --project gamma --id SG-1 --name "Relink New G")"
-lk_t link --project alpha "$(basename "$lk_rla")" beta/SB-1 >/dev/null
-lk_relink_out="$(lk_t link --project beta "$(basename "$lk_rlb")" gamma/SG-1)"
-assert_contains "the relink declares its own two-member set" "$lk_relink_out" "linked set of 2: beta/SB-1 gamma/SG-1"
-assert_eq "the relink replaces the shared member's Linked field" "**Linked:** gamma/SG-1" \
+lk_rla="$(wrapped_path lk_t new --project alpha --name "Relink Far A")"
+lk_rlb="$(wrapped_path lk_t new --project beta --name "Relink Shared B")"
+lk_rlg="$(wrapped_path lk_t new --project gamma --name "Relink New G")"
+lk_rla_id="$(id_of "$lk_rla")"; lk_rlb_id="$(id_of "$lk_rlb")"; lk_rlg_id="$(id_of "$lk_rlg")"
+lk_t link --project alpha "$(basename "$lk_rla")" beta/${lk_rlb_id} >/dev/null
+lk_relink_out="$(lk_t link --project beta "$(basename "$lk_rlb")" gamma/${lk_rlg_id})"
+assert_contains "the relink declares its own two-member set" "$lk_relink_out" "linked set of 2: beta/${lk_rlb_id} gamma/${lk_rlg_id}"
+assert_eq "the relink replaces the shared member's Linked field" "**Linked:** gamma/${lk_rlg_id}" \
 	"$(grep -oP '^\*\*Linked:\*\*.*' "$lk_rlb")"
-assert_eq "the relink leaves the far member's Linked field untouched" "**Linked:** beta/SB-1" \
+assert_eq "the relink leaves the far member's Linked field untouched" "**Linked:** beta/${lk_rlb_id}" \
 	"$(grep -oP '^\*\*Linked:\*\*.*' "$lk_rla")"
 
 # --- link read side (TASKS-15-2) ---------------------------------------------
@@ -6483,21 +6724,22 @@ lkg_clock_t() { local dir="$1" clock="$2"; shift 2; env TASKS_DIR="$dir" TASKS_T
 lkg_render_t() { env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$lkg_devroot" "$TASKS_BIN" render --global; }
 lkg_read_t() { env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$lkg_devroot" "$TASKS_BIN" dashboard --global --json; }
 for lkg_slice in alpha beta delta; do mkdir -p "$lkg_store/$lkg_slice"; lkg_t init --dir "$lkg_store/$lkg_slice" >/dev/null; done
-f_lkgd1="$(lkg_clock_t "$lkg_store/delta" "2026-06-14 09:00" new --id GD-1 --name "Global Delta Plain")"
-f_lkga1="$(lkg_clock_t "$lkg_store/alpha" "2026-06-14 10:00" new --id GA-1 --name "Global Alpha Set One")"
+f_lkgd1="$(wrapped_path lkg_clock_t "$lkg_store/delta" "2026-06-14 09:00" new --name "Global Delta Plain")"
+f_lkga1="$(wrapped_path lkg_clock_t "$lkg_store/alpha" "2026-06-14 10:00" new --name "Global Alpha Set One")"
 lkg_clock_t "$lkg_store/alpha" "2026-06-14 10:00" set "$f_lkga1" Status="In Progress" >/dev/null
-f_lkgb1="$(lkg_clock_t "$lkg_store/beta" "2026-06-14 10:30" new --id GB-1 --name "Global Beta Set One" --status Ready)"
-f_lkga2="$(lkg_clock_t "$lkg_store/alpha" "2026-06-14 11:00" new --id GA-2 --name "Global Alpha Force Residue")"
-f_lkgb2="$(lkg_clock_t "$lkg_store/beta" "2026-06-14 11:30" new --id GB-2 --name "Global Beta Open Sibling")"
-f_lkga3="$(lkg_clock_t "$lkg_store/alpha" "2026-06-14 12:00" new --id GA-3 --name "Global Alpha Ghost Set")"
+f_lkgb1="$(wrapped_path lkg_clock_t "$lkg_store/beta" "2026-06-14 10:30" new --name "Global Beta Set One" --status Ready)"
+f_lkga2="$(wrapped_path lkg_clock_t "$lkg_store/alpha" "2026-06-14 11:00" new --name "Global Alpha Force Residue")"
+f_lkgb2="$(wrapped_path lkg_clock_t "$lkg_store/beta" "2026-06-14 11:30" new --name "Global Beta Open Sibling")"
+f_lkga3="$(wrapped_path lkg_clock_t "$lkg_store/alpha" "2026-06-14 12:00" new --name "Global Alpha Ghost Set")"
+lkg_ga1_id="$(id_of "$f_lkga1")"; lkg_ga2_id="$(id_of "$f_lkga2")"; lkg_gb1_id="$(id_of "$f_lkgb1")"; lkg_gb2_id="$(id_of "$f_lkgb2")"
 lkg_render_t >/dev/null
 lkg_p0="$(cat "$lkg_store/dashboard.md")"
 lkg_j0="$(lkg_read_t)"
 assert_not_contains "the pre-link parent carries no pending-link-set slot" "$lkg_p0" "Pending link sets"
 assert_not_contains "the pre-link JSON carries no pending_link_sets member" "$lkg_j0" "pending_link_sets"
 for f in "$f_lkga1" "$f_lkgb1" "$f_lkga2" "$f_lkgb2" "$f_lkga3"; do cp "$f" "$f.lkr-save"; done
-lkg_clock_t "$lkg_store/alpha" "2026-06-15 12:00" link --project alpha "$(basename "$f_lkga1")" beta/GB-1 >/dev/null
-lkg_clock_t "$lkg_store/alpha" "2026-06-15 12:00" link --project alpha "$(basename "$f_lkga2")" beta/GB-2 >/dev/null
+lkg_clock_t "$lkg_store/alpha" "2026-06-15 12:00" link --project alpha "$(basename "$f_lkga1")" beta/$lkg_gb1_id >/dev/null
+lkg_clock_t "$lkg_store/alpha" "2026-06-15 12:00" link --project alpha "$(basename "$f_lkga2")" beta/$lkg_gb2_id >/dev/null
 lkg_clock_t "$lkg_store/alpha" "2026-06-15 12:00" edit --project alpha "$(basename "$f_lkga3")" --section Objective --append <<<"**Linked:** beta/GHOST-9" >/dev/null
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_lkga2"
 lkg_clock_t "$lkg_store/alpha" "2026-06-15 12:00" close --project alpha --force "$(basename "$f_lkga2")" >/dev/null
@@ -6515,23 +6757,23 @@ assert_eq "the parent's section list gains the view only under the nonzero fixtu
 lkg_sets_view="$(awk '/^## Pending link sets$/{f=1;next} f && /^## /{exit} f' "$lkg_store/dashboard.md")"
 assert_contains "the view's table header carries the four columns" "$lkg_sets_view" "| Set | Project | Member | Status |"
 assert_contains "the first set's alpha member row attributes its project and status" "$lkg_sets_view" \
-	"| 1 | alpha | [GA-1: Global Alpha Set One](alpha/current/$(basename "$f_lkga1")) | In Progress |"
+	"| 1 | alpha | [${lkg_ga1_id}: Global Alpha Set One](alpha/current/$(basename "$f_lkga1")) | In Progress |"
 assert_contains "the first set's beta member row follows in member order" "$lkg_sets_view" \
-	"| 1 | beta | [GB-1: Global Beta Set One](beta/current/$(basename "$f_lkgb1")) | Ready |"
+	"| 1 | beta | [${lkg_gb1_id}: Global Beta Set One](beta/current/$(basename "$f_lkgb1")) | Ready |"
 assert_contains "the attention case renders the Completed member beside its open sibling" "$lkg_sets_view" \
-	"| 2 | alpha | [GA-2: Global Alpha Force Residue](alpha/current/$(basename "$f_lkga2")) | Completed |"
+	"| 2 | alpha | [${lkg_ga2_id}: Global Alpha Force Residue](alpha/current/$(basename "$f_lkga2")) | Completed |"
 assert_contains "the attention case's open sibling renders with its own status" "$lkg_sets_view" \
-	"| 2 | beta | [GB-2: Global Beta Open Sibling](beta/current/$(basename "$f_lkgb2")) | Triage |"
+	"| 2 | beta | [${lkg_gb2_id}: Global Beta Open Sibling](beta/current/$(basename "$f_lkgb2")) | Triage |"
 assert_contains "the ghost token renders as an unknown-member marker" "$lkg_sets_view" \
 	"| 3 | beta | beta/GHOST-9 | unknown member |"
-assert_not_contains "the no-link slice's plain task stays out of the view" "$lkg_sets_view" "GD-1"
+assert_not_contains "the no-link slice's plain task stays out of the view" "$lkg_sets_view" "$(id_of "$f_lkgd1")"
 lkg_j1="$(lkg_read_t)"
 assert_contains "the JSON envelope gains the pending_link_sets member only when nonzero" "$lkg_j1" \
 	'"pending_link_sets":{"count":3,"rows":['
 assert_contains "the JSON member rows carry project attribution, status, and unknown flags" "$lkg_j1" \
 	'{"set":3,"project":"beta","id":"GHOST-9","name":"beta/GHOST-9","member":"beta/GHOST-9","status":"","unknown":true}'
 assert_contains "the JSON resolved rows carry the store-root member path" "$lkg_j1" \
-	"{\"set\":1,\"project\":\"alpha\",\"id\":\"GA-1\",\"name\":\"GA-1: Global Alpha Set One\",\"member\":\"alpha/current/$(basename "$f_lkga1")\",\"status\":\"In Progress\",\"unknown\":false}"
+	"{\"set\":1,\"project\":\"alpha\",\"id\":\"${lkg_ga1_id}\",\"name\":\"${lkg_ga1_id}: Global Alpha Set One\",\"member\":\"alpha/current/$(basename "$f_lkga1")\",\"status\":\"In Progress\",\"unknown\":false}"
 for f in "$f_lkga1" "$f_lkgb1" "$f_lkga2" "$f_lkgb2" "$f_lkga3"; do cp "$f.lkr-save" "$f"; rm -f "$f.lkr-save"; done
 lkg_render_t >/dev/null
 lkg_p2="$(cat "$lkg_store/dashboard.md")"
@@ -6810,7 +7052,7 @@ section "write parity: every permitted mutation has an authorized CLI path"
 # release, close, archive) keep their dedicated commands and close the walk.
 wp_dir="$ROOT/wp/.tasks"
 t init --dir "$wp_dir" >/dev/null
-f_wp="$(t new --dir "$wp_dir" --id WP-1 --name "Write Parity Fixture")"
+f_wp="$(new_path --dir "$wp_dir" --name "Write Parity Fixture")"
 t set --dir "$wp_dir" "$(basename "$f_wp")" Priority=High >/dev/null
 assert_contains "header mutations ride tasks set" "$(grep -oP '^\*\*Priority:\*\*\s+\K.*' "$f_wp")" "High"
 printf -- '- [x] landed criterion\n' | t edit --dir "$wp_dir" "$(basename "$f_wp")" --section "Success Criteria" - >/dev/null
@@ -6854,7 +7096,7 @@ section "write parity: concurrent edit --append serializes (no lost append)"
 # parallel shape runs both holds concurrently around 800ms and a red
 # scratch run of exactly that shape lost an update outright), and the
 # no-lost-update assertion rides on a race that actually ran.
-f_wpc="$(t new --dir "$wp_dir" --id WP-2 --name "Append Concurrency Fixture")"
+f_wpc="$(new_path --dir "$wp_dir" --name "Append Concurrency Fixture")"
 wpdir="$(mktemp -d)"
 wpfail=0
 for wp_round in 1 2 3 4 5 6; do
@@ -6886,7 +7128,7 @@ section "write parity: crash safety (kill inside the commit window never tears t
 # and the committing mv, and kills only after the staged temp provably
 # exists, so every round exercises the old-or-new invariant inside the
 # real window.
-f_wpk="$(t new --dir "$wp_dir" --id WP-3 --name "Crash Safety Fixture")"
+f_wpk="$(new_path --dir "$wp_dir" --name "Crash Safety Fixture")"
 printf 'baseline body\n' | t edit --dir "$wp_dir" "$(basename "$f_wpk")" --section "Testing Strategy" - >/dev/null
 wpk_big="$(awk 'BEGIN { for (i = 1; i <= 3000; i++) printf "filler %d\n", i }')"
 printf '%s\n' "$wpk_big" | t edit --dir "$wp_dir" "$(basename "$f_wpk")" --section "Testing Strategy" --append - >/dev/null
@@ -7000,7 +7242,7 @@ section "stuck: H1 no-checkpoint-progress ="
 # Positive: a claimed In Progress task churning five distinct entries inside
 # the claim window (opened by its claim.acquired event) while nothing
 # progress-shaped has landed since Created.
-f_h1="$(t new --id STUCK-1 --name "H1 Churn Target" --status "In Progress")"
+f_h1="$(new_path --name "H1 Churn Target" --status "In Progress")"
 t set "$f_h1" Created="2026-06-14 09:00" Updated="2026-06-14 09:00" >/dev/null
 claim_fixture "$f_h1" "worker-h1" "0123456789abcdef" "2026-06-15 08:00"
 stuck_ev "2026-06-14 09:00" "claim.acquired" "${f_h1#"$TASKS_DIR/"}" '"generation":"0123456789abcdef"'
@@ -7018,7 +7260,7 @@ assert_contains "H1 names the window-open floor" "$stuck_out" "stall measured fr
 assert_contains "the H1 positive exits 0 with findings" "$(grep -o 'rc=0' <<<"$stuck_out" | head -1)" "rc=0"
 # Negative: churn above the floor but the milestone is recent (a report-link
 # entry ten minutes old), the long-verify guard.
-f_h1b="$(t new --id STUCK-2 --name "H1 Fresh Milestone" --status "In Progress")"
+f_h1b="$(new_path --name "H1 Fresh Milestone" --status "In Progress")"
 t set "$f_h1b" Created="2026-06-14 09:00" >/dev/null
 claim_fixture "$f_h1b" "worker-h1b" "aaaaaaaaaaaaaaaa" "2026-06-15 08:00"
 stuck_ev "2026-06-14 09:00" "claim.acquired" "${f_h1b#"$TASKS_DIR/"}" '"generation":"aaaaaaaaaaaaaaaa"'
@@ -7031,7 +7273,7 @@ worklog_insert "$f_h1b" "$stuck_entries"
 stuck_out="$(t stuck)"
 assert_not_contains "a recent report milestone keeps H1 quiet" "$stuck_out" "H1 ${f_h1b#"$TASKS_DIR/"}"
 # Negative: a completed child dependency inside the window is progress.
-f_h1c="$(t new --id STUCK-3 --name "H1 Completed Child" --status "In Progress")"
+f_h1c="$(new_path --name "H1 Completed Child" --status "In Progress")"
 t set "$f_h1c" Created="2026-06-14 09:00" >/dev/null
 claim_fixture "$f_h1c" "worker-h1c" "bbbbbbbbbbbbbbbb" "2026-06-15 08:00"
 stuck_ev "2026-06-14 09:00" "claim.acquired" "${f_h1c#"$TASKS_DIR/"}" '"generation":"bbbbbbbbbbbbbbbb"'
@@ -7040,20 +7282,20 @@ for m in 09 10 11 12 13; do
 	printf '### 2026-06-14 %s:40: worker-h1c: waiting on the child %s\n\nstill grinding %s\n\n' "$m" "$m" "$m" >>"$stuck_entries"
 done
 worklog_insert "$f_h1c" "$stuck_entries"
+# The dependency token is the dep child's own auto-assigned flat ID:
+# the child is created first, then cited.
+f_dep="$(new_path --name "H1 Dep Child")"
+TASKS_TEST_CLOCK="2026-06-15 11:00" t set "$(basename "$f_dep")" Status=Completed Completed="2026-06-15 11:00" >/dev/null
 tmp_mk="$(mktemp)"
-awk '
-	/^## Work Log$/ && !done { printf "## Dependencies\n\nSTUCK-15\n\n"; done = 1 }
+awk -v dep_id="$(id_of "$f_dep")" '
+	/^## Work Log$/ && !done { printf "## Dependencies\n\n%s\n\n", dep_id; done = 1 }
 	{ print }
 ' "$f_h1c" >"$tmp_mk" && mv "$tmp_mk" "$f_h1c"
-# A task id is PREFIX-N, so the dep child is STUCK-15 (the STUCK-DEP form
-# the prose section names is not a legal id and new refuses it).
-f_dep="$(t new --id STUCK-15 --name "H1 Dep Child")"
-TASKS_TEST_CLOCK="2026-06-15 11:00" t set "$(basename "$f_dep")" Status=Completed Completed="2026-06-15 11:00" >/dev/null
 stuck_out="$(t stuck)"
 assert_not_contains "a completed child milestone keeps H1 quiet" "$stuck_out" "H1 ${f_h1c#"$TASKS_DIR/"}"
 # Boundary: exactly five entries fires, four does not, and the threshold
 # moves through both the flag and the env seam with the flag winning.
-f_h1d="$(t new --id STUCK-4 --name "H1 Boundary" --status "In Progress")"
+f_h1d="$(new_path --name "H1 Boundary" --status "In Progress")"
 t set "$f_h1d" Created="2026-06-14 09:00" >/dev/null
 claim_fixture "$f_h1d" "worker-h1d" "cccccccccccccccc" "2026-06-15 08:00"
 stuck_ev "2026-06-14 09:00" "claim.acquired" "${f_h1d#"$TASKS_DIR/"}" '"generation":"cccccccccccccccc"'
@@ -7087,7 +7329,7 @@ assert_contains "the flag mirror beats the env override" "$stuck_out" "H1 ${f_h1
 # the quiet run). The sidecar heartbeat rewrite between the two runs
 # stands in for the interim-log cadence that keeps a real churning claim
 # alive past its 24h TTL.
-f_dc1="$(t new --id STUCK-10 --name "H1 Fresh Claim Ancient File" --status "In Progress")"
+f_dc1="$(new_path --name "H1 Fresh Claim Ancient File" --status "In Progress")"
 t set "$f_dc1" Created="2026-06-12 10:30" Updated="2026-06-12 10:30" >/dev/null
 claim_fixture "$f_dc1" "worker-dc1" "5555555555555555" "2026-06-15 10:30"
 stuck_ev "2026-06-15 10:30" "claim.acquired" "${f_dc1#"$TASKS_DIR/"}" '"generation":"5555555555555555"'
@@ -7106,7 +7348,7 @@ assert_contains "the clamp measures the stall from the window open" "$stuck_out"
 section "stuck: H2 repeated-identical-recorded-actions ="
 # Positive: three identical entries from one author in one claim window;
 # normalization makes case and whitespace spelling irrelevant.
-f_h2="$(t new --id STUCK-5 --name "H2 Repeat Target" --status "In Progress")"
+f_h2="$(new_path --name "H2 Repeat Target" --status "In Progress")"
 t set "$f_h2" Created="2026-06-15 09:00" >/dev/null
 claim_fixture "$f_h2" "worker-h2" "dddddddddddddddd"
 stuck_ev "2026-06-15 09:00" "claim.acquired" "${f_h2#"$TASKS_DIR/"}" '"generation":"dddddddddddddddd"'
@@ -7136,7 +7378,7 @@ section "stuck: H3 unchanged-failure-retries ="
 # Positive: three failed attempts against one unchanged signature (same
 # outcome, checkpoint, and report) across claim windows; the released ->
 # acquired cycle between retries is the retry cycle, not a reset.
-f_h3="$(t new --id STUCK-6 --name "H3 Failure Loop" --status "In Progress")"
+f_h3="$(new_path --name "H3 Failure Loop" --status "In Progress")"
 t set "$f_h3" Created="2026-06-15 09:00" >/dev/null
 f_h3_rel="${f_h3#"$TASKS_DIR/"}"
 stuck_ev "2026-06-15 10:00" "claim.acquired" "$f_h3_rel" '"generation":"e111111111111111"'
@@ -7160,7 +7402,7 @@ stuck_ev "2026-06-15 12:20" "claim.released" "$f_h3_rel" '"generation":"e4444444
 stuck_ev "2026-06-15 12:20" "attempt.completed" "$f_h3_rel" '"worker":"w4"' '"branch":"main"' '"base_sha":"abc"' '"checkpoint":"2026-06-15 12:15"' '"report":""' '"outcome":"fail"'
 stuck_out="$(t stuck)"
 assert_contains "the failure run stays at the first threshold crossing" "$stuck_out" "H3 $f_h3_rel: 3 failed attempts"
-f_h3b="$(t new --id STUCK-7 --name "H3 Pass Reset" --status "In Progress")"
+f_h3b="$(new_path --name "H3 Pass Reset" --status "In Progress")"
 t set "$f_h3b" Created="2026-06-15 09:00" >/dev/null
 f_h3b_rel="${f_h3b#"$TASKS_DIR/"}"
 stuck_ev "2026-06-15 10:00" "attempt.completed" "$f_h3b_rel" '"worker":"w1"' '"branch":"main"' '"base_sha":"abc"' '"checkpoint":""' '"report":""' '"outcome":"fail"'
@@ -7168,7 +7410,7 @@ stuck_ev "2026-06-15 11:00" "attempt.completed" "$f_h3b_rel" '"worker":"w1"' '"b
 stuck_ev "2026-06-15 12:00" "attempt.completed" "$f_h3b_rel" '"worker":"w1"' '"branch":"main"' '"base_sha":"abc"' '"checkpoint":""' '"report":""' '"outcome":"fail"'
 stuck_out="$(t stuck)"
 assert_not_contains "a passing attempt between failures resets the H3 run" "$stuck_out" "H3 $f_h3b_rel"
-f_h3c="$(t new --id STUCK-8 --name "H3 Terminal Quiet" --status "In Progress")"
+f_h3c="$(new_path --name "H3 Terminal Quiet" --status "In Progress")"
 t set "$f_h3c" Created="2026-06-15 09:00" >/dev/null
 f_h3c_rel="${f_h3c#"$TASKS_DIR/"}"
 for g in 1 2 3; do
@@ -7183,7 +7425,7 @@ assert_not_contains "a terminal task never takes an H3 flag" "$stuck_out" "H3 $f
 # and stays quiet; a run with fresh failures fires, and the horizon
 # stays put when the stall knob moves (the absolute seam is decoupled
 # from the stall floor).
-f_h3d="$(t new --id STUCK-11 --name "H3 Recency Horizon" --status "In Progress")"
+f_h3d="$(new_path --name "H3 Recency Horizon" --status "In Progress")"
 t set "$f_h3d" Created="2026-06-15 09:00" >/dev/null
 f_h3d_rel="${f_h3d#"$TASKS_DIR/"}"
 for m in "2026-05-16 10:00" "2026-05-16 10:30" "2026-05-16 11:00"; do
@@ -7225,18 +7467,18 @@ mrec_child() { # <local-stamp> <host-in> <host-out> <unit> <child-in> <child-out
 	printf '{"schema_version":"1.0","record_type":"invocation","timestamp":"%s","harness":"pi","session_id":"sess","message_id":"mc-%s","agent_role":null,"model":"m","provider":"p","tokens":{"input":%s,"output":%s,"cache_read":0,"cache_write":0,"reasoning":null},"cost":{"amount":null,"source":"none"},"duration_ms":1,"stop_reason":"toolUse","retry":{"count":0,"evidence":null},"restart":{"of_session_id":null,"engine_log":null},"nested":{"child_count":1,"children":[{"agent":"subagent","agent_role":null,"model":"m","exit_code":0,"stop_reason":"stop","tokens":{"input":%s,"output":%s,"cache_read":%s,"cache_write":%s},"cost":{"amount":null,"source":"none"},"turns":1,"source":"pi-subagent-details"}]},"attribution":{"method":"cwd-match","confidence":"exact","unit_id":"%s","batch_id":null}}\n' \
 		"$ts" "$2-$5-$RANDOM" "$2" "$3" "$5" "$6" "$7" "$8" "$4" >>"$H4LEDGER"
 }
-f_h4="$(t new --id STUCK-12 --name "H4 Token Target" --status "In Progress")"
+f_h4="$(new_path --name "H4 Token Target" --status "In Progress")"
 t set "$f_h4" Created="2026-06-15 09:00" >/dev/null
 claim_fixture "$f_h4" "worker-h4" "f111111111111111" "2026-06-15 08:00"
 stuck_ev "2026-06-15 09:00" "claim.acquired" "${f_h4#"$TASKS_DIR/"}" '"generation":"f111111111111111"'
 :>"$H4LEDGER"
-mrec "2026-06-15 10:00" 1300000 100000 "STUCK-12"
+mrec "2026-06-15 10:00" 1300000 100000 "$(id_of "$f_h4")"
 stuck_out="$(t stuck --metrics-ledger "$H4LEDGER"; echo "rc=$?")"
 assert_not_contains "one 1.4M attributed leg stays under the budget" "$stuck_out" "H4 ${f_h4#"$TASKS_DIR/"}"
-mrec "2026-06-15 11:00" 800000 50000 "STUCK-12"
+mrec "2026-06-15 11:00" 800000 50000 "$(id_of "$f_h4")"
 stuck_out="$(t stuck --metrics-ledger "$H4LEDGER"; echo "rc=$?")"
 assert_contains "2.25M tokens without a mutation cross the H4 budget" "$stuck_out" "H4 ${f_h4#"$TASKS_DIR/"}: 2250000 tokens (input+output) accumulated with no board mutation since the claim window open 2026-06-15 09:00"
-assert_contains "H4 evidence cites the record count and newest stamp" "$stuck_out" "2 invocation record(s) attributed to STUCK-12"
+assert_contains "H4 evidence cites the record count and newest stamp" "$stuck_out" "2 invocation record(s) attributed to $(id_of "$f_h4")"
 assert_contains "the summary names the telemetry layer when active" "$stuck_out" "telemetry layer active: $H4LEDGER (2 invocation record(s))"
 assert_contains "the H4 positive exits 0 with findings" "$(grep -o 'rc=0' <<<"$stuck_out" | head -1)" "rc=0"
 h4_board_before="$(find "$TASKS_DIR" -type f -exec md5sum {} \; | LC_ALL=C sort)"
@@ -7264,18 +7506,18 @@ assert_not_contains "a window mutation resets the H4 token window" "$stuck_out" 
 # reference second (the scanner reads HH:MM:SS only): the record at
 # 11:30:00.500Z never postdates the 11:30 mutation and stays out of the
 # sum.
-mrec "2026-06-15 11:30" 999999 999999 "STUCK-12" 500
+mrec "2026-06-15 11:30" 999999 999999 "$(id_of "$f_h4")" 500
 stuck_out="$(t stuck --metrics-ledger "$H4LEDGER")"
 assert_not_contains "a fractional-second stamp at the reference instant stays out" "$stuck_out" "H4 ${f_h4#"$TASKS_DIR/"}"
 # A fresh silent burn after the mutation fires against the newest
 # mutation, the reference the heuristic is named for; the fractional
 # record never entered the sum or the count.
-mrec "2026-06-15 12:30" 2000000 50000 "STUCK-12"
+mrec "2026-06-15 12:30" 2000000 50000 "$(id_of "$f_h4")"
 stuck_out="$(t stuck --metrics-ledger "$H4LEDGER")"
 assert_contains "a post-mutation silent burn crosses the budget" "$stuck_out" "H4 ${f_h4#"$TASKS_DIR/"}: 2050000 tokens (input+output) accumulated with no board mutation since the newest board mutation 2026-06-15 11:30"
-assert_contains "the excluded fractional-second record leaves the count at one" "$stuck_out" "1 invocation record(s) attributed to STUCK-12"
+assert_contains "the excluded fractional-second record leaves the count at one" "$stuck_out" "1 invocation record(s) attributed to $(id_of "$f_h4")"
 # Foreign and unattributed records never stack onto the task's total.
-f_h4b="$(t new --id STUCK-13 --name "H4 Foreign Tokens" --status "In Progress")"
+f_h4b="$(new_path --name "H4 Foreign Tokens" --status "In Progress")"
 t set "$f_h4b" Created="2026-06-15 09:00" >/dev/null
 claim_fixture "$f_h4b" "worker-h4b" "f222222222222222" "2026-06-15 08:00"
 stuck_ev "2026-06-15 09:00" "claim.acquired" "${f_h4b#"$TASKS_DIR/"}" '"generation":"f222222222222222"'
@@ -7305,15 +7547,15 @@ rm -f "$H4LEDGER"
 # extractors produce (every subagent leg folds into the parent record's
 # nested.children). Child cache fields stay excluded: the sums below are
 # input+output only, so including cache would move both past the budget.
-f_h4r="$(t new --id STUCK-17 --name "H4 Child Burning Runaway" --status "In Progress")"
+f_h4r="$(new_path --name "H4 Child Burning Runaway" --status "In Progress")"
 t set "$f_h4r" Created="2026-06-15 09:00" >/dev/null
 claim_fixture "$f_h4r" "worker-h4r" "f555555555555555" "2026-06-15 08:00"
 stuck_ev "2026-06-15 09:00" "claim.acquired" "${f_h4r#"$TASKS_DIR/"}" '"generation":"f555555555555555"'
 :>"$H4LEDGER"
-mrec_child "2026-06-15 10:00" 300000 50000 "STUCK-17" 1500000 100000 999999 888888
+mrec_child "2026-06-15 10:00" 300000 50000 "$(id_of "$f_h4r")" 1500000 100000 999999 888888
 stuck_out="$(t stuck --metrics-ledger "$H4LEDGER")"
 assert_not_contains "a child-burning run under the budget stays quiet" "$stuck_out" "H4 ${f_h4r#"$TASKS_DIR/"}"
-mrec_child "2026-06-15 11:00" 300000 50000 "STUCK-17" 1900000 150000 777777 666666
+mrec_child "2026-06-15 11:00" 300000 50000 "$(id_of "$f_h4r")" 1900000 150000 777777 666666
 stuck_out="$(t stuck --metrics-ledger "$H4LEDGER")"
 assert_contains "a child-burning runaway fires with children counted" "$stuck_out" "H4 ${f_h4r#"$TASKS_DIR/"}: 4350000 tokens (input+output) accumulated with no board mutation since the claim window open 2026-06-15 09:00"
 rm -f "$H4LEDGER"
@@ -7323,13 +7565,13 @@ rm -f "$H4LEDGER"
 # index 1, and the reference maps must never take an empty key (a
 # basename that parses to no id would crash the scan with a bad array
 # subscript and empty stdout, so the scan is pinned on exit code too).
-f_h4z="$(t new --id Z-1 --name "H4 Single Letter Prefix" --status "In Progress")"
+f_h4z="$(new_path --name "H4 Single Letter Prefix" --status "In Progress")"
 t set "$f_h4z" Created="2026-06-15 09:00" >/dev/null
 claim_fixture "$f_h4z" "worker-h4z" "f666666666666666" "2026-06-15 08:00"
 stuck_ev "2026-06-15 09:00" "claim.acquired" "${f_h4z#"$TASKS_DIR/"}" '"generation":"f666666666666666"'
 :>"$H4LEDGER"
-mrec "2026-06-15 10:00" 1500000 100000 "Z-1"
-mrec "2026-06-15 11:00" 1500000 100000 "Z-1"
+mrec "2026-06-15 10:00" 1500000 100000 "$(id_of "$f_h4z")"
+mrec "2026-06-15 11:00" 1500000 100000 "$(id_of "$f_h4z")"
 stuck_rc=0
 stuck_out="$(t stuck --metrics-ledger "$H4LEDGER")" || stuck_rc=$?
 assert_eq "a single-letter-prefix task id keeps the scan exit 0" "0" "$stuck_rc"
@@ -7346,7 +7588,7 @@ section "stuck: the claim-gated L0 extraction ="
 # single-board verb and the global render both run. No threshold
 # reaches an unclaimed file's entries: the classification's only entry
 # source is the gated extraction.
-f_gate_u="$(t new --id STUCK-20 --name "Gate Unclaimed Churn" --status "In Progress")"
+f_gate_u="$(new_path --name "Gate Unclaimed Churn" --status "In Progress")"
 t set "$f_gate_u" Created="2026-06-14 09:00" >/dev/null
 :>"$stuck_entries"
 for m in 09 10 11; do
@@ -7361,7 +7603,7 @@ assert_not_contains "no threshold reaches an unclaimed task's entries" "$stuck_o
 # The claimed counterpart: identical churn under a live claim crosses
 # the floor through the same gated core (the entry count in the flag
 # line pins the extraction's exact reach).
-f_gate_c="$(t new --id STUCK-21 --name "Gate Claimed Churn" --status "In Progress")"
+f_gate_c="$(new_path --name "Gate Claimed Churn" --status "In Progress")"
 t set "$f_gate_c" Created="2026-06-14 09:00" >/dev/null
 claim_fixture "$f_gate_c" "worker-gate-c" "7777777777777777" "2026-06-15 08:00"
 stuck_ev "2026-06-14 09:00" "claim.acquired" "${f_gate_c#"$TASKS_DIR/"}" '"generation":"7777777777777777"'
@@ -7380,7 +7622,7 @@ section "stuck: the H3 horizon seam"
 # not move it. The seam carries its own env mirror and one-shot flag
 # (flag > env > default). A three-failure run fifty-five hours old sits
 # inside the default 96h horizon and outside a tightened 24h.
-f_hz="$(t new --id STUCK-14 --name "H3 Horizon Seam" --status "In Progress")"
+f_hz="$(new_path --name "H3 Horizon Seam" --status "In Progress")"
 t set "$f_hz" Created="2026-06-13 04:00" >/dev/null
 f_hz_rel="${f_hz#"$TASKS_DIR/"}"
 for m in "2026-06-13 04:00" "2026-06-13 04:30" "2026-06-13 05:00"; do
@@ -7403,7 +7645,7 @@ section "stuck: per-layer degradation on a ledger-less board ="
 # inactive note, and the scan stays read-only there too.
 stuck_board="$(mktemp -d)/.tasks"
 t init --dir "$stuck_board" >/dev/null
-f_deg="$(t new --dir "$stuck_board" --id STUCK-9 --name "Degradation Target" --status "In Progress")"
+f_deg="$(new_path --dir "$stuck_board" --name "Degradation Target" --status "In Progress")"
 t set --dir "$stuck_board" "$(basename "$f_deg")" Created="2026-06-15 09:00" >/dev/null
 claim_fixture "$f_deg" "worker-deg" "9999999999999999" "2026-06-15 09:00"
 :>"$stuck_entries"
@@ -7501,7 +7743,8 @@ section "store seam: store-resolved board"
 mkdir -p "$seam_devroot/myproj/nested" "$seam_store/myproj"
 seam_out="$(seam_t "$seam_devroot/myproj/nested" init)"
 assert_contains "a dev project with a slice resolves the store from a nested cwd" "$seam_out" "$seam_store/myproj"
-seam_task="$(seam_t "$seam_devroot/myproj" new --id SEAM-1 --name "Store Resolved Board" --status Triage)"
+seam_task="$(wrapped_path seam_t "$seam_devroot/myproj" new --name "Store Resolved Board" --status Triage)"
+seam_myproj_id="$(id_of "$seam_task")"
 assert_contains "new writes the task file into the store slice" "$seam_task" "$seam_store/myproj/current/"
 if [[ ! -e "$seam_devroot/myproj/.tasks" ]]; then
 	ok "no local .tasks appears beside a store-resolved board"
@@ -7513,7 +7756,7 @@ seam_t "$seam_devroot/myproj" log "$seam_task_base" --from worker "store checkpo
 assert_contains "log lands in the store slice's task file" "$(cat "$seam_task")" "store checkpoint"
 seam_out="$(seam_t "$seam_devroot/myproj" show "$seam_task_base" --section "Work Log")"
 assert_contains "show reads the store slice's task file" "$seam_out" "store checkpoint"
-assert_contains "the rendered dashboard lives inside the store slice" "$(cat "$seam_store/myproj/dashboard.md")" "SEAM-1"
+assert_contains "the rendered dashboard lives inside the store slice" "$(cat "$seam_store/myproj/dashboard.md")" "$seam_myproj_id"
 
 section "store seam: init creates the store slice for a slice-less dev project"
 # init is the only verb with create mode: unpinned init in a dev project
@@ -7553,7 +7796,7 @@ section "store seam: the retired legacy local board"
 mkdir -p "$seam_devroot/legacyproj/deep"
 seam_t "$seam_devroot/legacyproj" init --dir "$seam_devroot/legacyproj/.tasks" >/dev/null
 seam_rc=0
-seam_err="$(seam_t "$seam_devroot/legacyproj" new --id SEAM-2 --name "Retired Legacy Board" --status Triage </dev/null 2>&1 >/dev/null)" || seam_rc=$?
+seam_err="$(seam_t "$seam_devroot/legacyproj" new --name "Retired Legacy Board" --status Triage </dev/null 2>&1 >/dev/null)" || seam_rc=$?
 if ((seam_rc != 0)); then
 	ok "a dev project with only a local .tasks refuses unpinned writes"
 else
@@ -7572,10 +7815,10 @@ if ((seam_rc != 0)); then
 else
 	bad "a nested cwd no longer walks up to the local board"
 fi
-seam_task="$(seam_t "$seam_devroot/legacyproj" new --id SEAM-2 --name "Explicit Pin Probe" --status Triage --dir "$seam_devroot/legacyproj/.tasks")"
+seam_task="$(wrapped_path seam_t "$seam_devroot/legacyproj" new --name "Explicit Pin Probe" --status Triage --dir "$seam_devroot/legacyproj/.tasks")"
 assert_contains "the local board stays reachable through the explicit --dir pin" "$seam_task" "$seam_devroot/legacyproj/.tasks/current/"
 seam_out="$(seam_t "$seam_devroot/myproj" list)"
-assert_contains "the store chain beside the retired board keeps serving" "$seam_out" "SEAM-1"
+assert_contains "the store chain beside the retired board keeps serving" "$seam_out" "$seam_myproj_id"
 
 section "store seam: non-dev project unaffected"
 # Outside the battery root's chain, like the no-board guard fixture:
@@ -7593,7 +7836,7 @@ else
 	ok "a non-dev project still refuses the unpinned write"
 fi
 seam_t "$seam_nonde" init --dir "$seam_nonde/.tasks" >/dev/null
-seam_task="$(seam_t "$seam_nonde" new --id SEAM-3 --name "Non Dev Unaffected" --status Triage --dir "$seam_nonde/.tasks")"
+seam_task="$(wrapped_path seam_t "$seam_nonde" new --name "Non Dev Unaffected" --status Triage --dir "$seam_nonde/.tasks")"
 if [[ -f "$seam_task" && "$seam_task" == "$seam_nonde/.tasks/current/"* && ! -e "$seam_nonde_slice" ]]; then
 	ok "a non-dev git repo keeps its explicitly pinned local board, and nothing else"
 else
@@ -7602,9 +7845,10 @@ fi
 mkdir -p "$seam_nonde_slice"
 seam_out="$(seam_t "$seam_nonde" init)"
 assert_contains "the git-root derivation binds a non-dev repo to its basename slice" "$seam_out" "$seam_nonde_slice"
-seam_task="$(seam_t "$seam_nonde" new --id SEAM-4 --name "Slice Takes Over" --status Triage)"
+seam_local_files_before="$(ls -A "$seam_nonde/.tasks/current" 2>/dev/null | wc -l)"
+seam_task="$(wrapped_path seam_t "$seam_nonde" new --name "Slice Takes Over" --status Triage)"
 if [[ -f "$seam_task" && "$seam_task" == "$seam_nonde_slice/current/"* ]] \
-	&& ! ls "$seam_nonde/.tasks/current/"SEAM-4-*.md >/dev/null 2>&1; then
+	&& [[ "$(ls -A "$seam_nonde/.tasks/current" 2>/dev/null | wc -l)" == "$seam_local_files_before" ]]; then
 	ok "an existing slice takes over writes even where a legacy board exists"
 else
 	bad "an existing slice takes over writes even where a legacy board exists"
@@ -7638,17 +7882,19 @@ pin_t() { # <cwd> <args...>: run the CLI from <cwd> under the dedicated dev root
 	(cd "$cwd" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$pin_devroot" "$TASKS_BIN" "$@")
 }
 mkdir -p "$pin_devroot/alpha/nested" "$pin_devroot/beta" "$pin_root/foreign" "$pin_store/alpha/current" "$pin_store/beta/current"
-pin_alpha="$(pin_t "$pin_devroot/alpha" new --id PIN-1 --name "Alpha Resident" --status Triage --project alpha)"
+pin_alpha="$(wrapped_path pin_t "$pin_devroot/alpha" new --name "Alpha Resident" --status Triage --project alpha)"
 assert_contains "new --project resolves the named slice" "$pin_alpha" "$pin_store/alpha/current/"
 pin_alpha_base="$(basename "$pin_alpha")"
-pin_t "$pin_devroot/beta" new --id PIN-2 --name "Beta Resident" --status Triage --project beta >/dev/null
+pin_beta="$(wrapped_path pin_t "$pin_devroot/beta" new --name "Beta Resident" --status Triage --project beta)"
+pin_alpha_id="$(id_of "$pin_alpha")"
+pin_beta_id="$(id_of "$pin_beta")"
 
 # A foreign cwd with no derivable board: the flag alone resolves the
 # named slice, for reads and writes alike.
 pin_out="$(pin_t "$pin_root/foreign" list --project alpha)"
-assert_contains "list --project resolves the named board from a foreign cwd" "$pin_out" "PIN-1"
-assert_not_contains "the foreign-cwd listing carries no other board's rows" "$pin_out" "PIN-2"
-pin_task="$(pin_t "$pin_root/foreign" new --id PIN-3 --name "Foreign Cwd Filing" --status Triage --project alpha)"
+assert_contains "list --project resolves the named board from a foreign cwd" "$pin_out" "$pin_alpha_id"
+assert_not_contains "the foreign-cwd listing carries no other board's rows" "$pin_out" "$pin_beta_id"
+pin_task="$(wrapped_path pin_t "$pin_root/foreign" new --name "Foreign Cwd Filing" --status Triage --project alpha)"
 assert_contains "new --project files into the named slice from a foreign cwd" "$pin_task" "$pin_store/alpha/current/"
 pin_t "$pin_root/foreign" log "$pin_alpha_base" --from worker --project alpha "flag checkpoint" >/dev/null
 assert_contains "log --project lands in the named board's task file" "$(cat "$pin_alpha")" "flag checkpoint"
@@ -7663,18 +7909,18 @@ assert_contains "the report deposit links from the named board's task file" "$(c
 # call names beta.
 printf 'project: alpha\n' > "$pin_devroot/alpha/.tasksrc"
 pin_out="$(pin_t "$pin_devroot/alpha" list --project beta)"
-assert_contains "the flag overrides a board-bearing cwd's own marker" "$pin_out" "PIN-2"
-assert_not_contains "the overriding call leaks no marker-board rows" "$pin_out" "PIN-1"
+assert_contains "the flag overrides a board-bearing cwd's own marker" "$pin_out" "$pin_beta_id"
+assert_not_contains "the overriding call leaks no marker-board rows" "$pin_out" "$pin_alpha_id"
 
 # The command-line pin beats the ambient TASKS_DIR exactly as --dir does:
 # the precedence variant exports TASKS_DIR to beta and names alpha.
 pin_env_out="$(cd "$pin_root/foreign" && env -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$pin_devroot" TASKS_DIR="$pin_store/beta" "$TASKS_BIN" list --project alpha)"
-assert_contains "the flag beats an exported TASKS_DIR" "$pin_env_out" "PIN-1"
-assert_not_contains "the TASKS_DIR board's rows stay hidden behind the flag" "$pin_env_out" "PIN-2"
+assert_contains "the flag beats an exported TASKS_DIR" "$pin_env_out" "$pin_alpha_id"
+assert_not_contains "the TASKS_DIR board's rows stay hidden behind the flag" "$pin_env_out" "$pin_beta_id"
 
 # The inline = form behaves as the spaced form.
 pin_out="$(pin_t "$pin_root/foreign" list --project=alpha)"
-assert_contains "the inline --project= form selects the same board" "$pin_out" "PIN-1"
+assert_contains "the inline --project= form selects the same board" "$pin_out" "$pin_alpha_id"
 
 # Fail-closed refusals: unknown names, the grammar, the mutual
 # selectors, bare flags, and degraded slices. Nothing is created or
@@ -7832,7 +8078,7 @@ mkdir -p "$seam_devroot/mapproj/nested" "$seam_store/mapmark"
 printf 'project: mapmark\n' > "$seam_devroot/mapproj/.tasksrc"
 seam_out="$(seam_t "$seam_devroot/mapproj/nested" init)"
 assert_contains "a marker names the project every cwd inside the project resolves" "$seam_out" "$seam_store/mapmark"
-seam_task="$(seam_t "$seam_devroot/mapproj" new --id SEAM-6 --name "Marker Resolved Board" --status Triage)"
+seam_task="$(wrapped_path seam_t "$seam_devroot/mapproj" new --name "Marker Resolved Board" --status Triage)"
 assert_contains "new writes into the marker-named slice" "$seam_task" "$seam_store/mapmark/current/"
 if [[ ! -e "$seam_store/mapproj" && ! -e "$seam_devroot/mapproj/.tasks" ]]; then
 	ok "the marker suppresses the derived slice and the legacy board alike"
@@ -7860,7 +8106,7 @@ mkdir -p "$tsrc_devroot/ovrproj" "$tsrc_devroot/plainproj"
 printf 'project: ovrns\n' > "$tsrc_devroot/ovrproj/.tasksrc"
 tsrc_out="$(tsrc_t "$tsrc_devroot/ovrproj" init)"
 assert_contains "a config namespace claims the slice at the dev-root store" "$tsrc_out" "$tsrc_devroot/tasks/ovrns"
-tsrc_task="$(tsrc_t "$tsrc_devroot/ovrproj" new --id TSRC-1 --name "Config Resolved Board" --status Triage)"
+tsrc_task="$(wrapped_path tsrc_t "$tsrc_devroot/ovrproj" new --name "Config Resolved Board" --status Triage)"
 assert_contains "new writes into the config-resolved store slice" "$tsrc_task" "$tsrc_devroot/tasks/ovrns/current/"
 printf 'project: ovrns\nfuture-setting: on\n' > "$tsrc_devroot/ovrproj/.tasksrc"
 tsrc_err="$(tsrc_t "$tsrc_devroot/ovrproj" list 2>&1 >/dev/null || true)"
@@ -7868,7 +8114,7 @@ assert_contains "an unknown key warns on stderr without naming an error" "$tsrc_
 tsrc_rc=0
 tsrc_out="$(tsrc_t "$tsrc_devroot/ovrproj" list)" || tsrc_rc=$?
 assert_eq "an unknown key leaves the verb green" "0" "$tsrc_rc"
-assert_contains "the config still resolves the board beside an unknown key" "$tsrc_out" "TSRC-1"
+assert_contains "the config still resolves the board beside an unknown key" "$tsrc_out" "$(id_of "$tsrc_task")"
 printf 'project: plainns\n' > "$tsrc_devroot/plainproj/.tasksrc"
 tsrc_out="$(tsrc_t "$tsrc_devroot/plainproj" init)"
 assert_contains "a plain namespace config keeps the dev-root store" "$tsrc_out" "$tsrc_devroot/tasks/plainns"
@@ -7887,12 +8133,12 @@ assert_contains "the malformed refusal names the file and the format" "$tsrc_err
 printf 'future-setting: on\n' > "$tsrc_devroot/plainproj/.tasksrc"
 mkdir -p "$tsrc_devroot/tasks/plainproj"
 tsrc_t "$tsrc_devroot/plainproj" init >/dev/null
-tsrc_t "$tsrc_devroot/plainproj" new --id REG-1 --name "Derivation Fall-Through" --status Triage >/dev/null
+tsrc_reg="$(wrapped_path tsrc_t "$tsrc_devroot/plainproj" new --name "Derivation Fall-Through" --status Triage)"
 tsrc_rc=0
 tsrc_out="$(tsrc_t "$tsrc_devroot/plainproj" list </dev/null 2>&1)" || tsrc_rc=$?
 assert_eq "a project-less config keeps the verb green" "0" "$tsrc_rc"
 assert_contains "the project-less fall-through warns with the named note" "$tsrc_out" "names no project"
-assert_contains "a config of only unknown keys still resolves via the derivation" "$tsrc_out" "REG-1"
+assert_contains "a config of only unknown keys still resolves via the derivation" "$tsrc_out" "$(id_of "$tsrc_reg")"
 rm -rf "$tsrc_root"
 
 section "store seam: marker wins over the derived slice with a local board inert"
@@ -7901,9 +8147,9 @@ printf 'project: markwin\n' > "$seam_devroot/dualproj/.tasksrc"
 seam_t "$seam_devroot/dualproj" init --dir "$seam_devroot/dualproj/.tasks" >/dev/null
 seam_out="$(seam_t "$seam_devroot/dualproj" init)"
 assert_contains "the marker resolves the slice with a local .tasks sitting inert" "$seam_out" "$seam_store/markwin"
-seam_task="$(seam_t "$seam_devroot/dualproj" new --id SEAM-8 --name "Marker Wins" --status Triage)"
+seam_task="$(wrapped_path seam_t "$seam_devroot/dualproj" new --name "Marker Wins" --status Triage)"
 if [[ -f "$seam_task" && "$seam_task" == "$seam_store/markwin/current/"* ]] \
-	&& ! ls "$seam_devroot/dualproj/.tasks/current/"SEAM-8-*.md >/dev/null 2>&1; then
+	&& [[ -z "$(ls -A "$seam_devroot/dualproj/.tasks/current" 2>/dev/null)" ]]; then
 	ok "the write lands in the marker slice, never the inert local board"
 else
 	bad "the write lands in the marker slice, never the inert local board"
@@ -8483,20 +8729,23 @@ glob_repl_beta='](beta/current/'
 mkdir -p "$glob_store/alpha" "$glob_store/beta" "$glob_store/gamma"
 glob_t init --dir "$glob_store/alpha" >/dev/null
 glob_t init --dir "$glob_store/beta" >/dev/null
-f_al1="$(glob_clock_t "$glob_store/alpha" "2026-06-14 10:00" new --id AL-1 --name "Alpha In Progress" --status "In Progress" --priority High)"
+f_al1="$(wrapped_path glob_clock_t "$glob_store/alpha" "2026-06-14 10:00" new --name "Alpha In Progress" --status "In Progress" --priority High)"
 glob_clock_t "$glob_store/alpha" "2026-06-14 10:00" set "$f_al1" Progress=40% >/dev/null
-f_al2="$(glob_clock_t "$glob_store/alpha" "2026-06-10 09:00" new --id AL-2 --name "Alpha Blocked Task")"
+f_al2="$(wrapped_path glob_clock_t "$glob_store/alpha" "2026-06-10 09:00" new --name "Alpha Blocked Task")"
 glob_clock_t "$glob_store/alpha" "2026-06-10 09:00" set "$f_al2" Status=Blocked "Status Reason=waiting on the upstream contract" >/dev/null
-f_al3="$(glob_clock_t "$glob_store/alpha" "2026-06-13 08:00" new --id AL-3 --name "Alpha High Triage" --priority High)"
-f_al4="$(glob_clock_t "$glob_store/alpha" "2026-06-13 09:00" new --id AL-4 --name "Alpha Medium Triage")"
-f_al5="$(glob_clock_t "$glob_store/alpha" "2026-05-01 09:00" new --id AL-5 --name "Alpha Aged Task" --priority Low)"
-f_al6="$(glob_clock_t "$glob_store/alpha" "2026-06-11 08:00" new --id AL-6 --name "Alpha Cancelled Task")"
+f_al3="$(wrapped_path glob_clock_t "$glob_store/alpha" "2026-06-13 08:00" new --name "Alpha High Triage" --priority High)"
+f_al4="$(wrapped_path glob_clock_t "$glob_store/alpha" "2026-06-13 09:00" new --name "Alpha Medium Triage")"
+f_al5="$(wrapped_path glob_clock_t "$glob_store/alpha" "2026-05-01 09:00" new --name "Alpha Aged Task" --priority Low)"
+f_al6="$(wrapped_path glob_clock_t "$glob_store/alpha" "2026-06-11 08:00" new --name "Alpha Cancelled Task")"
 glob_clock_t "$glob_store/alpha" "2026-06-11 08:00" set "$f_al6" Status=Cancelled "Status Reason=obsolete approach" >/dev/null
-f_be1="$(glob_clock_t "$glob_store/beta" "2026-06-12 10:00" new --id BE-1 --name "Beta High Ready" --status Ready --priority High)"
-f_be2="$(glob_clock_t "$glob_store/beta" "2026-06-14 11:00" new --id BE-2 --name "Beta In Progress" --status "In Progress")"
+f_be1="$(wrapped_path glob_clock_t "$glob_store/beta" "2026-06-12 10:00" new --name "Beta High Ready" --status Ready --priority High)"
+f_be2="$(wrapped_path glob_clock_t "$glob_store/beta" "2026-06-14 11:00" new --name "Beta In Progress" --status "In Progress")"
 glob_clock_t "$glob_store/beta" "2026-06-14 11:00" set "$f_be2" Progress=25% >/dev/null
-f_be3="$(glob_clock_t "$glob_store/beta" "2026-05-10 08:00" new --id BE-3 --name "Beta Old Blocked")"
+f_be3="$(wrapped_path glob_clock_t "$glob_store/beta" "2026-05-10 08:00" new --name "Beta Old Blocked")"
 glob_clock_t "$glob_store/beta" "2026-05-10 08:00" set "$f_be3" Status=Blocked "Status Reason=stale upstream contract" >/dev/null
+glob_al1_id="$(id_of "$f_al1")"; glob_al2_id="$(id_of "$f_al2")"; glob_al3_id="$(id_of "$f_al3")"
+glob_al5_id="$(id_of "$f_al5")"; glob_al6_id="$(id_of "$f_al6")"; glob_be1_id="$(id_of "$f_be1")"
+glob_be2_id="$(id_of "$f_be2")"; glob_be3_id="$(id_of "$f_be3")"
 # The delta slice carries the signal-completion fixtures: churn and
 # failure fixtures for the Stalled scan (quiet under the default
 # thresholds, loud under this section's small TASKS_STUCK_* seams),
@@ -8517,7 +8766,7 @@ glob_stuck_ev() { # <ts> <type> <task-rel> [json-extras...]: append one schema-v
 glob_entries="$(mktemp)"
 mkdir -p "$glob_store/delta"
 glob_t init --dir "$glob_store/delta" >/dev/null
-f_st1="$(glob_clock_t "$glob_store/delta" "2026-06-14 09:00" new --id ST-1 --name "Stuck One Churn" --status "In Progress" --priority Low)"
+f_st1="$(wrapped_path glob_clock_t "$glob_store/delta" "2026-06-14 09:00" new --name "Stuck One Churn" --status "In Progress" --priority Low)"
 printf 'worker-h1\ngeneration 0123456789abcdef\ncreated 2026-06-15 08:00\n' >"$f_st1.claim"
 glob_stuck_ev "2026-06-14 09:00" "claim.acquired" "${f_st1#"$glob_store/delta/"}" '"generation":"0123456789abcdef"'
 :>"$glob_entries"
@@ -8528,7 +8777,7 @@ worklog_insert "$f_st1" "$glob_entries"
 # The H1 flag embeds the Owner header verbatim, so the fixture's owner
 # carries a pipe: the view must escape it, not let it split the row.
 sed -i 's/^\*\*Owner:\*\*.*/**Owner:** worker-h1 | rogue cell/' "$f_st1"
-f_st2="$(glob_clock_t "$glob_store/delta" "2026-06-14 09:30" new --id ST-2 --name "Stuck Two Identical" --status "In Progress" --priority Low)"
+f_st2="$(wrapped_path glob_clock_t "$glob_store/delta" "2026-06-14 09:30" new --name "Stuck Two Identical" --status "In Progress" --priority Low)"
 printf 'worker-h2\ngeneration 2222222222222222\ncreated 2026-06-15 08:30\n' >"$f_st2.claim"
 glob_stuck_ev "2026-06-14 09:00" "claim.acquired" "${f_st2#"$glob_store/delta/"}" '"generation":"2222222222222222"'
 mkdir -p "$glob_store/delta/reports"
@@ -8541,34 +8790,34 @@ worklog_insert "$f_st2" "$glob_entries"
 # with no claim sidecar at all — the gate never extracts its entries,
 # so the stalled view must stay quiet about it under the same small
 # floors that make the claimed fixtures loud.
-f_st9="$(glob_clock_t "$glob_store/delta" "2026-06-14 09:45" new --id ST-9 --name "Stuck Nine Unclaimed" --status "In Progress" --priority Low)"
+f_st9="$(wrapped_path glob_clock_t "$glob_store/delta" "2026-06-14 09:45" new --name "Stuck Nine Unclaimed" --status "In Progress" --priority Low)"
 :>"$glob_entries"
 for m in 09 10 11; do
 	printf '### 2026-06-14 %s:30: worker-st9: churning pass %s\n\nstill grinding %s\n\n' "$m" "$m" "$m" >>"$glob_entries"
 done
 worklog_insert "$f_st9" "$glob_entries"
-f_st3="$(glob_clock_t "$glob_store/delta" "2026-06-14 10:00" new --id ST-3 --name "Stuck Three Retries" --priority Low)"
+f_st3="$(wrapped_path glob_clock_t "$glob_store/delta" "2026-06-14 10:00" new --name "Stuck Three Retries" --priority Low)"
 glob_stuck_ev "2026-06-15 10:00" "attempt.completed" "${f_st3#"$glob_store/delta/"}" '"worker":"w1"' '"branch":"main"' '"base_sha":"0123456789abcdef0123456789abcdef01234567"' '"checkpoint":"render-pass"' '"report":""' '"outcome":"fail"'
 glob_stuck_ev "2026-06-15 10:30" "attempt.completed" "${f_st3#"$glob_store/delta/"}" '"worker":"w1"' '"branch":"main"' '"base_sha":"0123456789abcdef0123456789abcdef01234567"' '"checkpoint":"render-pass"' '"report":""' '"outcome":"fail"'
-f_st4="$(glob_clock_t "$glob_store/delta" "2026-06-14 10:30" new --id ST-4 --name "Stuck Four Expired" --priority Low)"
+f_st4="$(wrapped_path glob_clock_t "$glob_store/delta" "2026-06-14 10:30" new --name "Stuck Four Expired" --priority Low)"
 printf 'worker-old\ngeneration fedcba9876543210\ncreated 2026-06-01 08:00\n' >"$f_st4.claim"
-f_st5="$(glob_clock_t "$glob_store/delta" "2026-06-14 11:00" new --id ST-5 --name "Stuck Five Done" --priority Low)"
+f_st5="$(wrapped_path glob_clock_t "$glob_store/delta" "2026-06-14 11:00" new --name "Stuck Five Done" --priority Low)"
 glob_clock_t "$glob_store/delta" "2026-06-14 11:00" set "$f_st5" Status=Completed Completed="2026-06-14 11:00" >/dev/null
 printf 'worker-five\ngeneration 5555555555555555\ncreated 2026-06-14 11:00\n' >"$f_st5.claim"
-f_st6="$(glob_clock_t "$glob_store/delta" "2026-06-14 11:30" new --id ST-6 --name "Stuck Six Criteria" --priority Low)"
+f_st6="$(wrapped_path glob_clock_t "$glob_store/delta" "2026-06-14 11:30" new --name "Stuck Six Criteria" --priority Low)"
 glob_clock_t "$glob_store/delta" "2026-06-14 11:30" set "$f_st6" Updated="2026-05-20 08:00" >/dev/null
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_st6"
 glob_st6_tmp="$(mktemp)"
 awk '/^## Success Criteria$/ && !done { print; print ""; print "- [ ] first criterion"; print "- [ ] second criterion"; done = 1; next } { print }' "$f_st6" >"$glob_st6_tmp" && mv "$glob_st6_tmp" "$f_st6"
-f_st7="$(glob_clock_t "$glob_store/delta" "2026-06-14 12:00" new --id ST-7 --name "Stuck Seven Cutoff" --priority Low)"
+f_st7="$(wrapped_path glob_clock_t "$glob_store/delta" "2026-06-14 12:00" new --name "Stuck Seven Cutoff" --priority Low)"
 glob_clock_t "$glob_store/delta" "2026-06-14 12:00" set "$f_st7" Updated="2026-06-01 12:00" >/dev/null
-f_st8="$(glob_clock_t "$glob_store/delta" "2026-06-14 12:30" new --id ST-8 --name "Stuck Eight Crossing" --priority Low)"
+f_st8="$(wrapped_path glob_clock_t "$glob_store/delta" "2026-06-14 12:30" new --name "Stuck Eight Crossing" --priority Low)"
 glob_clock_t "$glob_store/delta" "2026-06-14 12:30" set "$f_st8" Updated="2026-06-01 11:59" >/dev/null
-f_old1="$(glob_clock_t "$glob_store/delta" "2026-06-14 13:00" new --id OLD-1 --name "Old One Archived" --priority Low)"
+f_old1="$(wrapped_path glob_clock_t "$glob_store/delta" "2026-06-14 13:00" new --name "Old One Archived" --priority Low)"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_old1"
 glob_clock_t "$glob_store/delta" "2026-06-14 13:30" close "$f_old1" >/dev/null
 glob_clock_t "$glob_store/delta" "2026-06-14 13:30" archive "$f_old1" >/dev/null
-printf 'worker-old1\ngeneration a1b2c3d4e5f60718\ncreated 2026-06-01 09:00\n' >"$glob_store/delta/archive/OLD-1-20260614-1300-old-one-archived.md.claim"
+printf 'worker-old1\ngeneration a1b2c3d4e5f60718\ncreated 2026-06-01 09:00\n' >"$glob_store/delta/archive/$(basename "$f_old1").claim"
 printf 'worker-ghost\ngeneration 0000000000000000\ncreated 2026-06-01 10:00\n' >"$glob_store/delta/current/GHOST-9-20260614-1400-ghost-sidecar.md.claim"
 printf 'worker-al5\ngeneration 9e8d7c6b5a4f3e2d\ncreated 2026-06-15 09:00\n' >"$f_al5.claim"
 glob_rc=0
@@ -8602,8 +8851,8 @@ assert_eq "the parent's only sections are the summary and the five signal views"
 ## Aging
 ## Unowned debris" "$glob_headings"
 assert_not_contains "no per-project subsection survives the drop" "$glob_parent" "### "
-assert_not_contains "the In Progress fixture appears in no parent row" "$glob_parent" "AL-1"
-assert_not_contains "the second In Progress fixture appears in no parent row" "$glob_parent" "BE-2"
+assert_not_contains "the In Progress fixture appears in no parent row" "$glob_parent" "${glob_al1_id}"
+assert_not_contains "the second In Progress fixture appears in no parent row" "$glob_parent" "${glob_be2_id}"
 assert_contains "the high-priority view header carries the Project column" "$glob_parent" "| Project | Task | Priority | Created | Updated |"
 assert_contains "the blocked view header carries the Project column" "$glob_parent" "| Project | Task | Reason | Created | Updated |"
 assert_contains "the aging view header carries the Project column" "$glob_parent" "| Project | Task | Updated |"
@@ -8615,15 +8864,15 @@ section "global dashboard: signal-row semantic equivalence and link resolution"
 # store root, with the row's project cell prepended (the 2026-12-07
 # attribution ruling); the Blocked view swaps the child's Status cell
 # for the Status Reason verbatim, so its expected row is pinned in full.
-view_blocked_row="$(awk '/^## Blocked$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md" | grep -F 'AL-2')"
-assert_eq "the blocked view row carries the project cell, the reason in place of the status, and the child row's fields with parent-relative links" "| alpha | [AL-2: Alpha Blocked Task](alpha/current/AL-2-20260610-0900-alpha-blocked-task.md) | waiting on the upstream contract | 2026-06-10 09:00 | 2026-06-10 09:00 |" "$view_blocked_row"
-child_ready_row="$(awk '/^## Ready$/{f=1;next} /^## /{f=0} f' "$glob_store/beta/dashboard.md" | grep -F 'BE-1')"
-view_high_row="$(awk '/^## High-priority not started$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md" | grep -F 'BE-1')"
+view_blocked_row="$(awk '/^## Blocked$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md" | grep -F "${glob_al2_id}")"
+assert_eq "the blocked view row carries the project cell, the reason in place of the status, and the child row's fields with parent-relative links" "| alpha | [${glob_al2_id}: Alpha Blocked Task](alpha/current/$(basename "$f_al2")) | waiting on the upstream contract | 2026-06-10 09:00 | 2026-06-10 09:00 |" "$view_blocked_row"
+child_ready_row="$(awk '/^## Ready$/{f=1;next} /^## /{f=0} f' "$glob_store/beta/dashboard.md" | grep -F "${glob_be1_id}")"
+view_high_row="$(awk '/^## High-priority not started$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md" | grep -F "${glob_be1_id}")"
 assert_eq "the high-priority view row equals the child Ready row with the project cell and parent-relative links" "| beta ${child_ready_row//$glob_needle/$glob_repl_beta}" "$view_high_row"
-child_triage_row="$(awk '/^## Triage$/{f=1;next} /^## /{f=0} f' "$glob_store/alpha/dashboard.md" | grep -F 'AL-3')"
-view_triage_row="$(awk '/^## High-priority not started$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md" | grep -F 'AL-3')"
+child_triage_row="$(awk '/^## Triage$/{f=1;next} /^## /{f=0} f' "$glob_store/alpha/dashboard.md" | grep -F "${glob_al3_id}")"
+view_triage_row="$(awk '/^## High-priority not started$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md" | grep -F "${glob_al3_id}")"
 assert_eq "the high-priority view merges the Triage High row with the project cell and parent-relative links" "| alpha ${child_triage_row//$glob_needle/$glob_repl_alpha}" "$view_triage_row"
-assert_not_contains "the Cancelled row is excluded from the parent" "$glob_parent" "AL-6"
+assert_not_contains "the Cancelled row is excluded from the parent" "$glob_parent" "${glob_al6_id}"
 assert_not_contains "no board-relative link survives the regeneration" "$glob_parent" "]](./current/"
 assert_not_contains "no child-relative reports link survives" "$glob_parent" "]](../reports/"
 glob_dead_links=0
@@ -8638,20 +8887,20 @@ section "global dashboard: blocked and aging signals with summary counts"
 glob_blocked_view="$(awk '/^## Blocked$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")"
 assert_contains "the blocked view carries the first fixture's Status Reason verbatim" "$glob_blocked_view" "waiting on the upstream contract"
 assert_contains "the blocked view carries the second fixture's Status Reason verbatim" "$glob_blocked_view" "stale upstream contract"
-glob_al2_line="$(grep -n 'AL-2' <<<"$glob_blocked_view" | head -1 | cut -d: -f1)"
-glob_be3_line="$(grep -n 'BE-3' <<<"$glob_blocked_view" | head -1 | cut -d: -f1)"
+glob_al2_line="$(grep -n "${glob_al2_id}" <<<"$glob_blocked_view" | head -1 | cut -d: -f1)"
+glob_be3_line="$(grep -n "${glob_be3_id}" <<<"$glob_blocked_view" | head -1 | cut -d: -f1)"
 if ((glob_be3_line < glob_al2_line)); then ok "the blocked view orders oldest Created first across slices"; else bad "the blocked view orders oldest Created first across slices"; fi
 glob_aging_view="$(awk '/^## Aging$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")"
-assert_contains "the aged Triage fixture lists under Aging" "$glob_aging_view" "AL-5"
-assert_contains "the aged Blocked fixture lists under Aging" "$glob_aging_view" "BE-3"
-glob_al5_row="$(grep -F 'AL-5' <<<"$glob_aging_view")"
-assert_eq "the aging view row attributes its project" "| alpha | [AL-5: Alpha Aged Task](alpha/current/AL-5-20260501-0900-alpha-aged-task.md) | 2026-05-01 09:00 |" "$glob_al5_row"
-glob_be3_row="$(grep -F 'BE-3' <<<"$glob_blocked_view")"
-assert_eq "the blocked view attributes the cross-slice row to its project" "| beta | [BE-3: Beta Old Blocked](beta/current/BE-3-20260510-0800-beta-old-blocked.md) | stale upstream contract | 2026-05-10 08:00 | 2026-05-10 08:00 |" "$glob_be3_row"
-glob_al5_line="$(grep -n 'AL-5' <<<"$glob_aging_view" | head -1 | cut -d: -f1)"
-glob_be3_line="$(grep -n 'BE-3' <<<"$glob_aging_view" | head -1 | cut -d: -f1)"
+assert_contains "the aged Triage fixture lists under Aging" "$glob_aging_view" "${glob_al5_id}"
+assert_contains "the aged Blocked fixture lists under Aging" "$glob_aging_view" "${glob_be3_id}"
+glob_al5_row="$(grep -F "${glob_al5_id}" <<<"$glob_aging_view")"
+assert_eq "the aging view row attributes its project" "| alpha | [${glob_al5_id}: Alpha Aged Task](alpha/current/$(basename "$f_al5")) | 2026-05-01 09:00 |" "$glob_al5_row"
+glob_be3_row="$(grep -F "${glob_be3_id}" <<<"$glob_blocked_view")"
+assert_eq "the blocked view attributes the cross-slice row to its project" "| beta | [${glob_be3_id}: Beta Old Blocked](beta/current/$(basename "$f_be3")) | stale upstream contract | 2026-05-10 08:00 | 2026-05-10 08:00 |" "$glob_be3_row"
+glob_al5_line="$(grep -n "${glob_al5_id}" <<<"$glob_aging_view" | head -1 | cut -d: -f1)"
+glob_be3_line="$(grep -n "${glob_be3_id}" <<<"$glob_aging_view" | head -1 | cut -d: -f1)"
 if ((glob_al5_line < glob_be3_line)); then ok "the aging view orders oldest Updated first"; else bad "the aging view orders oldest Updated first"; fi
-assert_not_contains "fresh rows stay out of the aging view" "$glob_aging_view" "AL-1"
+assert_not_contains "fresh rows stay out of the aging view" "$glob_aging_view" "${glob_al1_id}"
 assert_contains "the summary high-priority count matches the view" "$glob_parent" "| [High-priority not started](#high-priority-not-started) | 2 |"
 assert_contains "the summary blocked count matches the view" "$glob_parent" "| [Blocked](#blocked) | 2 |"
 assert_contains "the summary stalled count reads zero" "$glob_parent" "| [Stalled](#stalled) | 0 |"
@@ -8671,25 +8920,31 @@ glob_sig_t() { # render/read --global under the signal fixtures' seams (small st
 		TASKS_STUCK_STALL_MINUTES=1 TASKS_CLAIM_TTL_MINUTES=600 "$TASKS_BIN" "$@"
 }
 glob_rc=0
+# the delta-slice stuck fixtures' IDs are derived below, after the
+# fixtures exist (the alpha and beta derivations above precede their
+# own creations' uses at the same depth)
+
 glob_sig_t render --global >/dev/null 2>&1 || glob_rc=$?
 if ((glob_rc == 0)); then ok "the signal-env render exits 0"; else bad "the signal-env render exits 0"; fi
 glob_parent="$(cat "$glob_store/dashboard.md")"
 glob_stalled_view="$(awk '/^## Stalled$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")"
-assert_contains "the stalled view carries the H1 churn flag" "$glob_stalled_view" "H1 current/ST-1-20260614-0900-stuck-one-churn.md: churn without progress"
+assert_contains "the stalled view carries the H1 churn flag" "$glob_stalled_view" "H1 current/$(basename "$f_st1"): churn without progress"
 assert_contains "the H1 evidence cites the churn stamps" "$glob_stalled_view" "entries at 2026-06-14 09:30 2026-06-14 10:30 2026-06-14 11:30"
 assert_contains "the stalled view carries the H2 identical-actions flag" "$glob_stalled_view" "2 identical recorded actions by worker-h2"
 assert_contains "the H2 digest's reports link regenerates parent-relative" "$glob_stalled_view" "](delta/reports/st-2-notes.md)"
 assert_not_contains "no board-relative reports link survives in the stalled view" "$glob_stalled_view" "](../reports/"
-assert_contains "the stalled view carries the H3 unchanged-failure flag" "$glob_stalled_view" "H3 current/ST-3-20260614-1000-stuck-three-retries.md: 2 failed attempts against an unchanged failure signature"
-glob_st1_row="$(grep -F 'ST-1' <<<"$glob_stalled_view")"
+assert_contains "the stalled view carries the H3 unchanged-failure flag" "$glob_stalled_view" "H3 current/$(basename "$f_st3"): 2 failed attempts against an unchanged failure signature"
+glob_st1_id="$(id_of "$f_st1")"; glob_st3_id="$(id_of "$f_st3")"; glob_st6_id="$(id_of "$f_st6")"
+glob_st7_id="$(id_of "$f_st7")"; glob_st8_id="$(id_of "$f_st8")"; glob_st9_id="$(id_of "$f_st9")"
+glob_st1_row="$(grep -F "${glob_st1_id}" <<<"$glob_stalled_view")"
 [[ "$glob_st1_row" == "| delta | "* ]] && ok "the stalled view's churn row attributes its project" || bad "the stalled view's churn row attributes its project"
 assert_contains "the owner pipe escapes inside the stalled row instead of splitting it" "$glob_st1_row" "owner worker-h1 \\| rogue cell"
 glob_st1_cells="$(awk -F' \\| ' '{print NF}' <<<"$glob_st1_row")"
 assert_eq "the pipe-bearing owner leaves the stalled row at four cells" "4" "$glob_st1_cells"
-glob_st3_row="$(grep -F 'ST-3' <<<"$glob_stalled_view")"
+glob_st3_row="$(grep -F "${glob_st3_id}" <<<"$glob_stalled_view")"
 [[ "$glob_st3_row" == "| delta | "* ]] && ok "the stalled view's retry row attributes its project" || bad "the stalled view's retry row attributes its project"
 assert_not_contains "the stalled view carries no sibling-slice rows" "$glob_stalled_view" "alpha"
-assert_not_contains "an unclaimed task's identical churn stays out of the stalled view" "$glob_stalled_view" "ST-9"
+assert_not_contains "an unclaimed task's identical churn stays out of the stalled view" "$glob_stalled_view" "${glob_st9_id}"
 assert_contains "the stalled view prints the H4 exclusion note" "$glob_stalled_view" "H4"
 assert_contains "the H4 exclusion note names the attribution gap" "$glob_stalled_view" "no board qualifier"
 assert_contains "the summary stalled count matches the view" "$glob_parent" "| [Stalled](#stalled) | 3 |"
@@ -8716,10 +8971,10 @@ assert_contains "the debris orphan row carries the doctor's shared detail wordin
 assert_contains "the debris archived row carries the doctor's shared detail wording" "$glob_debris_view" "claim sidecar on archived task"
 assert_contains "the debris terminal row carries the doctor's shared detail wording" "$glob_debris_view" "stale claim sidecar on Completed task"
 assert_contains "the orphan-sidecar row links the sidecar itself" "$glob_debris_view" "[GHOST-9-20260614-1400-ghost-sidecar.md.claim](delta/current/GHOST-9-20260614-1400-ghost-sidecar.md.claim)"
-assert_not_contains "the aged task's unticked criteria stay out of the debris view" "$glob_debris_view" "ST-6"
-assert_not_contains "the active claim on the aged task is not debris" "$glob_debris_view" "AL-5"
-assert_contains "the crossing fixture lists under Aging" "$glob_aging_view" "ST-8"
-assert_not_contains "the exact-cutoff fixture stays out of the Aging view" "$glob_aging_view" "ST-7"
+assert_not_contains "the aged task's unticked criteria stay out of the debris view" "$glob_debris_view" "${glob_st6_id}"
+assert_not_contains "the active claim on the aged task is not debris" "$glob_debris_view" "${glob_al5_id}"
+assert_contains "the crossing fixture lists under Aging" "$glob_aging_view" "${glob_st8_id}"
+assert_not_contains "the exact-cutoff fixture stays out of the Aging view" "$glob_aging_view" "${glob_st7_id}"
 assert_contains "the summary aging count matches the view" "$glob_parent" "| [Aging](#aging) | 4 |"
 
 section "global dashboard: the JSON signals carry the stalled and debris rows consistently"
@@ -8732,9 +8987,9 @@ glob_sig_json="$(glob_sig_t dashboard --global --json 2>/dev/null)" || glob_rc=$
 if ((glob_rc == 0)); then ok "the signal-env JSON read exits 0"; else bad "the signal-env JSON read exits 0"; fi
 glob_signal_state="$(printf '%s\n' "$glob_sig_json" | python3 -c 'import json, sys; s = json.load(sys.stdin)["signals"]; print(" ".join("%s=%d/%d" % (k, s[k]["count"], len(s[k]["rows"])) for k in ("high_priority_not_started", "blocked", "stalled", "aging", "unowned_debris")))' 2>/dev/null)"
 assert_eq "every JSON signal's count equals its rows length" "high_priority_not_started=2/2 blocked=2/2 stalled=3/3 aging=4/4 unowned_debris=4/4" "$glob_signal_state"
-assert_contains "the JSON stalled rows carry the flag field" "$glob_sig_json" '"flag":"H1 current/ST-1'
+assert_contains "the JSON stalled rows carry the flag field" "$glob_sig_json" "\"flag\":\"H1 current/${glob_st1_id}"
 assert_contains "the JSON stalled rows carry the evidence field" "$glob_sig_json" '"evidence":"entries at'
-glob_st1_json="$(grep -oP '\{"id":"ST-1"[^}]*\}' <<<"$glob_sig_json" | head -1)"
+glob_st1_json="$(grep -o "{\"id\":\"${glob_st1_id}\"[^}]*}" <<<"$glob_sig_json" | head -1)"
 assert_contains "the JSON stalled row closes with its project attribution" "$glob_st1_json" '"project":"delta"}'
 assert_contains "the JSON debris rows carry the class and detail" "$glob_sig_json" '"class":"no-task-file"'
 assert_contains "the JSON stalled count matches the view" "$glob_sig_json" '"stalled":{"count":3'
@@ -8761,9 +9016,9 @@ env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$glob_devro
 if ((glob_rc == 0)); then ok "the one-minute-TTL render exits 0"; else bad "the one-minute-TTL render exits 0"; fi
 glob_ttl_parent="$(cat "$glob_store/dashboard.md")"
 assert_contains "the one-minute TTL quiets the claim-window flags" "$glob_ttl_parent" "| [Stalled](#stalled) | 1 |"
-assert_contains "the one-minute TTL keeps the ledger-driven flag" "$(awk '/^## Stalled$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")" "H3 current/ST-3"
+assert_contains "the one-minute TTL keeps the ledger-driven flag" "$(awk '/^## Stalled$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")" "H3 current/${glob_st3_id}"
 assert_contains "the one-minute TTL moves every fixture claim into the debris view" "$glob_ttl_parent" "| [Unowned debris](#unowned-debris) | 7 |"
-assert_contains "the aged task's expired claim lists as ttl-expired debris" "$(awk '/^## Unowned debris$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")" "| alpha | ttl-expired | [AL-5-20260501-0900-alpha-aged-task.md.claim]"
+assert_contains "the aged task's expired claim lists as ttl-expired debris" "$(awk '/^## Unowned debris$/{f=1;next} f && /^## /{exit} f' "$glob_store/dashboard.md")" "| alpha | ttl-expired | [$(basename "$f_al5").claim]"
 
 section "global dashboard: idempotency under the pinned clock"
 # The seam's global extension (amendment 4): TASKS_TEST_CLOCK arms without
@@ -9054,20 +9309,25 @@ read_t init --dir "$read_store/gamma" >/dev/null
 # wrote it; one render gives the slice its derived dashboard.md so the
 # parent's per-project index link resolves from the store root.
 read_clock_t "$read_store/gamma" "2026-06-10 08:00" render >/dev/null
-f_ral1="$(read_clock_t "$read_store/alpha" "2026-06-14 10:00" new --id AL-1 --name "Read Alpha In Progress" --status "In Progress" --priority High)"
+f_ral1="$(wrapped_path read_clock_t "$read_store/alpha" "2026-06-14 10:00" new --name "Read Alpha In Progress" --status "In Progress" --priority High)"
 read_clock_t "$read_store/alpha" "2026-06-14 10:00" set "$f_ral1" Progress=40% >/dev/null
-f_ral2="$(read_clock_t "$read_store/alpha" "2026-06-10 09:00" new --id AL-2 --name "Read Alpha Blocked")"
+f_ral2="$(wrapped_path read_clock_t "$read_store/alpha" "2026-06-10 09:00" new --name "Read Alpha Blocked")"
 read_clock_t "$read_store/alpha" "2026-06-10 09:00" set "$f_ral2" Status=Blocked "Status Reason=waiting on the upstream contract" >/dev/null
-f_ral3="$(read_clock_t "$read_store/alpha" "2026-06-13 08:00" new --id AL-3 --name "Read Alpha High Triage" --priority High)"
-f_ral5="$(read_clock_t "$read_store/alpha" "2026-05-01 09:00" new --id AL-5 --name "Read Alpha Aged" --priority Low)"
+f_ral3="$(wrapped_path read_clock_t "$read_store/alpha" "2026-06-13 08:00" new --name "Read Alpha High Triage" --priority High)"
+f_ral5="$(wrapped_path read_clock_t "$read_store/alpha" "2026-05-01 09:00" new --name "Read Alpha Aged" --priority Low)"
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_ral5"
-f_ral6="$(read_clock_t "$read_store/alpha" "2026-06-11 08:00" new --id AL-6 --name "Read Alpha Cancelled")"
+f_ral6="$(wrapped_path read_clock_t "$read_store/alpha" "2026-06-11 08:00" new --name "Read Alpha Cancelled")"
 read_clock_t "$read_store/alpha" "2026-06-11 08:00" set "$f_ral6" Status=Cancelled "Status Reason=obsolete approach" >/dev/null
-f_rbe1="$(read_clock_t "$read_store/beta" "2026-06-12 10:00" new --id BE-1 --name "Read Beta High Ready" --status Ready --priority High)"
-f_rbe2="$(read_clock_t "$read_store/beta" "2026-06-14 11:00" new --id BE-2 --name "Read Beta In Progress" --status "In Progress")"
-f_rbe3="$(read_clock_t "$read_store/beta" "2026-05-10 08:00" new --id BE-3 --name "Read Beta Old Blocked")"
+f_rbe1="$(wrapped_path read_clock_t "$read_store/beta" "2026-06-12 10:00" new --name "Read Beta High Ready" --status Ready --priority High)"
+f_rbe2="$(wrapped_path read_clock_t "$read_store/beta" "2026-06-14 11:00" new --name "Read Beta In Progress" --status "In Progress")"
+f_rbe3="$(wrapped_path read_clock_t "$read_store/beta" "2026-05-10 08:00" new --name "Read Beta Old Blocked")"
 read_clock_t "$read_store/beta" "2026-05-10 08:00" set "$f_rbe3" Status=Blocked "Status Reason=stale upstream contract" >/dev/null
 sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_rbe3"
+# The JSON pins derive every task ID from the planted files through the
+# suite's id_of helper, so a fixture renumber never orphans a needle.
+read_alip_id="$(id_of "$f_ral1")"; read_alblocked_id="$(id_of "$f_ral2")"; read_alhigh_id="$(id_of "$f_ral3")"
+read_alaged_id="$(id_of "$f_ral5")"; read_alcancelled_id="$(id_of "$f_ral6")"
+read_beip_id="$(id_of "$f_rbe2")"; read_beready_id="$(id_of "$f_rbe1")"; read_beblocked_id="$(id_of "$f_rbe3")"
 read_rc=0
 read_dash_t >"$read_root/read.out" 2>/dev/null || read_rc=$?
 if ((read_rc == 0)); then ok "a pinned clock arms on a --global dashboard read without TASKS_DIR"; else bad "a pinned clock arms on a --global dashboard read without TASKS_DIR"; fi
@@ -9119,30 +9379,30 @@ if ((read_parse_rc == 0)); then ok "the envelope parses as one complete JSON doc
 assert_contains "the projects array names the alpha project" "$read_json" '"project":"alpha"'
 assert_contains "the projects array names the beta project" "$read_json" '"project":"beta"'
 assert_contains "a slice with no subset rows still emits its index entry" "$read_json" '"project":"gamma","dashboard":"gamma/dashboard.md"'
-assert_not_contains "the In Progress fixture appears in no signal row (the subset tables are dropped)" "$read_json" '"id":"AL-1"'
-assert_contains "the blocked signal carries AL-2" "$read_json" '"id":"AL-2","name":"Read Alpha Blocked"'
+assert_not_contains "the In Progress fixture appears in no signal row (the subset tables are dropped)" "$read_json" "\"id\":\"$read_alip_id\""
+assert_contains "the blocked signal carries the blocked alpha fixture" "$read_json" "\"id\":\"$read_alblocked_id\",\"name\":\"Read Alpha Blocked\""
 assert_contains "the blocked signal rows carry the first Status Reason verbatim" "$read_json" '"reason":"waiting on the upstream contract"'
 assert_contains "the blocked signal rows carry the second Status Reason verbatim" "$read_json" '"reason":"stale upstream contract"'
-read_al2="$(grep -oP '\{"id":"AL-2"[^}]*\}' <<<"$read_json" | head -1)"
+read_al2="$(grep -oP "\{\"id\":\"$read_alblocked_id\"[^}]*\}" <<<"$read_json" | head -1)"
 assert_contains "the blocked signal row carries its project attribution" "$read_al2" '"project":"alpha"}'
 assert_contains "the high-priority signal row carries its lane and priority typed" "$read_json" '"lane":"Triage","status":"Triage","priority":"High","progress":"0%","created":"2026-06-13 08:00"'
-read_al3="$(grep -oP '\{"id":"AL-3"[^}]*\}' <<<"$read_json" | head -1)"
-assert_eq "the high-priority signal row carries the typed fields plus its project attribution" '{"id":"AL-3","name":"Read Alpha High Triage","file":"current/AL-3-20260613-0800-read-alpha-high-triage.md","subdir":"current","lane":"Triage","status":"Triage","priority":"High","progress":"0%","created":"2026-06-13 08:00","updated":"2026-06-13 08:00","completed":"","duration":"","owner":"","claim_owner":"","project":"alpha"}' "$read_al3"
-read_be1="$(grep -oP '\{"id":"BE-1"[^}]*\}' <<<"$read_json" | head -1)"
-assert_eq "the Ready High signal row carries its beta attribution" '{"id":"BE-1","name":"Read Beta High Ready","file":"current/BE-1-20260612-1000-read-beta-high-ready.md","subdir":"current","lane":"Ready","status":"Ready","priority":"High","progress":"0%","created":"2026-06-12 10:00","updated":"2026-06-12 10:00","completed":"","duration":"","owner":"","claim_owner":"","project":"beta"}' "$read_be1"
-assert_contains "the blocked signal carries BE-3" "$read_json" '"id":"BE-3","name":"Read Beta Old Blocked"'
-assert_not_contains "the beta In Progress fixture appears in no signal row" "$read_json" '"id":"BE-2"'
-assert_contains "the aging signal carries the aged alpha fixture" "$read_json" '"id":"AL-5"'
+read_al3="$(grep -oP "\{\"id\":\"$read_alhigh_id\"[^}]*\}" <<<"$read_json" | head -1)"
+assert_eq "the high-priority signal row carries the typed fields plus its project attribution" "{\"id\":\"$read_alhigh_id\",\"name\":\"Read Alpha High Triage\",\"file\":\"current/$(basename "$f_ral3")\",\"subdir\":\"current\",\"lane\":\"Triage\",\"status\":\"Triage\",\"priority\":\"High\",\"progress\":\"0%\",\"created\":\"2026-06-13 08:00\",\"updated\":\"2026-06-13 08:00\",\"completed\":\"\",\"duration\":\"\",\"owner\":\"\",\"claim_owner\":\"\",\"project\":\"alpha\"}" "$read_al3"
+read_be1="$(grep -oP "\{\"id\":\"$read_beready_id\"[^}]*\}" <<<"$read_json" | head -1)"
+assert_eq "the Ready High signal row carries its beta attribution" "{\"id\":\"$read_beready_id\",\"name\":\"Read Beta High Ready\",\"file\":\"current/$(basename "$f_rbe1")\",\"subdir\":\"current\",\"lane\":\"Ready\",\"status\":\"Ready\",\"priority\":\"High\",\"progress\":\"0%\",\"created\":\"2026-06-12 10:00\",\"updated\":\"2026-06-12 10:00\",\"completed\":\"\",\"duration\":\"\",\"owner\":\"\",\"claim_owner\":\"\",\"project\":\"beta\"}" "$read_be1"
+assert_contains "the blocked signal carries the old beta fixture" "$read_json" "\"id\":\"$read_beblocked_id\",\"name\":\"Read Beta Old Blocked\""
+assert_not_contains "the beta In Progress fixture appears in no signal row" "$read_json" "\"id\":\"$read_beip_id\""
+assert_contains "the aging signal carries the aged alpha fixture" "$read_json" "\"id\":\"$read_alaged_id\""
 read_aging_ids="$(printf '%s\n' "$read_json" | python3 -c 'import json, sys; d=json.load(sys.stdin); print(" ".join(r["id"] for r in d["signals"]["aging"]["rows"]))' 2>/dev/null)"
-assert_eq "the aging signal orders oldest Updated first" "AL-5 BE-3" "$read_aging_ids"
-read_al5="$(grep -oP '\{"id":"AL-5"[^}]*\}' <<<"$read_json" | head -1)"
-assert_eq "the aging row carries the typed fields plus its project attribution" '{"id":"AL-5","name":"Read Alpha Aged","file":"current/AL-5-20260501-0900-read-alpha-aged.md","subdir":"current","lane":"Triage","status":"Triage","priority":"Low","progress":"0%","created":"2026-05-01 09:00","updated":"2026-05-01 09:00","completed":"","duration":"","owner":"","claim_owner":"","project":"alpha"}' "$read_al5"
+assert_eq "the aging signal orders oldest Updated first" "$read_alaged_id $read_beblocked_id" "$read_aging_ids"
+read_al5="$(grep -oP "\{\"id\":\"$read_alaged_id\"[^}]*\}" <<<"$read_json" | head -1)"
+assert_eq "the aging row carries the typed fields plus its project attribution" "{\"id\":\"$read_alaged_id\",\"name\":\"Read Alpha Aged\",\"file\":\"current/$(basename "$f_ral5")\",\"subdir\":\"current\",\"lane\":\"Triage\",\"status\":\"Triage\",\"priority\":\"Low\",\"progress\":\"0%\",\"created\":\"2026-05-01 09:00\",\"updated\":\"2026-05-01 09:00\",\"completed\":\"\",\"duration\":\"\",\"owner\":\"\",\"claim_owner\":\"\",\"project\":\"alpha\"}" "$read_al5"
 assert_contains "the summary high-priority count matches the view" "$read_json" '"high_priority_not_started":{"count":2'
 assert_contains "the summary blocked count matches the view" "$read_json" '"blocked":{"count":2'
 assert_contains "the summary stalled count reads zero with no rows" "$read_json" '"stalled":{"count":0,"rows":[]}'
 assert_contains "the summary aging count matches the view" "$read_json" '"aging":{"count":2'
 assert_contains "the summary debris count reads zero with no rows" "$read_json" '"unowned_debris":{"count":0,"rows":[]}'
-assert_not_contains "the Cancelled fixture is excluded from the JSON" "$read_json" '"id":"AL-6"'
+assert_not_contains "the Cancelled fixture is excluded from the JSON" "$read_json" "\"id\":\"$read_alcancelled_id\""
 read_rc=0
 read_json2="$(read_json_t 2>/dev/null)" || read_rc=$?
 if ((read_rc == 0)); then ok "the second pinned JSON read exits 0"; else bad "the second pinned JSON read exits 0"; fi
@@ -9498,11 +9758,11 @@ pdiv_render_t() { # render --global with the clock pinned through the seam's glo
 mkdir -p "$pdiv_store/alpha" "$pdiv_store/beta"
 pdiv_t init --dir "$pdiv_store/alpha" >/dev/null
 pdiv_t init --dir "$pdiv_store/beta" >/dev/null
-pdiv_f_al1="$(pdiv_clock_t "$pdiv_store/alpha" "2026-06-14 10:00" new --id PA-1 --name "Parent Alpha In Progress" --priority High)"
+pdiv_f_al1="$(wrapped_path pdiv_clock_t "$pdiv_store/alpha" "2026-06-14 10:00" new --name "Parent Alpha In Progress" --priority High)"
 pdiv_clock_t "$pdiv_store/alpha" "2026-06-14 10:00" set "$pdiv_f_al1" Progress=40% >/dev/null
-pdiv_f_al2="$(pdiv_clock_t "$pdiv_store/alpha" "2026-06-10 09:00" new --id PA-2 --name "Parent Alpha Blocked Task")"
+pdiv_f_al2="$(wrapped_path pdiv_clock_t "$pdiv_store/alpha" "2026-06-10 09:00" new --name "Parent Alpha Blocked Task")"
 pdiv_clock_t "$pdiv_store/alpha" "2026-06-10 09:00" set "$pdiv_f_al2" Status=Blocked "Status Reason=waiting on the upstream contract" >/dev/null
-pdiv_clock_t "$pdiv_store/beta" "2026-06-12 10:00" new --id PB-1 --name "Parent Beta High Ready" --status Ready --priority High >/dev/null
+pdiv_clock_t "$pdiv_store/beta" "2026-06-12 10:00" new --name "Parent Beta High Ready" --status Ready --priority High >/dev/null
 pdiv_render_t >/dev/null
 
 # (1) the pinned-clock no-false-positive contract
@@ -9616,19 +9876,19 @@ hook_render_t() { # render --global with the clock pinned through the seam's glo
 mkdir -p "$hook_store/alpha" "$hook_store/beta"
 hook_t init --dir "$hook_store/alpha" >/dev/null
 hook_t init --dir "$hook_store/beta" >/dev/null
-hook_f_a1="$(hook_clock_t "$hook_store/alpha" "2026-06-14 10:00" new --id HA-1 --name "Hook Alpha Seed" --priority High)"
-hook_f_b1="$(hook_clock_t "$hook_store/beta" "2026-06-14 11:00" new --id HB-1 --name "Hook Beta Seed")"
+hook_f_a1="$(wrapped_path hook_clock_t "$hook_store/alpha" "2026-06-14 10:00" new --name "Hook Alpha Seed" --priority High)"
+hook_f_b1="$(wrapped_path hook_clock_t "$hook_store/beta" "2026-06-14 11:00" new --name "Hook Beta Seed")"
 hook_render_t >/dev/null
 
 hook_rc=0
-hook_f_a2="$(hook_clock_t "$hook_store/alpha" "2026-06-14 12:00" new --id HA-2 --name "Hook Alpha Cadence Probe" --priority High)" || hook_rc=$?
+hook_f_a2="$(wrapped_path hook_clock_t "$hook_store/alpha" "2026-06-14 12:00" new --name "Hook Alpha Cadence Probe" --priority High)" || hook_rc=$?
 if ((hook_rc == 0)); then ok "a child write on slice alpha exits 0"; else bad "a child write on slice alpha exits 0"; fi
-assert_contains "a write on slice alpha rebuilds the parent with the change visible" "$(cat "$hook_parent")" "HA-2"
+assert_contains "a write on slice alpha rebuilds the parent with the change visible" "$(cat "$hook_parent")" "$(id_of "$hook_f_a2")"
 
 hook_rc=0
-hook_f_b2="$(hook_clock_t "$hook_store/beta" "2026-06-14 13:00" new --id HB-2 --name "Hook Beta Cadence Probe" --priority High)" || hook_rc=$?
+hook_f_b2="$(wrapped_path hook_clock_t "$hook_store/beta" "2026-06-14 13:00" new --name "Hook Beta Cadence Probe" --priority High)" || hook_rc=$?
 if ((hook_rc == 0)); then ok "a child write on slice beta exits 0"; else bad "a child write on slice beta exits 0"; fi
-assert_contains "a write on slice beta rebuilds the parent with the change visible" "$(cat "$hook_parent")" "HB-2"
+assert_contains "a write on slice beta rebuilds the parent with the change visible" "$(cat "$hook_parent")" "$(id_of "$hook_f_b2")"
 
 hook_outside="$hook_root/outside-board"
 mkdir -p "$hook_outside/current"
@@ -9659,21 +9919,21 @@ hook_before_md5="$(md5sum "$hook_parent" | cut -d' ' -f1)"
 hook_suppress_err="$hook_root/suppress.err"
 : >"$hook_suppress_err"
 hook_rc=0
-hook_f_a4="$(hook_suppressed_t "$hook_store/alpha" "2026-06-14 19:00" new --id HA-4 --name "Hook Suppression Probe" 2>>"$hook_suppress_err")" || hook_rc=$?
+hook_f_a4="$(wrapped_path hook_suppressed_t "$hook_store/alpha" "2026-06-14 19:00" new --name "Hook Suppression Probe" 2>>"$hook_suppress_err")" || hook_rc=$?
 hook_suppressed_t "$hook_store/alpha" "2026-06-14 19:05" set "$hook_f_a4" Status=Blocked "Status Reason=suppression probe" 2>>"$hook_suppress_err" >/dev/null || hook_rc=$?
 if ((hook_rc == 0)); then ok "a suppressed child write exits 0"; else bad "a suppressed child write exits 0"; fi
 assert_eq "a suppressed child write leaves the parent's md5 standing" "$hook_before_md5" "$(md5sum "$hook_parent" | cut -d' ' -f1)"
 assert_eq "a suppressed child write skips the hook silently (no warning on stderr)" "" "$(cat "$hook_suppress_err")"
-assert_not_contains "the suppressed write's task is absent from the standing parent" "$(cat "$hook_parent")" "HA-4"
+assert_not_contains "the suppressed write's task is absent from the standing parent" "$(cat "$hook_parent")" "$(id_of "$hook_f_a4")"
 
 hook_render_t >/dev/null
-assert_contains "the sweep's explicit render --global refreshes the parent with the suppressed write's task" "$(cat "$hook_parent")" "HA-4"
+assert_contains "the sweep's explicit render --global refreshes the parent with the suppressed write's task" "$(cat "$hook_parent")" "$(id_of "$hook_f_a4")"
 
 hook_rc=0
-hook_f_b7="$(hook_clock_t "$hook_store/beta" "2026-06-14 20:30" new --id HB-7 --name "Hook Unsuppressed Probe")" || hook_rc=$?
+hook_f_b7="$(wrapped_path hook_clock_t "$hook_store/beta" "2026-06-14 20:30" new --name "Hook Unsuppressed Probe")" || hook_rc=$?
 hook_clock_t "$hook_store/beta" "2026-06-14 20:35" set "$hook_f_b7" Status=Blocked "Status Reason=unsuppressed probe" >/dev/null 2>&1 || hook_rc=$?
 if ((hook_rc == 0)); then ok "an unsuppressed child write after a suppressed one exits 0"; else bad "an unsuppressed child write after a suppressed one exits 0"; fi
-assert_contains "an unsuppressed child write still rebuilds the parent with the change visible" "$(cat "$hook_parent")" "HB-7"
+assert_contains "an unsuppressed child write still rebuilds the parent with the change visible" "$(cat "$hook_parent")" "$(id_of "$hook_f_b7")"
 
 hook_store_mode="$(stat -c %a "$hook_store")"
 hook_before="$(cat "$hook_parent")"
@@ -9706,9 +9966,10 @@ assert_eq "the standing parent converges with a fresh render after concurrent wr
 
 ln -sfn "$hook_store/alpha" "$hook_store/alias"
 hook_rc=0
-hook_timeout_t "$hook_store/alias" "2026-06-14 18:00" new --id HA-3 --name "Hook Alias Probe" --priority High >/dev/null 2>&1 || hook_rc=$?
+hook_alias_out="$(hook_timeout_t "$hook_store/alias" "2026-06-14 18:00" new --name "Hook Alias Probe" --priority High)" || hook_rc=$?
 if ((hook_rc == 0)); then ok "a write through a symlinked slice path exits 0 without hanging"; else bad "a write through a symlinked slice path exits 0 without hanging"; fi
-assert_contains "a symlinked slice's write rebuilds the parent" "$(cat "$hook_parent")" "HA-3"
+hook_alias_id="$(sed -n '1p' <<<"$hook_alias_out")"
+assert_contains "a symlinked slice's write rebuilds the parent" "$(cat "$hook_parent")" "$hook_alias_id"
 
 # The alias family's display pins: the symlinked slice enumerates as its
 # own spelling, so absent a physical-path collapse in the assembly's
@@ -9725,14 +9986,14 @@ hook_alpha_idx="$(grep -cF '[alpha](alpha/dashboard.md)' <<<"$hook_parent_text" 
 assert_eq "the aliased board's index admissions total one across both spellings" "1" "$((hook_alias_idx + hook_alpha_idx))"
 assert_not_contains "no alias-spelled Project cell renders in the parent" "$hook_parent_text" "| alias |"
 assert_not_contains "no alias-prefixed link renders in the parent" "$hook_parent_text" "(alias/"
-assert_eq "the alias-written task's row renders once" "1" "$(grep -c 'HA-3' <<<"$hook_parent_text" || true)"
+assert_eq "the alias-written task's row renders once" "1" "$(grep -cF -- "$hook_alias_id" <<<"$hook_parent_text" || true)"
 assert_eq "the summary's High count counts the aliased board once" "4" "$(grep -oP 'High-priority not started.*\| \K[0-9]+' <<<"$hook_parent_text" || true)"
 hook_json_rc=0
 hook_json="$(hook_clock_t "$hook_store/alpha" "2026-06-15 12:00" dashboard --global --json 2>/dev/null)" || hook_json_rc=$?
 if ((hook_json_rc == 0)); then ok "the JSON read over the alias fixture exits 0"; else bad "the JSON read over the alias fixture exits 0"; fi
 assert_not_contains "no alias attribution renders in the JSON envelope" "$hook_json" '"project":"alias"'
 assert_eq "the JSON envelope's High count counts the aliased board once" "4" "$(grep -oP '"high_priority_not_started":\{"count":\K[0-9]+' <<<"$hook_json" || true)"
-assert_eq "the JSON envelope carries the alias-written task's row once" "1" "$(grep -oP '\{"id":"HA-3"[^}]*\}' <<<"$hook_json" | wc -l)"
+assert_eq "the JSON envelope carries the alias-written task's row once" "1" "$(grep -o "{\"id\":\"$hook_alias_id\"[^}]*}" <<<"$hook_json" | wc -l)"
 
 # The census pins: the render verb's missing-child warning must census
 # the deduped slice set the parent renders, so the warning names exactly
@@ -9782,7 +10043,7 @@ hook_churn_rc=0
 hook_churn_fodder=()
 for i in 3 4 5 6; do
 	hook_rc=0
-	hook_f="$(hook_clock_t "$hook_store/beta" "2026-06-14 12:0$i" new --id "HB-$i" --name "Hook Beta Churn $i")" || hook_rc=$?
+	hook_f="$(hook_clock_t "$hook_store/beta" "2026-06-14 12:0$i" new --name "Hook Beta Churn $i" | sed -n '2p')" || hook_rc=$?
 	((hook_rc == 0)) || hook_churn_rc=1
 	hook_churn_fodder+=("$hook_f")
 	hook_clock_t "$hook_store/beta" "2026-06-14 12:1$i" close "$hook_f" --force >/dev/null 2>&1 || hook_churn_rc=1
@@ -9790,10 +10051,11 @@ done
 TASKS_TEST_LOCK_HOLD_MS=2000 hook_clock_t "$hook_store/beta" "2026-06-14 20:00" log "$hook_f_b1" "hold probe" >/dev/null 2>>"$hook_churn_err" &
 hook_bg_pid=$!
 sleep 0.4
-mv "$hook_store/beta/current/"HB-2-*.md "$hook_store/beta/archive/"
-chmod 000 "$hook_store/beta/archive/"HB-2-*.md
+hook_b2_base="$(basename "$hook_f_b2")"
+mv "$hook_store/beta/current/$hook_b2_base" "$hook_store/beta/archive/"
+chmod 000 "$hook_store/beta/archive/$hook_b2_base"
 hook_clock_t "$hook_store/alpha" "2026-06-14 20:05" log "$hook_f_a1" "busy-sibling probe" >/dev/null 2>>"$hook_churn_err" || hook_churn_rc=1
-chmod 644 "$hook_store/beta/archive/"HB-2-*.md
+chmod 644 "$hook_store/beta/archive/$hook_b2_base"
 wait "$hook_bg_pid" || hook_churn_rc=1
 (
 	for hook_f in "${hook_churn_fodder[@]}"; do
@@ -9845,8 +10107,9 @@ ps3_clock_t() { # <tasks_dir> <clock> <args...>: the CLI clock-pinned on one scr
 }
 ps3_t init --dir "$ps3_store/alpha" >/dev/null
 ps3_t init --dir "$ps3_store/zeta" >/dev/null
-ps3_clock_t "$ps3_store/alpha" "2026-06-14 10:00" new --id PA-1 --name "Parallel Alpha Seed" --priority High >/dev/null
-ps3_clock_t "$ps3_store/zeta" "2026-06-14 11:00" new --id PZ-1 --name "Parallel Zeta Seed" --priority High >/dev/null
+ps3_clock_t "$ps3_store/alpha" "2026-06-14 10:00" new --name "Parallel Alpha Seed" --priority High >/dev/null
+ps3_pz1="$(wrapped_path ps3_clock_t "$ps3_store/zeta" "2026-06-14 11:00" new --name "Parallel Zeta Seed" --priority High)"
+ps3_pz1_id="$(id_of "$ps3_pz1")"
 flock -x "$ps3_store/zeta/.lock" sleep 30 &
 ps3_holder=$!
 sleep 0.5
@@ -9855,16 +10118,16 @@ timeout 30 env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_TEST_CLOCK="2026-06-14 12:
 ps3_render=$!
 sleep 2
 ps3_rc=0
-timeout 10 env TASKS_DIR="$ps3_store/alpha" TASKS_TEST_CLOCK="2026-06-14 12:05" TASKS_DEV_ROOT="$ps3_devroot" "$TASKS_BIN" new --id PA-2 --name "Parallel Lock Span Probe" --priority High >/dev/null 2>&1 || ps3_rc=$?
+ps3_pa2="$(timeout 10 env TASKS_DIR="$ps3_store/alpha" TASKS_TEST_CLOCK="2026-06-14 12:05" TASKS_DEV_ROOT="$ps3_devroot" "$TASKS_BIN" new --name "Parallel Lock Span Probe" --priority High 2>/dev/null | sed -n '2p')" || ps3_rc=$?
 if ((ps3_rc == 0)); then ok "an early-slice write completes while the assembly is blocked on a late-slice holder"; else bad "an early-slice write completes while the assembly is blocked on a late-slice holder"; fi
-assert_contains "the early-slice write's task lands in the standing parent (its hook's busy-sibling unlocked read)" "$(cat "$ps3_store/dashboard.md")" "PA-2"
+assert_contains "the early-slice write's task lands in the standing parent (its hook's busy-sibling unlocked read)" "$(cat "$ps3_store/dashboard.md")" "$(id_of "$ps3_pa2")"
 if kill -0 "$ps3_render" 2>/dev/null; then ok "the blocked render is still waiting on the held late slice when the write completes"; else bad "the blocked render is still waiting on the held late slice when the write completes"; fi
 kill "$ps3_holder" 2>/dev/null
 wait "$ps3_holder" 2>/dev/null
 ps3_rc=0
 wait "$ps3_render" 2>/dev/null || ps3_rc=$?
 if ((ps3_rc == 0)); then ok "the released holder lets the blocked render finish"; else bad "the released holder lets the blocked render finish"; fi
-assert_contains "the parent the blocked render commits carries the late slice's row" "$(cat "$ps3_store/dashboard.md")" "PZ-1"
+assert_contains "the parent the blocked render commits carries the late slice's row" "$(cat "$ps3_store/dashboard.md")" "$ps3_pz1_id"
 ps3_rc=0
 ps3_t render --global >/dev/null 2>&1 || ps3_rc=$?
 if ((ps3_rc == 0)); then ok "a fresh render over the quiesced parallel store exits 0"; else bad "a fresh render over the quiesced parallel store exits 0"; fi
@@ -9874,8 +10137,8 @@ ps3_t render --global >/dev/null 2>&1 || ps3_rc=$?
 if ((ps3_rc == 0)); then ok "the repeat render behind the byte-stability pin exits 0"; else bad "the repeat render behind the byte-stability pin exits 0"; fi
 ps3_md5_two="$(md5sum "$ps3_store/dashboard.md" | cut -d' ' -f1)"
 assert_eq "two consecutive renders of the parallel assembly stay byte-identical (the slice-ordered merge determinism)" "$ps3_md5_one" "$ps3_md5_two"
-assert_contains "the converged fresh render carries the late slice's row" "$(cat "$ps3_store/dashboard.md")" "PZ-1"
-assert_contains "the converged fresh render carries the early slice's probe write too" "$(cat "$ps3_store/dashboard.md")" "PA-2"
+assert_contains "the converged fresh render carries the late slice's row" "$(cat "$ps3_store/dashboard.md")" "$ps3_pz1_id"
+assert_contains "the converged fresh render carries the early slice's probe write too" "$(cat "$ps3_store/dashboard.md")" "$(id_of "$ps3_pa2")"
 rm -rf "$ps3_root"
 
 section "harness self-pin controls"

@@ -891,13 +891,6 @@ valid_status() {
 	esac
 }
 
-# Task IDs are PREFIX-N with optional hierarchical -N segments (LRU-4,
-# LRU-4-2). The ID leads the filename, so anything outside this shape
-# (spaces, slashes, glob characters) must never reach a path.
-valid_task_id() {
-	[[ "$1" =~ ^[A-Za-z]+(-[0-9]+)+$ ]]
-}
-
 # The Priority vocabulary is fixed; new/set must reject anything else.
 valid_priority() {
 	case "$1" in
@@ -1238,13 +1231,17 @@ Commands:
                                        no task file). Refuses --dir and --project,
                                        and an exported TASKS_DIR scopes no projects
                                        invocation.
-  new --id ID --name NAME [opts]       Create a task file with canonical header fields.
+  new [--dir DIR] [--project NAME] --name NAME [opts]
+                                       Create a task file with canonical header
+                                       fields. The task ID is assigned from the board
+                                       (the project name uppercased, letters only)
+                                       plus the next number in its per-prefix
+                                       sequence, allocated under the board lock
+                                       across current/ and archive/. Prints the
+                                       assigned ID, then the created file path.
                                        opts: --status S (Triage or Ready; a test board
                                        pinning the clock seam may set deeper states)
-                                       --priority P --dir DIR --project NAME;
-                                       --force admits a deliberate task ID
-                                       reuse (IDs are unique across current/
-                                       and archive/)
+                                       --priority P
   set [--dir DIR] [--project NAME] <taskfile> K=V...
                                        Update header field(s), refresh Updated, render.
                                        CLI-owned timeline fields (Created, Updated,
@@ -3980,18 +3977,17 @@ cmd_projects() {
 }
 
 cmd_new() {
-	local id="" name="" status="$DEFAULT_STATUS" priority="$DEFAULT_PRIORITY" dir="" project="" force=0
+	local name="" status="$DEFAULT_STATUS" priority="$DEFAULT_PRIORITY" dir="" project=""
 	while (($#)); do
 		case "$1" in
-			--id) [[ $# -ge 2 && "$2" != --* ]] || die "new: --id requires a value"; id="$2"; shift 2 ;;
-			--id=*) id="${1#*=}"; shift ;;
+			--id|--id=*) die "new: --id is removed: the task ID is assigned from the project; pass --project/--dir and --name, and the assigned ID is printed" ;;
+			--force|--force=*) die "new: --force is removed: the task ID is assigned from the project, so there is no ID to force; pass --project/--dir and --name" ;;
 			--name) [[ $# -ge 2 && "$2" != --* ]] || die "new: --name requires a value"; name="$2"; shift 2 ;;
 			--name=*) name="${1#*=}"; shift ;;
 			--status) [[ $# -ge 2 && "$2" != --* ]] || die "new: --status requires a value"; status="$2"; shift 2 ;;
 			--status=*) status="${1#*=}"; shift ;;
 			--priority) [[ $# -ge 2 && "$2" != --* ]] || die "new: --priority requires a value"; priority="$2"; shift 2 ;;
 			--priority=*) priority="${1#*=}"; shift ;;
-			--force) force=1; shift ;;
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "new: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
 			--project) [[ $# -ge 2 && "$2" != --* ]] || die "new: --project requires a value"; project="$2"; shift 2 ;;
@@ -3999,13 +3995,11 @@ cmd_new() {
 			*) die "new: unknown option: $1" ;;
 		esac
 	done
-	[[ -n "$id" ]] || die "new: --id is required"
 	[[ -n "$name" ]] || die "new: --name is required"
 	# The name titles the file's level-1 heading and the dashboard row, both
 	# single-line surfaces; a newline would inject bogus structure into both.
 	[[ "$name" != *$'\n'* && "$name" != *$'\r'* ]] \
 		|| die "new: --name must be a single line"
-	valid_task_id "$id" || die "new: invalid task ID: $id (expected PREFIX-N, hierarchically PREFIX-N-N)"
 	valid_status "$status" || die "new: unknown status: $status (valid: $STATUS_VALUES)"
 	# Creation admits only the two intake states: deeper states are
 	# lifecycle positions reachable through set/claim/release/close, and a
@@ -4025,21 +4019,36 @@ cmd_new() {
 	require_tasks_dir "$tasks_dir"
 	acquire_board_lock "$tasks_dir"
 
-	# An ID names one piece of work across the whole board, current/ and
-	# archive/ alike: a second new carrying a live ID would split it across
-	# two files, so it is refused unless --force admits the deliberate
-	# reuse. The glob carries the dash of the "<id>-<stamp>-<slug>" naming
-	# scheme, so API-10 never trips API-1's guard.
-	if ((force == 0)); then
-		local -a dupes=()
-		local dupe
-		for dupe in "$tasks_dir/$CURRENT_DIR/$id-"*.md "$tasks_dir/$ARCHIVE_DIR/$id-"*.md; do
-			[[ -e "$dupe" ]] || continue
-			dupes+=("${dupe#"$tasks_dir"/}")
-		done
-		((${#dupes[@]} > 0)) \
-			&& die "new: task ID $id already exists: ${dupes[*]} (pass --force to reuse it deliberately)"
-	fi
+	# The ID is minted here, never requested: the prefix is the board's
+	# identity name uppercased and stripped to ASCII letters (a store
+	# slice's basename is its project name, so one rule covers --project
+	# pins and --dir/TASKS_DIR pins alike), and the number is max-plus-one
+	# over the per-prefix sequence. The scan spans current/ and archive/
+	# (an archived file holds its number against reuse) and reads a
+	# grandfathered hierarchical ID's first segment, so old boards keep
+	# their sequences monotonic under the flat scheme. Everything from
+	# here to the noclobber create sits inside the one flock span, so
+	# concurrent creators serialize and cannot collide.
+	local board_name prefix
+	board_name="${tasks_dir##*/}"
+	prefix="$(printf '%s' "$board_name" | tr -cd 'A-Za-z' | tr '[:lower:]' '[:upper:]')"
+	[[ -n "$prefix" ]] || die "new: cannot derive a task ID prefix from board $tasks_dir: the board name '$board_name' carries no letters"
+	local max_num=0 base bid seg
+	for base in "$tasks_dir/$CURRENT_DIR"/* "$tasks_dir/$ARCHIVE_DIR"/*; do
+		[[ -e "$base" ]] || continue
+		bid="$(task_id_of_basename "${base##*/}")"
+		[[ -n "$bid" && "$bid" == "$prefix-"* && "$bid" =~ ^$prefix-([0-9]+) ]] || continue
+		seg=$((10#${BASH_REMATCH[1]}))
+		((seg > max_num)) && max_num=$seg
+	done
+	local id="$prefix-$((max_num + 1))"
+
+	# Post-allocation invariant: under the lock a hit can only be a scan
+	# bug, never a user path, so it dies loudly and carries no override.
+	local inv
+	for inv in "$tasks_dir/$CURRENT_DIR/$id-"*.md "$tasks_dir/$ARCHIVE_DIR/$id-"*.md; do
+		[[ -e "$inv" ]] && die "new: internal error: allocated task ID $id already exists at ${inv#"$tasks_dir"/}"
+	done
 
 	local ts; ts="$(now)"
 	local stamp; stamp="$(now_stamp)"
@@ -4081,7 +4090,9 @@ EOF
 
 	# Exclusive create (noclobber) makes the existence test atomic, so a
 	# concurrent new can never clobber this file; on a same-minute name
-	# collision, retry with an incremented numeric suffix.
+	# collision, retry with an incremented numeric suffix. The suffix
+	# rides after the ID-stamp-slug body, so it varies file names, never
+	# assigned IDs.
 	local slug; slug="$(slugify "$name")"
 	local n=1 candidate file
 	while :; do
@@ -4095,6 +4106,10 @@ EOF
 		n=$((n + 1))
 	done
 	render_unlocked "$tasks_dir"
+	# Two lines: the assigned ID is the caller's reference for prose,
+	# dependency declarations, and link tokens; the file path is the
+	# operational handle every verb takes.
+	printf '%s\n' "$id"
 	printf '%s\n' "$file"
 }
 
