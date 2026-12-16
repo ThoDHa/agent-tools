@@ -22,6 +22,19 @@ readonly ARCHIVE_DIR="archive"
 readonly REPORTS_DIR="reports"
 readonly CLAIM_SUFFIX=".claim"
 
+# The readonly posture every committed task file and dashboard carries on
+# disk: the tasks CLI is the store's only writer, so each commit site
+# seals its staged temp to this mode before the committing mv (the rename
+# carries the mode to the target) and cmd_new seals a freshly created
+# task file immediately after its noclobber create. 0400 keeps the
+# store's owner-only read posture instead of widening it to 0444. The
+# sweep in render_unlocked re-seals every standing task file, so the
+# migration of pre-posture files and the repair of later drift ride the
+# existing render. Excluded from sealing: .lock, events.log, claim
+# sidecars, report deposits, and description.txt, each carrying an
+# in-place or per-event CLI write path that sealing would break.
+readonly SEALED_FILE_MODE=0400
+
 # The version marker every JSON payload of the read surface carries (the
 # versioned JSON readers' typed contract: consumers pin the marker and the
 # payload shape it names, and a breaking change requires a new version,
@@ -2281,6 +2294,22 @@ render_unlocked() {
 	local -a files=()
 	board_files "$tasks_dir" files
 
+	# The standing-corpus sweep, under this same exclusive lock: every
+	# enumerated task file is re-sealed to SEALED_FILE_MODE, which both
+	# migrates files written before the readonly posture and repairs
+	# later drift (a writer killed between create and seal, a hand
+	# chmod). Warn-and-continue: the sweep is drift repair, so one
+	# unsealable file must not break every verb on the board; the
+	# warning names the file and the drift stays visible until repaired.
+	# Files already at the sealed mode are skipped so a render leaves no
+	# chmod metadata churn behind.
+	local sweep_rel sweep_path
+	for sweep_rel in "${files[@]+"${files[@]}"}"; do
+		sweep_path="$tasks_dir/$sweep_rel"
+		[[ "$(stat -c '%a' -- "$sweep_path" 2>/dev/null)" == "${SEALED_FILE_MODE#0}" ]] && continue
+		seal_file "$sweep_path" || warn "render: cannot seal $sweep_rel to mode $SEALED_FILE_MODE (leaving it writable; repair the file's ownership and re-render)"
+	done
+
 	# The assembled rows route through a temp file rather than a pipe:
 	# bash's mapfile consumes pipes with per-byte reads (the read builtin
 	# cannot push back surplus bytes), which at board size costs more in
@@ -2295,6 +2324,7 @@ render_unlocked() {
 	board_walk "$rows_file" >"$tmp"
 	rm -f "$rows_file"
 
+	seal_file "$tmp" || die "render: cannot seal the staged dashboard to mode $SEALED_FILE_MODE: $dash"
 	mv -f "$tmp" "$dash"
 	trap - EXIT
 	# The cadence hook runs after the clear, outside the render span: its
@@ -2375,6 +2405,22 @@ arm_tmp_cleanup_trap() {
 	local cleanup="rm -f --" f
 	for f in "$@"; do cleanup+=" $(printf '%q' "$f")"; done
 	trap "$cleanup" EXIT
+}
+
+# Seal one task-file or dashboard path to the readonly posture: chmod's
+# its argument to SEALED_FILE_MODE, returning non-zero when the chmod
+# fails so the enclosing write can fail closed and never commit an
+# unsealed file. Commit sites seal their staged temp before the
+# committing mv: a rename needs only directory write permission, so a
+# sealed target never blocks the atomic replace, and no CLI path ever
+# opens a standing task file for writing, so the posture blocks exactly
+# the out-of-CLI writers (edit tools, shell redirects) while every verb
+# keeps succeeding. The render sweep calls this per standing task file
+# with warn-and-continue semantics at its call site; permission bits do
+# not bind root, so the denial pins in the suites gate under the
+# harness's EUID discipline.
+seal_file() {
+	chmod "$SEALED_FILE_MODE" -- "$1"
 }
 
 # Acquire the board lock, then rebuild dashboard.md.
@@ -3547,6 +3593,7 @@ cmd_render_global() {
 	done
 	rm -f -- "$census_t"
 	acquire_global_lock "$store"
+	seal_file "$out" || die "render: cannot seal the staged store-root dashboard to mode $SEALED_FILE_MODE: $store/$DASHBOARD_NAME"
 	mv -f "$out" "$store/$DASHBOARD_NAME"
 	trap - EXIT
 }
@@ -3756,7 +3803,7 @@ write_header_fields() {
 		END { pending_emit() }
 	' "$file" >"$tmp" || rc=1
 	if ((rc == 0)); then
-		mv -f "$tmp" "$file" || rc=1
+		seal_file "$tmp" && mv -f "$tmp" "$file" || rc=1
 	fi
 	unset TEMPLATE_ORDER NKEYS
 	for ((key = 1; key <= i; key++)); do unset "KEY_$key" "LINE_$key"; done
@@ -3826,6 +3873,7 @@ append_work_log_entry() {
 			if (latest != "" && !done_l) print "**Latest Update:** " latest
 		}
 	' "$file" >"$tmp" || { rm -f "$tmp"; return 1; }
+	seal_file "$tmp" || { rm -f "$tmp"; return 1; }
 	mv -f "$tmp" "$file" || { rm -f "$tmp"; return 1; }
 }
 
@@ -3921,6 +3969,7 @@ insert_section_body() {
 		}
 	' "$file" >"$tmp" || { rm -f "$tmp"; return 1; }
 	crash_point_pause
+	seal_file "$tmp" || { rm -f "$tmp"; return 1; }
 	mv -f "$tmp" "$file" || { rm -f "$tmp"; return 1; }
 }
 
@@ -4002,6 +4051,7 @@ replace_section_body() {
 		}
 	' "$file" >"$tmp" || { rm -f "$tmp"; return 1; }
 	crash_point_pause
+	seal_file "$tmp" || { rm -f "$tmp"; return 1; }
 	mv -f "$tmp" "$file" || { rm -f "$tmp"; return 1; }
 }
 
@@ -4306,7 +4356,10 @@ EOF
 	# concurrent new can never clobber this file; on a same-minute name
 	# collision, retry with an incremented numeric suffix. The suffix
 	# rides after the ID-stamp-slug body, so it varies file names, never
-	# assigned IDs.
+	# assigned IDs. The seal lands after the create rather than around
+	# it: a writer killed in between leaves a complete but writable task
+	# file, which the render this verb runs next re-seals (staging the
+	# create through a temp would change the noclobber retry semantics).
 	local slug; slug="$(slugify "$name")"
 	local n=1 candidate file
 	while :; do
@@ -4314,6 +4367,7 @@ EOF
 		else candidate="$tasks_dir/$CURRENT_DIR/$id-$stamp-$slug-$n.md"; fi
 		if (set -o noclobber; printf '%s\n' "$body" >"$candidate") 2>/dev/null; then
 			file="$candidate"
+			seal_file "$file" || { rm -f -- "$file"; die "new: cannot seal the created task file to mode $SEALED_FILE_MODE: $file"; }
 			break
 		fi
 		[[ -e "$candidate" ]] || die "new: cannot create task file $candidate (check permissions)"

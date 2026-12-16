@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=2167
+EXPECTED_ASSERTIONS=2205
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -2696,6 +2696,12 @@ assert_eq "the skipped pair adds no dead-link finding" "1" "$lint_dead"
 t log --dir "$lint_dir" "$(basename "$f_lp")" "landed commit $lint_reach on the branch" >/dev/null
 lint_out="$(t lint --dir "$lint_dir" 2>&1 || true)"
 assert_not_contains "a reachable recorded commit is silent" "$lint_out" "unreachable from any branch"
+# The lint fixture's hand writes (the push-reconcile appends here and the
+# advisory-cap loop below) deliberately step outside the readonly posture:
+# the CLI created and last stamped this file, so it stands sealed at 0400,
+# and the unseal re-opens it for the section's out-of-band probes. The sed
+# probes beside them stay mode-neutral (rename-based).
+chmod u+w "$f_lp"
 printf '%s\n' 'commit deadbee99 pushed to origin' >>"$f_lp"
 lint_out="$(t lint --dir "$lint_dir" 2>&1 || true)"
 assert_contains "lint flags an unreachable recorded commit as hard" "$lint_out" \
@@ -5961,6 +5967,10 @@ doc_all_rc=0; t doctor --dir "$doc_dir" --all >/dev/null 2>&1 || doc_all_rc=1
 assert_eq "doctor --all keeps the always-exit-0 contract" "0" "$doc_all_rc"
 
 section "doctor: dashboard divergence"
+# The stray line is the divergence fixture: a hand write against the
+# CLI-rendered (sealed) dashboard, so the fixture unseals it first; the
+# render below restores the sealed mode.
+chmod u+w "$doc_dir/dashboard.md"
 printf '\nstray line\n' >>"$doc_dir/dashboard.md"
 doc_div="$(t doctor --dir "$doc_dir")"
 assert_contains "doctor reports a diverged dashboard" "$doc_div" 'DASHBOARD_DIVERGENCE dashboard.md: dashboard.md differs from the assembled board'
@@ -6775,7 +6785,9 @@ assert_contains "the JSON member rows carry project attribution, status, and unk
 	'{"set":3,"project":"beta","id":"GHOST-9","name":"beta/GHOST-9","member":"beta/GHOST-9","status":"","unknown":true}'
 assert_contains "the JSON resolved rows carry the store-root member path" "$lkg_j1" \
 	"{\"set\":1,\"project\":\"alpha\",\"id\":\"${lkg_ga1_id}\",\"name\":\"${lkg_ga1_id}: Global Alpha Set One\",\"member\":\"alpha/current/$(basename "$f_lkga1")\",\"status\":\"In Progress\",\"unknown\":false}"
-for f in "$f_lkga1" "$f_lkgb1" "$f_lkga2" "$f_lkgb2" "$f_lkga3"; do cp "$f.lkr-save" "$f"; rm -f "$f.lkr-save"; done
+# The restore cp writes the saved bodies back in place, so the sealed
+# members unseal first; the render below re-seals them.
+for f in "$f_lkga1" "$f_lkgb1" "$f_lkga2" "$f_lkgb2" "$f_lkga3"; do chmod u+w "$f"; cp "$f.lkr-save" "$f"; rm -f "$f.lkr-save"; done
 lkg_render_t >/dev/null
 lkg_p2="$(cat "$lkg_store/dashboard.md")"
 assert_eq "the parent renders byte-identical to the standing shape once no link sets exist" "$lkg_p0" "$lkg_p2"
@@ -7154,12 +7166,14 @@ for wp_round in 1 2 3 4 5 6 7 8; do
 	wpk_post="$(t show --dir "$wp_dir" "$(basename "$f_wpk")" --section "Testing Strategy")"
 	[[ "$wpk_post" == "$wpk_pre" \
 		|| "$wpk_post" == "$wpk_pre"$'\n\n'marker\ round\ $wp_round ]] || wpk_fail=$((wpk_fail + 1))
+	[[ "$(stat -c '%a' "$f_wpk")" == "400" ]] || wpk_fail=$((wpk_fail + 1))
 done
 assert_eq "killed appends provably enter the commit window and leave old-or-new state" "0" "$wpk_fail"
 find "$wp_dir/current" -name '*.md.??????' -delete
 printf 'after-crash marker\n' | t edit --dir "$wp_dir" "$(basename "$f_wpk")" --section "Testing Strategy" --append - >/dev/null
 assert_contains "a normal append lands after the crash rounds" \
 	"$(t show --dir "$wp_dir" "$(basename "$f_wpk")" --section "Testing Strategy")" "after-crash marker"
+assert_eq "the crash rounds leave the target sealed at 0400" "400" "$(stat -c '%a' "$f_wpk")"
 
 section "stuck: usage, read-only contract, and degradation notes ="
 # The detector's v1 contract pinned here: the usage names the command, the
@@ -9338,6 +9352,10 @@ read_rc=0
 read_render_t >/dev/null 2>&1 || read_rc=$?
 if ((read_rc == 0)); then ok "the baseline render --global exits 0"; else bad "the baseline render --global exits 0"; fi
 assert_eq "the read's output byte-matches a fresh render --global" "$(cat "$read_store/dashboard.md")" "$(cat "$read_root/read.out")"
+# The corruption fixture hand-writes the standing (sealed) parent: the
+# unseal is the fixture's deliberate step outside the posture, and the
+# next render re-seals.
+chmod u+w "$read_store/dashboard.md"
 printf 'CORRUPTED STANDING PARENT\n' >"$read_store/dashboard.md"
 read_rc=0
 read_dash_t >"$read_root/read.out" 2>/dev/null || read_rc=$?
@@ -9793,7 +9811,9 @@ assert_contains "a missing parent reports its finding without the re-derivation 
 assert_not_contains "the missing verdict runs no re-derivation to skip" "$(cat "$pdiv_root/earlyout.err")" "parent check skipped"
 pdiv_render_t >/dev/null
 
-# (3) the hand-edited divergent parent
+# (3) the hand-edited divergent parent (unsealed first; the render below
+# re-seals)
+chmod u+w "$pdiv_parent"
 printf '\nstray line\n' >>"$pdiv_parent"
 pdiv_out="$(pdiv_clock_t "$pdiv_store/alpha" "2026-06-15 12:00" doctor)"
 assert_contains "a hand-edited store-root parent reports the PARENT_DIVERGENCE differs finding" "$pdiv_out" 'PARENT_DIVERGENCE dashboard.md: the store-root parent differs from the current global assembly (the standing parent is as-of its last good write; tasks render --global repairs it)'
@@ -9815,6 +9835,7 @@ assert_not_contains "a doctor run on a board outside every store root reports no
 
 # (7) the symlinked-slice firing (the guard canonicalizes both sides)
 ln -s "$pdiv_store/alpha" "$pdiv_root/alpha-link"
+chmod u+w "$pdiv_parent"
 printf '\nstray line\n' >>"$pdiv_parent"
 pdiv_out="$(pdiv_clock_t "$pdiv_root/alpha-link" "2026-06-15 12:00" doctor)"
 assert_contains "a doctor run through a symlinked slice fires the parent check" "$pdiv_out" "PARENT_DIVERGENCE"
@@ -9827,7 +9848,8 @@ if ((pdiv_rc == 0)); then ok "a malformed TASKS_AGING_DAYS on the doctor keeps e
 assert_not_contains "the malformed aging env emits no parent finding" "$pdiv_cont_out" "PARENT_DIVERGENCE"
 assert_contains "the malformed aging env degrades the parent check to a stderr note" "$(cat "$pdiv_root/contain.err")" "parent check skipped"
 
-# (9) the --json record shape
+# (9) the --json record shape (unsealed first; the render below re-seals)
+chmod u+w "$pdiv_parent"
 printf '\nstray line\n' >>"$pdiv_parent"
 pdiv_json="$(pdiv_clock_t "$pdiv_store/alpha" "2026-06-15 12:00" doctor --json)"
 assert_contains "the --json problems array carries the parent record's code, file, and detail fields" "$pdiv_json" '{"code":"PARENT_DIVERGENCE","file":"dashboard.md","detail":"the store-root parent differs from the current global assembly (the standing parent is as-of its last good write; tasks render --global repairs it)"}'
@@ -10376,6 +10398,121 @@ assert_contains "frontier --json's task object carries the parsed labels array" 
 assert_contains "the rollup counts the agreement task's first token across both slices" "$lbl_json" '"label":"bug","count":3,"projects":["alpha","beta"]'
 assert_contains "the rollup counts the agreement task's unique token alone" "$lbl_json" '"label":"security","count":1,"projects":["alpha"]'
 rm -rf "$lbl_root"
+
+section "readonly posture: seal-on-create and every verb's write"
+# The store's readonly contract: every file the CLI commits lands sealed
+# at 0400 and stays sealed when the CLI's own verbs mutate it, because
+# every task-file write is a staged-temp-plus-rename that never opens the
+# standing file. Each probe pins the verb's success (the posture must
+# never cost a verb its write) and the file's mode after it.
+ro_run() { # <label> <command...>: run one CLI verb, pin its exit status
+	local label="$1"; shift
+	local rc=0
+	"$@" >/dev/null 2>&1 || rc=$?
+	assert_eq "$label" "0" "$rc"
+}
+ro_t() { env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$ro_devroot" "$TASKS_BIN" "$@"; }
+ro_clock_t() { local dir="$1" clock="$2"; shift 2; env TASKS_DIR="$dir" TASKS_TEST_CLOCK="$clock" TASKS_DEV_ROOT="$ro_devroot" "$TASKS_BIN" "$@"; }
+ro_root="$ROOT/roposture"
+ro_devroot="$ro_root/dev"
+ro_store="$ro_devroot/tasks"
+mkdir -p "$ro_store/only" "$ro_store/peer"
+ro_t init --dir "$ro_store/only" >/dev/null
+ro_t init --dir "$ro_store/peer" >/dev/null
+f_ro1="$(new_path --name "Seal Posture Fixture")"
+assert_eq "new seals the created task file at 0400" "400" "$(stat -c '%a' "$f_ro1")"
+ro_run "log succeeds against the sealed task" t log "$(basename "$f_ro1")" "seal-on-write probe"
+assert_eq "log leaves the sealed file at 0400" "400" "$(stat -c '%a' "$f_ro1")"
+ro_edit_rc=0
+printf 'sealed body\n' | t edit "$(basename "$f_ro1")" --section "Objective" --append - >/dev/null 2>&1 || ro_edit_rc=$?
+assert_eq "edit succeeds against the sealed task" "0" "$ro_edit_rc"
+assert_eq "edit leaves the sealed file at 0400" "400" "$(stat -c '%a' "$f_ro1")"
+ro_run "set succeeds against the sealed task" t set "$(basename "$f_ro1")" Priority=High
+assert_eq "set leaves the sealed file at 0400" "400" "$(stat -c '%a' "$f_ro1")"
+ro_report_rc=0
+printf 'report body\n' | t report "$(basename "$f_ro1")" --slug seal-probe --from worker --digest "sealed deposit" - >/dev/null 2>&1 || ro_report_rc=$?
+assert_eq "report succeeds against the sealed task" "0" "$ro_report_rc"
+assert_eq "report leaves the sealed file at 0400" "400" "$(stat -c '%a' "$f_ro1")"
+ro_run "claim succeeds against the sealed task" t claim "$(basename "$f_ro1")" --owner seal-probe
+assert_eq "claim leaves the sealed file at 0400" "400" "$(stat -c '%a' "$f_ro1")"
+ro_release_rc=0
+TASKS_SESSION=seal-probe t release "$(basename "$f_ro1")" --generation "$(gen_of "$f_ro1")" >/dev/null 2>&1 || ro_release_rc=$?
+assert_eq "release succeeds against the sealed task" "0" "$ro_release_rc"
+assert_eq "release leaves the sealed file at 0400" "400" "$(stat -c '%a' "$f_ro1")"
+f_ro2="$(wrapped_path ro_clock_t "$ro_store/only" "2026-06-15 09:00" new --name "Seal Link Fixture")"
+f_ro3="$(wrapped_path ro_clock_t "$ro_store/peer" "2026-06-15 09:30" new --name "Seal Link Target")"
+ro_run "link succeeds against a sealed task" ro_clock_t "$ro_store/only" "2026-06-15 10:00" link --project only "$(basename "$f_ro2")" "peer/$(id_of "$f_ro3")"
+assert_eq "link leaves the sealed file at 0400" "400" "$(stat -c '%a' "$f_ro2")"
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_ro2" "$f_ro3"
+ro_run "close --with-linked succeeds against sealed members" ro_clock_t "$ro_store/only" "2026-06-15 11:00" close --with-linked "$(basename "$f_ro2")"
+assert_eq "close leaves the first member sealed at 0400" "400" "$(stat -c '%a' "$f_ro2")"
+assert_eq "close leaves the linked member sealed at 0400" "400" "$(stat -c '%a' "$f_ro3")"
+ro_run "stamp succeeds against the sealed terminal task" ro_clock_t "$ro_store/only" "2026-06-15 11:15" stamp "$(basename "$f_ro2")"
+assert_eq "stamp leaves the sealed terminal file at 0400" "400" "$(stat -c '%a' "$f_ro2")"
+
+section "readonly posture: the render sweep migrates standing files"
+# The migration and drift-repair contract: the sweep inside every render
+# seals every current/ and archive/ task file whatever its standing mode,
+# so files left writable before the posture (the legacy corpus, a writer
+# killed between create and seal) converge on the sealed mode with no
+# content change, and an already sealed corpus renders as a mode-and-
+# content no-op. The fixtures stand at the surveyed legacy modes (0644,
+# 0664, and the 0600 the pre-posture CLI itself wrote).
+f_mig1="$(new_path --name "Migration Residue A")"; chmod 0644 "$f_mig1"
+f_mig2="$(new_path --name "Migration Residue B")"; chmod 0664 "$f_mig2"
+f_mig3="$(new_path --name "Migration Residue C")"; chmod 0600 "$f_mig3"
+mig_before="$(cat "$f_mig1" "$f_mig2" "$f_mig3")"
+t render >/dev/null
+assert_eq "the sweep seals a 0644 standing file" "400" "$(stat -c '%a' "$f_mig1")"
+assert_eq "the sweep seals a 0664 standing file" "400" "$(stat -c '%a' "$f_mig2")"
+assert_eq "the sweep seals a 0600 standing file" "400" "$(stat -c '%a' "$f_mig3")"
+assert_eq "the sweep migrates with no content change" "$mig_before" "$(cat "$f_mig1" "$f_mig2" "$f_mig3")"
+t render >/dev/null
+assert_eq "a second render over sealed files is a mode no-op" "400 400 400" "$(stat -c '%a' "$f_mig1") $(stat -c '%a' "$f_mig2") $(stat -c '%a' "$f_mig3")"
+assert_eq "a second render over sealed files is a content no-op" "$mig_before" "$(cat "$f_mig1" "$f_mig2" "$f_mig3")"
+
+section "readonly posture: dashboards seal and regenerate"
+# The derived dashboards carry the same seal (Decision D3): both render
+# paths are staged-temp-plus-rename commits, so the slice render seals
+# dashboard.md, the parent render seals the store-root dashboard.md, and
+# a verb's per-write rebuild (the cadence hook) regenerates the sealed
+# parent byte-identically to a fresh assembly.
+assert_eq "the slice render seals the board dashboard" "400" "$(stat -c '%a' "$TASKS_DIR/dashboard.md")"
+ro_t render --global >/dev/null
+assert_eq "the parent render seals the store-root dashboard" "400" "$(stat -c '%a' "$ro_store/dashboard.md")"
+assert_eq "the sweep seals each dev-root slice dashboard" "400 400" "$(stat -c '%a' "$ro_store/only/dashboard.md") $(stat -c '%a' "$ro_store/peer/dashboard.md")"
+f_ro4="$(wrapped_path ro_clock_t "$ro_store/peer" "2026-06-15 10:00" new --name "Seal Regeneration Fixture")"
+ro_run "log on a sealed slice task regenerates normally" ro_clock_t "$ro_store/peer" "2026-06-15 11:30" log "$(basename "$f_ro4")" "posture regeneration probe"
+ro_hooked="$(cat "$ro_store/dashboard.md")"
+ro_clock_t "$ro_store/peer" "2026-06-15 11:30" render --global >/dev/null
+assert_eq "the verb's hook rebuild matches a fresh parent assembly" "$ro_hooked" "$(cat "$ro_store/dashboard.md")"
+assert_eq "the rebuilt parent stands sealed at 0400" "400" "$(stat -c '%a' "$ro_store/dashboard.md")"
+
+section "readonly posture: the archive move preserves the seal"
+# cmd_archive commits a directory rename, never a content write, so a
+# sealed terminal task lands in archive/ still sealed.
+f_roarch="$(new_path --name "Archival Seal Probe")"
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$f_roarch"
+t close "$(basename "$f_roarch")" >/dev/null
+ro_run "archive succeeds against a sealed terminal task" t archive "$(basename "$f_roarch")"
+assert_eq "the sealed task lands in archive/ still at 0400" "400" "$(stat -c '%a' "$TASKS_DIR/archive/$(basename "$f_roarch")")"
+
+section "readonly posture: direct writes are denied"
+# The posture's teeth: an open-for-write path (a truncating or appending
+# shell redirect, the class every edit tool uses) is denied at the OS
+# level against a sealed task file. Permission bits do not bind root, so
+# the pins gate under the harness's EUID discipline: a root run accounts
+# them as labeled skips; a non-root run must not skip.
+ro_sealed_before="$(cat "$f_ro1")"
+if ((EUID == 0)); then
+	skip_test "a truncating redirect to a sealed task file is denied (root is immune to permission bits)"
+	skip_test "an appending redirect to a sealed task file is denied (root is immune to permission bits)"
+else
+	( >"$f_ro1" ) 2>/dev/null && bad "a truncating redirect to a sealed task file is denied" || ok "a truncating redirect to a sealed task file is denied"
+	( printf 'trespass\n' >>"$f_ro1" ) 2>/dev/null && bad "an appending redirect to a sealed task file is denied" || ok "an appending redirect to a sealed task file is denied"
+	assert_eq "the denied writes leave the sealed content untouched" "$ro_sealed_before" "$(cat "$f_ro1")"
+fi
+rm -rf "$ro_root"
 
 section "harness self-pin controls"
 
