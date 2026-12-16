@@ -680,6 +680,7 @@ readonly AWK_HEADER_FIELDS='		BEGIN {
 			if (!("Title" in HAVE) && match(line, "^# Task:" ws)) { FLD["Title"] = substr(line, RSTART + RLENGTH); HAVE["Title"] = 1 }
 			if (!("Status" in HAVE) && match(line, "^\\*\\*Status:\\*\\*" ws)) { FLD["Status"] = substr(line, RSTART + RLENGTH); HAVE["Status"] = 1 }
 			if (!("Priority" in HAVE) && match(line, "^\\*\\*Priority:\\*\\*" ws)) { FLD["Priority"] = substr(line, RSTART + RLENGTH); HAVE["Priority"] = 1 }
+			if (!("Labels" in HAVE) && match(line, "^\\*\\*Labels:\\*\\*" ws)) { FLD["Labels"] = substr(line, RSTART + RLENGTH); HAVE["Labels"] = 1 }
 			if (!("Progress" in HAVE) && match(line, "^\\*\\*Progress:\\*\\*" ws)) { FLD["Progress"] = substr(line, RSTART + RLENGTH); HAVE["Progress"] = 1 }
 			if (!("Created" in HAVE) && match(line, "^\\*\\*Created:\\*\\*" ws)) { FLD["Created"] = substr(line, RSTART + RLENGTH); HAVE["Created"] = 1 }
 			if (!("DecoCreated" in HAVE) && match(line, "^\\*Created:" ws)) { FLD["DecoCreated"] = substr(line, RSTART + RLENGTH); sub(/\*.*/, "", FLD["DecoCreated"]); HAVE["DecoCreated"] = 1 }
@@ -763,7 +764,7 @@ readonly PRIORITY_HIGH="High"
 # and the header writers insert an absent field before the first present
 # field that canonically follows it, so delete/re-insert cycles keep the
 # header order stable.
-readonly -a TEMPLATE_HEADER_FIELDS=("Created" "Status" "$STATUS_REASON_KEY" "Priority" "Progress" "Owner" "Checkpoint Gating" "Updated" "Completed" "Duration" "Latest Update")
+readonly -a TEMPLATE_HEADER_FIELDS=("Created" "Status" "$STATUS_REASON_KEY" "Priority" "Labels" "Progress" "Owner" "Checkpoint Gating" "Updated" "Completed" "Duration" "Latest Update")
 
 # Comma-separated form of TEMPLATE_HEADER_FIELDS for error messages.
 _header_fields_list() {
@@ -791,6 +792,23 @@ readonly CODE_SECTION_NOT_FOUND="SECTION_NOT_FOUND"
 readonly CODE_EVENT_CORRUPT="EVENT_CORRUPT"
 readonly CODE_USAGE="USAGE"
 diec() { local code="$1"; shift; err "$* (code: $code)"; exit 1; }
+
+# Validate the repeatable --label filter values of a read verb into the
+# lowercased token array named by <outvar>: each occurrence must be one
+# kebab-case token (case folded; matching stays exact-token, so bug
+# never matches bugfix). A violation is a usage error carrying the
+# caller's verb prefix. Runs in the caller's shell (nameref out).
+label_filter_check() { # <outvar> <verb> <values...>
+	local -n dest="$1"
+	local verb="$2" val norm
+	shift 2
+	for val in "$@"; do
+		norm="${val,,}"
+		[[ "$norm" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] \
+			|| diec "$CODE_USAGE" "$verb: --label expects a kebab-case token (lowercase letters, digits, hyphens), got: $val"
+		dest+=("$norm")
+	done
+}
 
 # The CLI clock. Test harnesses may pin it by exporting TASKS_TEST_CLOCK
 # ("YYYY-MM-DD HH:MM") together with TASKS_DIR: every derived timestamp
@@ -914,9 +932,90 @@ valid_header_key() {
 # keeps that namespace path-safe (no dots, slashes, or case drift).
 valid_slug() { [[ "$1" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; }
 
+# The label grammar's machine-enforced bounds: a label is one kebab-case
+# token (the report-slug shape), lowercased on write, comma or whitespace
+# separated on input, deduplicated preserving first occurrence, at most
+# 32 characters per token and 16 per field. The vocabulary itself is a
+# documented convention seeded in the README, never a registry.
+readonly LABEL_TOKEN_MAX_LEN=32
+readonly LABEL_TOKEN_MAX_COUNT=16
+# Set by normalize_labels on failure: the reason clause callers splice
+# into their own die message (the verb prefix is the caller's).
+labels_error=""
+
+# Normalize a Labels value to its canonical stored form: lowercase the
+# whole value, split on comma and/or whitespace runs, drop empty tokens,
+# deduplicate preserving first occurrence, and enforce the per-token
+# length and per-field count caps. Sets <outvar> to the tokens comma-
+# space separated (empty for an empty value, the caller's removal
+# contract). Any violation sets labels_error and returns non-zero
+# without touching <outvar>, so callers refuse the whole write before
+# touching the file. Runs in the caller's shell (never a command
+# substitution): the error clause must survive the call boundary.
+normalize_labels() { # <raw value> <outvar>
+	local raw="${1,,}" token canonical
+	local -n dest="$2"
+	local -a tokens=()
+	local -A seen=()
+	if [[ -n "$raw" ]]; then
+		while IFS= read -r token || [[ -n "$token" ]]; do
+			[[ -n "$token" ]] || continue
+			if ((${#token} > LABEL_TOKEN_MAX_LEN)); then
+				labels_error="token exceeds $LABEL_TOKEN_MAX_LEN characters: $token"
+				return 1
+			fi
+			if [[ ! "$token" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+				labels_error="token is outside the label grammar (kebab-case: lowercase letters and digits, hyphen-separated): $token"
+				return 1
+			fi
+			[[ -z "${seen[$token]+x}" ]] || continue
+			seen["$token"]=1
+			tokens+=("$token")
+			if ((${#tokens[@]} > LABEL_TOKEN_MAX_COUNT)); then
+				labels_error="more than $LABEL_TOKEN_MAX_COUNT labels (the cap is $LABEL_TOKEN_MAX_COUNT)"
+				return 1
+			fi
+		done < <(printf '%s' "$raw" | tr -s ' \t\r,' '\n')
+		if ((${#tokens[@]} == 0)); then
+			labels_error="no label tokens in the value (labels are kebab-case tokens: lowercase letters and digits, hyphen-separated; comma or space separated)"
+			return 1
+		fi
+	fi
+	dest=""
+	if ((${#tokens[@]} > 0)); then
+		canonical="$(printf '%s, ' "${tokens[@]}")"
+		dest="${canonical%, }"
+	fi
+}
+
 # A stable per-session identifier for claims. Callers may override with
 # --owner or TASKS_SESSION; the pid fallback keeps distinct shells distinct.
 session_id() { printf '%s' "${TASKS_SESSION:-$(hostname -s 2>/dev/null || hostname)-$$}"; }
+
+# The row-surface tokenizer: one raw field value in, the canonical
+# token set out (lowercased, comma-or-whitespace runs split, empty
+# tokens dropped, deduplicated first-occurrence, space-joined). Every
+# consumer that needs the parsed set (the row JSON arrays, the --label
+# filters, the filter side of the agreement battery) reads through this
+# one definition, so a hand-written or set-written field parses
+# identically everywhere. Output only; runs in a command substitution.
+label_tokens_of() { # <raw field value>
+	local tok
+	local -a out=()
+	local -A seen=()
+	while IFS= read -r tok || [[ -n "$tok" ]]; do
+		[[ -n "$tok" ]] || continue
+		tok="${tok,,}"
+		[[ -z "${seen[$tok]+x}" ]] || continue
+		seen["$tok"]=1
+		out+=("$tok")
+	done < <(printf '%s' "$1" | tr -s ' \t\r,' '\n')
+	if ((${#out[@]} > 0)); then
+		local joined
+		joined="$(printf '%s ' "${out[@]}")"
+		printf '%s' "${joined% }"
+	fi
+}
 
 # Fresh hex token, CLAIM_GENERATION_CHARS long, from the OS CSPRNG. A
 # short draw would silently weaken whatever the token guards, so a draw
@@ -1203,9 +1302,15 @@ Commands:
                                        emits the schema_version 1 global_dashboard
                                        envelope (a generated stamp, a projects array
                                        of per-project index entries — each project's
-                                       name and its dashboard.md link — and the five
-                                       signals with counts and rows, every signal row
-                                       carrying its project attribution). --aging-days overrides
+                                       name and its dashboard.md link — a top-level
+                                       labels array of per-label rollup records
+                                       over the live working set (label, count,
+                                       projects; count desc then label asc), and
+                                       the five signals with counts and rows,
+                                       every signal row carrying its project
+                                       attribution). The human parent carries the
+                                       same rollup as its Labels section.
+                                       --aging-days overrides
                                        the aging threshold (flag > TASKS_AGING_DAYS
                                        env > the 14-day default; malformed values
                                        refused). --global refuses --dir and
@@ -1242,6 +1347,11 @@ Commands:
                                        opts: --status S (Triage or Ready; a test board
                                        pinning the clock seam may set deeper states)
                                        --priority P
+                                       --label TAGS (kebab-case tokens: lowercase
+                                       letters and digits, hyphen-separated; comma or
+                                       space separated input, deduplicated, stored
+                                       canonically comma-space separated; at most 32
+                                       characters per token and 16 per field)
   set [--dir DIR] [--project NAME] <taskfile> K=V...
                                        Update header field(s), refresh Updated, render.
                                        CLI-owned timeline fields (Created, Updated,
@@ -1249,7 +1359,10 @@ Commands:
                                        direct writes; closure goes through close;
                                        Owner is claim-owned (claim/release only);
                                        Priority and Progress validate against the
-                                       header contract
+                                       header contract; Labels validates against the
+                                       label grammar (kebab-case tokens, comma or
+                                       space separated, at most 32 characters and
+                                       16 labels; the empty value removes the field)
   report [--dir DIR] [--project NAME] <taskfile> --slug SLUG [--from WORKER] --digest TEXT [<file>|-]
                                        Deposit a report file under reports/ and
                                        link it from the Work Log (locked). A deposit
@@ -1307,15 +1420,19 @@ Commands:
                                        --json emits the same converged content
                                        as a schema_version 1 record. Strictly
                                        read-only.
-  list [--dir DIR] [--project NAME] [--json] [--live] [--lane NAME] [--limit N] [--offset N]
+  list [--dir DIR] [--project NAME] [--json] [--live] [--lane NAME] [--label TOKEN] [--limit N] [--offset N]
                                        Read-only board listing in dashboard lane
                                        order. --json emits the schema_version 1
-                                       payload (logical fields, owner and claim
-                                       restrictions included); --live selects the
+                                       payload (logical fields, the parsed labels
+                                       array, owner and claim restrictions
+                                       included); --live selects the
                                        live working set (non-archived, Status
                                        neither Completed nor Cancelled, the
                                        doctor/frontier/stuck predicate); --lane
-                                       filters one lane; --limit/--offset page
+                                       filters one lane; --label filters to rows
+                                       carrying any of the repeated labels
+                                       (exact-token, case-insensitive, OR across
+                                       repeats) in both output modes; --limit/--offset page
                                        the sorted set.
   reports [--dir DIR] [--project NAME] <taskfile> [--json] [--include-body] [--limit N] [--offset N]
                                        Read-only report index for one task with
@@ -1354,7 +1471,7 @@ Commands:
                                        findings grandfathered away under a GRANDFATHERED
                                        marker with their own count; always exits 0 (lint
                                        enforces).
-  frontier [--dir DIR] [--project NAME] [--json]
+  frontier [--dir DIR] [--project NAME] [--json] [--label TOKEN]
                                        Read-only dependency-ready frontier and graph over the
                                        shared dependency-token scan: a live Ready task whose
                                        resolvable dependencies are all terminal is Runnable
@@ -1371,7 +1488,11 @@ Commands:
                                        additive linked array in the payload without gating
                                        Runnable (links gate closure, not starting; an
                                        unresolvable token reports resolved:false); the
-                                       edges array stays dependency-only. The human view
+                                       edges array stays dependency-only. Every task
+                                       object carries the parsed labels array, and
+                                       --label filters the rows to tasks carrying any
+                                       repeated label (exact-token, case-insensitive,
+                                       OR across repeats) in both modes. The human view
                                        lists the runnable and open rows; --json emits the
                                        schema_version 1 payload (tasks plus the from->to
                                        dep edges).
@@ -2439,7 +2560,10 @@ global_enrich_scan() { # <tasks_dir> <files...>
 			claim = ""
 			while ((getline cl < (file ".claim")) > 0) { claim = trimws(cl); break }
 			close(file ".claim")
-			print "F" sep rel sep trimws(FLD["Status"]) sep arch sep trimws(FLD["Updated"]) sep created sep priority sep reason sep name sep title sep progress sep completed sep duration sep owner sep claim
+			# Field 16 carries the raw Labels string for the labels rollup;
+			# every other consumer indexes positionally from the front, so
+			# the append is inert to them.
+			print "F" sep rel sep trimws(FLD["Status"]) sep arch sep trimws(FLD["Updated"]) sep created sep priority sep reason sep name sep title sep progress sep completed sep duration sep owner sep claim sep trimws(FLD["Labels"])
 		}
 	' "${@/#/$tasks_dir/}"
 }
@@ -2727,6 +2851,55 @@ global_link_sets() { # <link-all-file> <spec-file>
 	return 0
 }
 
+# The labels rollup for the store-root parent: one pass over the
+# per-slice enrich files named in the spec, selecting the live working
+# set (the same predicate the Aging signal and the frontier apply: a
+# non-archived record whose Status is neither Completed nor Cancelled),
+# splitting each record's raw Labels string on comma-or-whitespace runs
+# (lowercased, empty tokens dropped, deduplicated per record so a
+# hand-written repeated token counts once — the same parse rule the row
+# surfaces apply), and emitting one "label SEP count SEP space-joined
+# project list" record per distinct label. The caller sorts the stream
+# count desc then label asc, and both composers read the same sorted
+# file, so the human and JSON forms cannot drift.
+global_labels_rollup() { # <spec-file> (the rollup stream on stdout)
+	AWK_SPEC="$1" \
+		AWK_COMPLETED="$STATUS_COMPLETED" AWK_CANCELLED="$STATUS_CANCELLED" \
+		awk '
+		BEGIN {
+			sep = "\034"
+			ns = 0
+			while ((getline line < ENVIRON["AWK_SPEC"]) > 0) {
+				ns++
+				split(line, sf, "\t")
+				sl[ns] = sf[1]
+				ef[ns] = sf[3]
+			}
+			close(ENVIRON["AWK_SPEC"])
+			for (si = 1; si <= ns; si++) {
+				while ((getline line < ef[si]) > 0) {
+					split(line, rf, sep)
+					if (rf[1] != "F") continue
+					if (rf[4] + 0 != 0) continue
+					if (rf[3] == ENVIRON["AWK_COMPLETED"] || rf[3] == ENVIRON["AWK_CANCELLED"]) continue
+					seen = ""
+					n = split(rf[16], toks, /[ \t\r,]+/)
+					for (ti = 1; ti <= n; ti++) {
+						tok = tolower(toks[ti])
+						if (tok == "") continue
+						if (index(" " seen " ", " " tok " ") != 0) continue
+						seen = seen " " tok
+						cnt[tok]++
+						if (index(" " prj[tok] " ", " " sl[si] " ") == 0) prj[tok] = prj[tok] (prj[tok] == "" ? "" : " ") sl[si]
+					}
+				}
+				close(ef[si])
+			}
+			for (tok in cnt) print tok sep cnt[tok] sep prj[tok]
+		}
+		' /dev/null
+}
+
 # Compose the parent document: the title and provenance note, the
 # summary header (the five signal counts, each linking its view anchor,
 # plus the per-project index — each project's name linking its own
@@ -2742,12 +2915,15 @@ global_link_sets() { # <link-all-file> <spec-file>
 # The pending-link-set stream renders twice under one nonzero condition:
 # the reserved Summary row and the Pending link sets view (the parent's
 # sixth task view, after Unowned debris); with an empty stream both stay
-# out and the document is byte-identical to the standing shape.
-global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> <stalled-sorted> <debris-sorted> <sets-file> <outfile>
+# out and the document is byte-identical to the standing shape. The
+# sorted labels-rollup stream renders as the Labels section, the last
+# view before the footer (an empty stream still renders the table, so
+# a store with no live labels shows the section with zero rows).
+global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> <stalled-sorted> <debris-sorted> <sets-file> <labels-rollup> <outfile>
 	AWK_SPEC="$1" AWK_SUBSETS="$2" AWK_AGING_IN="$3" AWK_BLOCKED_IN="$4" \
 		AWK_STALLED_IN="$5" AWK_DEBRIS_IN="$6" \
-		AWK_SETS_IN="$7" \
-		AWK_OUT="$8" \
+		AWK_SETS_IN="$7" AWK_LABELS_IN="$8" \
+		AWK_OUT="$9" \
 		AWK_NA="$NA" \
 		AWK_DASH="$DASHBOARD_NAME" \
 		AWK_TH_HIGH="$(lane_table_header 1)" \
@@ -2843,6 +3019,12 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 				}
 			}
 			close(ENVIRON["AWK_SETS_IN"])
+			while ((getline line < ENVIRON["AWK_LABELS_IN"]) > 0) {
+				split(line, lf, sep)
+				l_n++
+				labels_out = labels_out "| " lf[1] " | " lf[2] " | " lf[3] " |\n"
+			}
+			close(ENVIRON["AWK_LABELS_IN"])
 			pending_link_sets = pl_sets
 			out = ENVIRON["AWK_OUT"]
 			printf "%s", "# Global Task Dashboard\n\n" > out
@@ -2879,6 +3061,9 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 				printf "%s", "| Set | Project | Member | Status |\n|-----|---------|--------|--------|\n" > out
 				printf "%s", pl_out > out
 			}
+			printf "%s", "\n## Labels\n\n" > out
+			printf "%s", "| Label | Count | Projects |\n|-------|-------|----------|\n" > out
+			printf "%s", labels_out > out
 			printf "\n---\n\n*Last updated: %s*\n", (newest == "" ? na : newest) > out
 		}
 	' /dev/null
@@ -2907,11 +3092,14 @@ global_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> 
 # The pending_link_sets signal member joins under the same nonzero
 # condition the human Summary row and view render under (count plus one
 # member row per set member), so the two envelopes' conditions stay
-# identical and either landing order composes.
-global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> <stalled-sorted> <debris-sorted> <sets-file> <outfile> <generated-stamp>
+# identical and either landing order composes. The top-level labels
+# array beside the projects array carries the same sorted rollup
+# records the human Labels section renders, outside the signals object
+# (an organizational axis, not an attention signal).
+global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sorted> <stalled-sorted> <debris-sorted> <sets-file> <labels-rollup> <outfile> <generated-stamp>
 	AWK_SPEC="$1" AWK_SUBSETS="$2" AWK_AGING_IN="$3" AWK_BLOCKED_IN="$4" \
 		AWK_STALLED_IN="$5" AWK_DEBRIS_IN="$6" \
-		AWK_SETS_IN="$7" AWK_OUT="$8" AWK_GENERATED="$9" AWK_SCHEMA_VERSION="$SCHEMA_VERSION" \
+		AWK_SETS_IN="$7" AWK_LABELS_IN="$8" AWK_OUT="$9" AWK_GENERATED="${10}" AWK_SCHEMA_VERSION="$SCHEMA_VERSION" \
 		AWK_NA="$NA" AWK_DEFAULT_PRIORITY="$DEFAULT_PRIORITY" \
 		AWK_CURRENT_DIR="$CURRENT_DIR" AWK_ARCHIVE_DIR="$ARCHIVE_DIR" \
 		AWK_DASH="$DASHBOARD_NAME" \
@@ -2982,6 +3170,17 @@ global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sor
 			out = ENVIRON["AWK_OUT"]
 			proj_json = ""
 			for (si = 1; si <= ns; si++) proj_json = proj_json (si == 1 ? "" : ",") proj_json_entry(sn[si])
+			labels_json = ""; first_l = 1
+			while ((getline line < ENVIRON["AWK_LABELS_IN"]) > 0) {
+				split(line, lf, sep)
+				np = split(lf[3], pj, " ")
+				pp = ""
+				for (pi = 1; pi <= np; pi++) pp = pp ((pi > 1) ? "," : "") jq(pj[pi])
+				lj = "{\"label\":" jq(lf[1]) ",\"count\":" (lf[2] + 0) ",\"projects\":[" pp "]}"
+				labels_json = labels_json (first_l ? "" : ",") lj
+				first_l = 0
+			}
+			close(ENVIRON["AWK_LABELS_IN"])
 			h_all = ""; h_n = 0; b_n = 0
 			while ((getline line < ENVIRON["AWK_SUBSETS"]) > 0) {
 				split(line, tf, sep)
@@ -3012,7 +3211,7 @@ global_json_compose() { # <spec-file> <subsets-file> <aging-sorted> <blocked-sor
 				a_n++
 			}
 			close(ENVIRON["AWK_AGING_IN"])
-			printf "%s", "{\"schema_version\":" schema ",\"type\":\"global_dashboard\",\"generated\":" jq(ENVIRON["AWK_GENERATED"]) ",\"projects\":[" proj_json "],\"signals\":{" > out
+			printf "%s", "{\"schema_version\":" schema ",\"type\":\"global_dashboard\",\"generated\":" jq(ENVIRON["AWK_GENERATED"]) ",\"projects\":[" proj_json "],\"labels\":[" labels_json "],\"signals\":{" > out
 			printf "%s", "\"high_priority_not_started\":{\"count\":" h_n ",\"rows\":[" h_all "]}," > out
 			printf "%s", "\"blocked\":{\"count\":" b_n ",\"rows\":[" b_all "]}," > out
 			s_all = ""; first_s = 1; s_n = 0
@@ -3196,7 +3395,7 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice] [aging-days]
 		debris_t+=("$debris_file")
 		link_t+=("$link_file")
 	done
-	local spec_t subsets_t aging_t blocked_t stalled_t debris_all_t stall_raw_t link_all_t sets_t
+	local spec_t subsets_t aging_t blocked_t stalled_t debris_all_t stall_raw_t link_all_t sets_t labels_t
 	spec_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 	subsets_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 	aging_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
@@ -3206,7 +3405,8 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice] [aging-days]
 	stall_raw_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 	link_all_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
 	sets_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
-	local -a temps=("$out" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$stall_raw_t" "$link_all_t" "$sets_t")
+	labels_t="$(mktemp "${TMPDIR:-/tmp}/tasks-glob.XXXXXX")" || return 1
+	local -a temps=("$out" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$stall_raw_t" "$link_all_t" "$sets_t" "$labels_t")
 	temps+=("${rows_t[@]+${rows_t[@]}}" "${enrich_t[@]+${enrich_t[@]}}" "${stall_t[@]+${stall_t[@]}}" "${debris_t[@]+${debris_t[@]}}" "${link_t[@]+${link_t[@]}}")
 	if [[ -n "$json_out" ]]; then temps+=("$json_out"); fi
 	arm_tmp_cleanup_trap "${temps[@]}"
@@ -3296,16 +3496,22 @@ assemble_global_dashboard() { # <store_root> <outfile> [held-slice] [aging-days]
 	if ((${#slices[@]} > 0)); then cat "${link_t[@]}" >"$link_all_t"; fi
 	LC_ALL=C sort -o "$link_all_t" "$link_all_t" || return 1
 	global_link_sets "$link_all_t" "$spec_t" >"$sets_t" || return 1
+	# The labels rollup: one pass over the per-slice enrich files after
+	# every job's snapshot has landed, sorted count desc then label asc,
+	# and the one intermediate both composers read (the human Labels
+	# section and the JSON labels array cannot drift).
+	global_labels_rollup "$spec_t" >"$labels_t" || return 1
+	LC_ALL=C sort -t$'\034' -k2,2nr -k1,1 -o "$labels_t" "$labels_t" || return 1
 	# The JSON mode swaps the composer: the envelope reads the same
 	# intermediates (spec, tagged subsets, sorted aging and Blocked
 	# candidates) the human document does, so the two forms can never
 	# drift on selection or order; the human outfile stays untouched.
 	if [[ -n "$json_out" ]]; then
-		global_json_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$sets_t" "$json_out" "$(now)" || return 1
+		global_json_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$sets_t" "$labels_t" "$json_out" "$(now)" || return 1
 	else
-		global_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$sets_t" "$out" || return 1
+		global_compose "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$sets_t" "$labels_t" "$out" || return 1
 	fi
-	rm -f -- "${rows_t[@]+${rows_t[@]}}" "${enrich_t[@]+${enrich_t[@]}}" "${stall_t[@]+${stall_t[@]}}" "${debris_t[@]+${debris_t[@]}}" "${link_t[@]+${link_t[@]}}" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$stall_raw_t" "$link_all_t" "$sets_t"
+	rm -f -- "${rows_t[@]+${rows_t[@]}}" "${enrich_t[@]+${enrich_t[@]}}" "${stall_t[@]+${stall_t[@]}}" "${debris_t[@]+${debris_t[@]}}" "${link_t[@]+${link_t[@]}}" "$spec_t" "$subsets_t" "$aging_t" "$blocked_t" "$stalled_t" "$debris_all_t" "$stall_raw_t" "$link_all_t" "$sets_t" "$labels_t"
 }
 
 # The write path behind `tasks render --global`: validate the store,
@@ -3977,7 +4183,7 @@ cmd_projects() {
 }
 
 cmd_new() {
-	local name="" status="$DEFAULT_STATUS" priority="$DEFAULT_PRIORITY" dir="" project=""
+	local name="" status="$DEFAULT_STATUS" priority="$DEFAULT_PRIORITY" dir="" project="" labels=""
 	while (($#)); do
 		case "$1" in
 			--id|--id=*) die "new: --id is removed: the task ID is assigned from the project; pass --project/--dir and --name, and the assigned ID is printed" ;;
@@ -3988,6 +4194,8 @@ cmd_new() {
 			--status=*) status="${1#*=}"; shift ;;
 			--priority) [[ $# -ge 2 && "$2" != --* ]] || die "new: --priority requires a value"; priority="$2"; shift 2 ;;
 			--priority=*) priority="${1#*=}"; shift ;;
+			--label) [[ $# -ge 2 && "$2" != --* ]] || die "new: --label requires a value"; labels="$2"; shift 2 ;;
+			--label=*) labels="${1#*=}"; shift ;;
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "new: --dir requires a value"; dir="$2"; shift 2 ;;
 			--dir=*) dir="${1#*=}"; shift ;;
 			--project) [[ $# -ge 2 && "$2" != --* ]] || die "new: --project requires a value"; project="$2"; shift 2 ;;
@@ -4014,6 +4222,12 @@ cmd_new() {
 		esac
 	fi
 	valid_priority "$priority" || die "new: unknown priority: $priority (valid: $PRIORITY_VALUES)"
+	local labels_value="" labels_line=""
+	if [[ -n "$labels" ]]; then
+		labels_error=""
+		normalize_labels "$labels" labels_value || die "new: --label: $labels_error"
+		labels_line="**Labels:** $labels_value"$'\n'
+	fi
 
 	local tasks_dir; project_board_pin "$project" "$dir" new; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
@@ -4058,7 +4272,7 @@ cmd_new() {
 **Created:** $ts
 **Status:** $status
 **Priority:** $priority
-**Progress:** 0%
+${labels_line}**Progress:** 0%
 **Owner:**
 **Updated:** $ts
 **Latest Update:** [$ts] Task created ([detail](#execution-log))
@@ -4132,7 +4346,7 @@ cmd_set() {
 	# Status cannot leave a half-applied update behind. The Status/Status
 	# Reason coupling needs the file's current header, so it is enforced
 	# under the board lock below, still ahead of the first write.
-	local pair key value i new_status status_reason_value status_reason_given
+	local pair key value i new_status status_reason_value status_reason_given labels_canonical
 	new_status=""
 	status_reason_value=""
 	status_reason_given=0
@@ -4188,6 +4402,18 @@ cmd_set() {
 			# 0* tolerates leading zeros (007% is 7, 0100% is 100).
 			[[ "$value" =~ ^0*([0-9]{1,2}|100)%$ ]] \
 				|| die "set: Progress must be 0-100 inclusive, got: $value (e.g. 45%)"
+		elif [[ "$key" == "Labels" ]]; then
+			# Replace semantics like every other field: the whole token set is
+			# restated per call, the empty value removes the field (riding the
+			# shared set_header_field deletion below). The pair rewrites to the
+			# canonical form here so the write loop lands the normalized line;
+			# a violation refuses the whole call before any write, the same
+			# validate-before-write discipline the Status and Progress branches
+			# follow.
+			labels_error=""
+			normalize_labels "$value" labels_canonical \
+				|| die "set: Labels: $labels_error"
+			args[$i]="Labels=$labels_canonical"
 		elif [[ "$key" == "$STATUS_REASON_KEY" ]]; then
 			status_reason_value="$value"
 			status_reason_given=1
@@ -6125,6 +6351,9 @@ lint_scan_files() { # tasks_dir files...
 			shapexp["Duration"] = "N/A or d/h/m segments like 2h 15m, or absent"
 			shapere["Progress"] = progre
 			shapexp["Progress"] = "<n>% or absent"
+			labelsre = "[a-z0-9]+(-[a-z0-9]+)*"
+			shapere["Labels"] = "^" labelsre "(([ ]*,[ ]*|[ ]+)" labelsre ")*$"
+			shapexp["Labels"] = "kebab-case tokens (lowercase letters and digits, hyphen-separated), comma or space separated, or absent"
 		}
 		function scan_links(line, rel, ln,    rest, off, before, nb, target) {
 			if (line ~ /[Dd]ead [Ll]ink/) return
@@ -6225,7 +6454,7 @@ lint_scan_files() { # tasks_dir files...
 			for (k in have_sec) delete have_sec[k]
 			status = ""; owner = ""; reason = ""
 			have_status = 0; have_created = 0; have_updated = 0; have_completed = 0
-			have_lu = 0; have_dur = 0; have_prog = 0; have_owner = 0; have_reason = 0
+			have_lu = 0; have_dur = 0; have_prog = 0; have_owner = 0; have_reason = 0; have_labels = 0
 			checked = 0; unchecked = 0; superseded = 0
 			verified = 0; refuted = 0; unverifiable = 0; unexcepted = 0
 			inhdr = 1; INSC = 0; SECNAME = ""; fence = 0; fnr = 0
@@ -6258,6 +6487,19 @@ lint_scan_files() { # tasks_dir files...
 					} else if (!have_prog && match(line, /^\*\*Progress:\*\*[ \t]*/)) {
 						have_prog = 1
 						field_check(rel, "Progress", substr(line, RSTART + RLENGTH))
+					} else if (!have_labels && match(line, /^\*\*Labels:\*\*[ \t]*/)) {
+						have_labels = 1
+						lval = substr(line, RSTART + RLENGTH)
+						field_check(rel, "Labels", lval)
+						# The B record feeds the frontier row labels: the stored
+						# string with trailing whitespace trimmed and tabs folded to
+						# spaces, so the single-tab record framing survives and the
+						# consumer tokenizer that splits on comma-or-whitespace runs
+						# reads the same token set either way.
+						lb = lval
+						gsub(/[ \t\r]+$/, "", lb)
+						gsub(/\t/, " ", lb)
+						print "B" sep rel sep lb
 					} else if (!have_owner && match(line, /^\*\*Owner:\*\*[ \t]*/)) {
 						owner = substr(line, RSTART + RLENGTH)
 						gsub(/[ \t\r]+$/, "", owner)
@@ -7353,6 +7595,7 @@ cmd_doctor() {
 # render, no header bump.
 cmd_frontier() {
 	local dir="" project="" json=0
+	local -a label_filter=()
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "frontier: --dir requires a value"; dir="$2"; shift 2 ;;
@@ -7360,9 +7603,13 @@ cmd_frontier() {
 			--project) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "frontier: --project requires a value"; project="$2"; shift 2 ;;
 			--project=*) project="${1#*=}"; shift ;;
 			--json) json=1; shift ;;
+			--label) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "frontier: --label requires a value"; label_filter+=("$2"); shift 2 ;;
+			--label=*) label_filter+=("${1#*=}"); shift ;;
 			*) diec "$CODE_USAGE" "frontier: unknown argument: $1" ;;
 		esac
 	done
+	local -a label_norm=()
+	label_filter_check label_norm frontier "${label_filter[@]+${label_filter[@]}}"
 
 	local tasks_dir; project_board_pin "$project" "$dir" frontier; resolve_tasks_dir "${PROJECT_PIN_DIR:-$dir}"; tasks_dir="$RESOLVED_TASKS_DIR"
 	require_tasks_dir "$tasks_dir"
@@ -7378,8 +7625,8 @@ cmd_frontier() {
 	local -a sorted_files=()
 	mapfile -t sorted_files < <(printf '%s\n' "${files[@]}" | LC_ALL=C sort)
 
-	# ---- pass 1: shared lint scan (status, archive bit)
-	local -A status_of arch_of
+	# ---- pass 1: shared lint scan (status, archive bit, labels)
+	local -A status_of arch_of labels_of
 	local -a scan_recs=()
 	local rec tag rel a b c
 	mapfile -t scan_recs < <(lint_scan_files "$tasks_dir" "${files[@]}")
@@ -7387,6 +7634,7 @@ cmd_frontier() {
 		IFS=$'\t' read -r tag rel a b c <<<"$rec"
 		case "$tag" in
 			S) status_of["$rel"]="$a"; arch_of["$rel"]="$b" ;;
+			B) labels_of["$rel"]="$a" ;;
 		esac
 	done
 
@@ -7482,8 +7730,26 @@ cmd_frontier() {
 
 	# ---- pass 4: runnable derivation, lane mapping, rows
 	local -a task_objs=() human_run=() human_open=() wparts uparts
-	local st arch lane run notes wj uj runnable_count=0 done_count=0 obj w u tasks_json="" ejson="" hr ea eb cycle_flagged
+	local st arch lane run notes wj uj runnable_count=0 done_count=0 shown_count=0 obj w u tasks_json="" ejson="" hr ea eb cycle_flagged
+	local lbl_tok lbl_want lbl_match lbl_arr
 	for rel in "${sorted_files[@]}"; do
+		# The --label OR filter: a task survives when it carries any of the
+		# requested labels (exact-token, case folded). The filter drops the
+		# whole row before any counting, so the runnable and total counts
+		# describe the filtered set, and the no-match result prints the
+		# existing empty forms in both output modes.
+		lbl_match=0
+		if ((${#label_norm[@]} == 0)); then
+			lbl_match=1
+		else
+			for lbl_tok in $(label_tokens_of "${labels_of[$rel]:-}"); do
+				for lbl_want in "${label_norm[@]}"; do
+					[[ "$lbl_tok" == "$lbl_want" ]] && lbl_match=1
+				done
+			done
+		fi
+		((lbl_match == 1)) || continue
+		shown_count=$((shown_count + 1))
 		st="${status_of[$rel]:-}"
 		arch="${arch_of[$rel]:-0}"
 		own="$(task_id_of_basename "${rel##*/}")"
@@ -7539,6 +7805,11 @@ cmd_frontier() {
 		obj+=",\"waiting_on\":[$(IFS=,; printf '%s' "${wparts[*]:-}")]"
 		obj+=",\"unknown_deps\":[$(IFS=,; printf '%s' "${uparts[*]:-}")]"
 		obj+=",\"linked\":[${linked_json_of[$rel]:-}]"
+		lbl_arr=""
+		for lbl_tok in $(label_tokens_of "${labels_of[$rel]:-}"); do
+			lbl_arr+="${lbl_arr:+,}$(jqstr_bash "$lbl_tok")"
+		done
+		obj+=",\"labels\":[$lbl_arr]"
 		task_objs+=("$obj}")
 	done
 
@@ -7552,12 +7823,12 @@ cmd_frontier() {
 		for obj in "${task_objs[@]}"; do tasks_json+="$obj,"; done
 		tasks_json="${tasks_json%,}"
 		printf '{"schema_version":%d,"type":"frontier","runnable":%d,"total":%d,"tasks":[%s],"edges":%s}\n' \
-			"$SCHEMA_VERSION" "$runnable_count" "${#sorted_files[@]}" "$tasks_json" "$ejson"
+			"$SCHEMA_VERSION" "$runnable_count" "$shown_count" "$tasks_json" "$ejson"
 	else
 		for hr in "${human_run[@]+${human_run[@]}}"; do printf '%s\n' "$hr"; done
 		for hr in "${human_open[@]+${human_open[@]}}"; do printf '%s\n' "$hr"; done
 		printf 'frontier: %d runnable of %d task(s), %d done, %d edge(s)\n' \
-			"$runnable_count" "${#sorted_files[@]}" "$done_count" "${#sorted_edges[@]}"
+			"$runnable_count" "$shown_count" "$done_count" "${#sorted_edges[@]}"
 	fi
 }
 
@@ -9738,6 +10009,7 @@ cmd_show() {
 # (limit 0 and offset 0 mean unbounded). Strictly read-only.
 cmd_list() {
 	local dir="" project="" json=0 live=0 lane="" limit=0 offset=0 args=()
+	local -a label_filter=()
 	while (($#)); do
 		case "$1" in
 			--dir) [[ $# -ge 2 && "$2" != --* ]] || die "list: --dir requires a value"; dir="$2"; shift 2 ;;
@@ -9752,10 +10024,14 @@ cmd_list() {
 			--limit=*) limit="${1#*=}"; shift ;;
 			--offset) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "list: --offset requires a value"; offset="$2"; shift 2 ;;
 			--offset=*) offset="${1#*=}"; shift ;;
+			--label) [[ $# -ge 2 && "$2" != --* ]] || diec "$CODE_USAGE" "list: --label requires a value"; label_filter+=("$2"); shift 2 ;;
+			--label=*) label_filter+=("${1#*=}"); shift ;;
 			*) args+=("$1"); shift ;;
 		esac
 	done
-	((${#args[@]} == 0)) || diec "$CODE_USAGE" "list: usage: tasks list [--json] [--live] [--lane NAME] [--limit N] [--offset N]"
+	((${#args[@]} == 0)) || diec "$CODE_USAGE" "list: usage: tasks list [--json] [--live] [--lane NAME] [--label TOKEN] [--limit N] [--offset N]"
+	local -a label_norm=()
+	label_filter_check label_norm list "${label_filter[@]+${label_filter[@]}}"
 	[[ "$limit" =~ ^[0-9]+$ ]] || diec "$CODE_USAGE" "list: --limit expects a non-negative integer, got: $limit"
 	[[ "$offset" =~ ^[0-9]+$ ]] || diec "$CODE_USAGE" "list: --offset expects a non-negative integer, got: $offset"
 	local -A lane_ord=([Triage]=1 [Ready]=2 ["In Progress"]=3 ["Blocked/Cancelled"]=4 [Completed]=5 [Archive]=6)
@@ -9784,10 +10060,36 @@ cmd_list() {
 		AWK_READY="$STATUS_READY" AWK_IN_PROGRESS="$STATUS_IN_PROGRESS" \
 		AWK_BLOCKED="$STATUS_BLOCKED" AWK_CANCELLED="$STATUS_CANCELLED" \
 		AWK_COMPLETED="$STATUS_COMPLETED" \
-		AWK_LIVE="$live" AWK_LIST_JSON="$json" AWK_SCHEMA_VERSION="$SCHEMA_VERSION" \
+	AWK_LIVE="$live" AWK_LIST_JSON="$json" AWK_SCHEMA_VERSION="$SCHEMA_VERSION" \
+		AWK_LABELS="${label_norm[*]:-}" \
 		awk "$AWK_ROW_HELPERS$AWK_HEADER_FIELDS$AWK_JSON_ESCAPE"'
 			function trimws(s) { sub(/[ \t\r]+$/, "", s); return s }
-			function emit_row(rel, fb, subdir, ord, lane, sortkey,    nb, id, status, created, claim, sc, obj) {
+			# The parsed token set of one raw Labels field: lowercased,
+			# split on comma-or-whitespace runs, empty tokens dropped,
+			# deduplicated first-occurrence, space-joined. The same rule the
+			# bash label_tokens_of reader applies, so a hand-maintained field
+			# and a set-written field parse identically on every surface.
+			function labels_norm(s,    arr, i, n, out) {
+				out = ""
+				n = split(tolower(s), arr, /[ \t\r,]+/)
+				for (i = 1; i <= n; i++)
+					if (arr[i] != "" && index(" " out " ", " " arr[i] " ") == 0)
+						out = out (out == "" ? "" : " ") arr[i]
+				return out
+			}
+			# The OR filter: the row matches when it carries any requested
+			# label; an empty request matches everything.
+			function labels_match(    lt, arr, n, i, j) {
+				if (nwant == 0) return 1
+				lt = labels_norm(FLD["Labels"])
+				if (lt == "") return 0
+				n = split(lt, arr, " ")
+				for (i = 1; i <= n; i++)
+					for (j = 1; j <= nwant; j++)
+						if (arr[i] == want[j]) return 1
+				return 0
+			}
+			function emit_row(rel, fb, subdir, ord, lane, sortkey,    nb, id, status, created, claim, sc, obj, lt, la, n, i, lbl_arr) {
 				id = taskid(fb)
 				status = trimws(FLD["Status"])
 				created = trimws(FLD["Created"])
@@ -9809,7 +10111,11 @@ cmd_list() {
 					obj = obj ",\"completed\":" jq(trimws(FLD["Completed"]))
 					obj = obj ",\"duration\":" jq(trimws(FLD["Duration"]))
 					obj = obj ",\"owner\":" jq(trimws(FLD["Owner"]))
-					obj = obj ",\"claim_owner\":" jq(claim) "}"
+					obj = obj ",\"claim_owner\":" jq(claim)
+					lt = labels_norm(FLD["Labels"]); lbl_arr = ""
+					n = split(lt, la, " ")
+					for (i = 1; i <= n; i++) lbl_arr = lbl_arr ((i > 1) ? "," : "") jq(la[i])
+					obj = obj ",\"labels\":[" lbl_arr "]}"
 				} else {
 					obj = id "\t" lane "\t" ((status == "") ? "-" : status) "\t" rel
 				}
@@ -9829,6 +10135,7 @@ cmd_list() {
 				jmode = ENVIRON["AWK_LIST_JSON"] == "1"
 				live = ENVIRON["AWK_LIVE"] == "1"
 				schema = ENVIRON["AWK_SCHEMA_VERSION"]
+				nwant = split(ENVIRON["AWK_LABELS"], want, " ")
 				for (argi = 1; argi < ARGC; argi++) {
 					file = ARGV[argi]
 					fb = file; sub(/.*\//, "", fb)
@@ -9847,6 +10154,7 @@ cmd_list() {
 					if (created == "") created = trimws(FLD["DecoCreated"])
 					if (created == "") created = na
 					if (live && (arch || status == st_completed || status == st_cancelled)) continue
+				if (!labels_match()) continue
 					if (arch) emit_row(file, fb, subdir, 6, "Archive", (completed == "" ? undated_desc : descstamp(completed)))
 					else if (status == st_ready) emit_row(file, fb, subdir, 2, "Ready", (created == na ? undated : created))
 					else if (status == st_ip) emit_row(file, fb, subdir, 3, "In Progress", (created == na ? undated : created))

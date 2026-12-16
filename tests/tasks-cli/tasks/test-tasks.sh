@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=2106
+EXPECTED_ASSERTIONS=2167
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -6753,7 +6753,8 @@ assert_eq "the parent's section list gains the view only under the nonzero fixtu
 ## Stalled
 ## Aging
 ## Unowned debris
-## Pending link sets" "$(printf '%s\n' "$lkg_p1" | grep '^## ')"
+## Pending link sets
+## Labels" "$(printf '%s\n' "$lkg_p1" | grep '^## ')"
 lkg_sets_view="$(awk '/^## Pending link sets$/{f=1;next} f && /^## /{exit} f' "$lkg_store/dashboard.md")"
 assert_contains "the view's table header carries the four columns" "$lkg_sets_view" "| Set | Project | Member | Status |"
 assert_contains "the first set's alpha member row attributes its project and status" "$lkg_sets_view" \
@@ -6850,50 +6851,50 @@ assert_contains "frontier --json carries the schema_version 1 marker" "$fr_json"
 assert_eq "frontier --json pins the runnable and total counts" '"runnable":9,"total":25' \
 	"$(printf '%s' "$fr_json" | grep -o '"runnable":[0-9]*,"total":[0-9]*')"
 assert_contains "a live Ready task with no deps is Runnable" "$fr_json" \
-	'{"id":"FR-1","file":"current/FR-1-20260615-1200-alpha.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
+	'{"id":"FR-1","file":"current/FR-1-20260615-1200-alpha.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "a Ready task behind an open dep waits on it" "$fr_json" \
-	'{"id":"FR-2","file":"current/FR-2-20260615-1200-beta.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":false,"waiting_on":["FR-1"],"unknown_deps":[],"linked":[]}'
+	'{"id":"FR-2","file":"current/FR-2-20260615-1200-beta.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":false,"waiting_on":["FR-1"],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "an archived Completed dep satisfies the dependent" "$fr_json" \
-	'{"id":"FR-3","file":"current/FR-3-20260615-1200-gamma.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
+	'{"id":"FR-3","file":"current/FR-3-20260615-1200-gamma.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "a legacy unknown dep on Ready reports without blocking" "$fr_json" \
-	'{"id":"FR-4","file":"current/FR-4-20260615-1200-delta.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":["GHOST-9"],"linked":[]}'
+	'{"id":"FR-4","file":"current/FR-4-20260615-1200-delta.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":["GHOST-9"],"linked":[],"labels":[]}'
 assert_contains "an unknown dep on active work fails closed" "$fr_json" \
-	'{"id":"FR-5","file":"current/FR-5-20260615-1200-eps.md","status":"In Progress","lane":"In Progress","archived":false,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":["GHOST-8"],"linked":[]}'
+	'{"id":"FR-5","file":"current/FR-5-20260615-1200-eps.md","status":"In Progress","lane":"In Progress","archived":false,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":["GHOST-8"],"linked":[],"labels":[]}'
 assert_contains "an In Progress task is never Runnable" "$fr_json" \
-	'{"id":"FR-6","file":"current/FR-6-20260615-1200-zeta.md","status":"In Progress","lane":"In Progress","archived":false,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
+	'{"id":"FR-6","file":"current/FR-6-20260615-1200-zeta.md","status":"In Progress","lane":"In Progress","archived":false,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "a live-cycle member waits on its successor and carries the flag" "$fr_json" \
-	'{"id":"FRC-1","file":"current/FRC-1-20260615-1200-cycle-a.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":true,"waiting_on":["FRC-2"],"unknown_deps":[],"linked":[]}'
+	'{"id":"FRC-1","file":"current/FRC-1-20260615-1200-cycle-a.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":true,"waiting_on":["FRC-2"],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "the cycle's other member mirrors the pin" "$fr_json" \
-	'{"id":"FRC-2","file":"current/FRC-2-20260615-1200-cycle-b.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":true,"waiting_on":["FRC-1"],"unknown_deps":[],"linked":[]}'
+	'{"id":"FRC-2","file":"current/FRC-2-20260615-1200-cycle-b.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":true,"waiting_on":["FRC-1"],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "a dep on a cycle member blocks without the flag" "$fr_json" \
-	'{"id":"FR-7","file":"current/FR-7-20260615-1200-eta.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":false,"waiting_on":["FRC-1"],"unknown_deps":[],"linked":[]}'
+	'{"id":"FR-7","file":"current/FR-7-20260615-1200-eta.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":false,"waiting_on":["FRC-1"],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "a self-dep is ignored" "$fr_json" \
-	'{"id":"FR-8","file":"current/FR-8-20260615-1200-theta.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
+	'{"id":"FR-8","file":"current/FR-8-20260615-1200-theta.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_not_contains "the ignored self-dep produces no edge" "$fr_json" '"from":"FR-8"'
 assert_contains "a terminal-in-current dep satisfies the dependent" "$fr_json" \
-	'{"id":"FR-9","file":"current/FR-9-20260615-1200-iota.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
+	'{"id":"FR-9","file":"current/FR-9-20260615-1200-iota.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "a dep into an all-archived cycle resolves inertly" "$fr_json" \
-	'{"id":"FR-10","file":"current/FR-10-20260615-1200-kappa.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
+	'{"id":"FR-10","file":"current/FR-10-20260615-1200-kappa.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "a dep on a terminal cycle-flagged task satisfies" "$fr_json" \
-	'{"id":"FR-11","file":"current/FR-11-20260615-1200-lambda.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
+	'{"id":"FR-11","file":"current/FR-11-20260615-1200-lambda.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "the terminal live member of the mixed cycle stays unflagged and not runnable" "$fr_json" \
-	'{"id":"FRM-1","file":"current/FRM-1-20260615-1200-mixed-a.md","status":"Completed","lane":"Completed","archived":false,"runnable":false,"cycle":false,"waiting_on":["FRM-2"],"unknown_deps":[],"linked":[]}'
+	'{"id":"FRM-1","file":"current/FRM-1-20260615-1200-mixed-a.md","status":"Completed","lane":"Completed","archived":false,"runnable":false,"cycle":false,"waiting_on":["FRM-2"],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "cycle membership surfaces without gating Runnable" "$fr_json" \
-	'{"id":"FRM-2","file":"current/FRM-2-20260615-1200-mixed-b.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":true,"waiting_on":[],"unknown_deps":[],"linked":[]}'
+	'{"id":"FRM-2","file":"current/FRM-2-20260615-1200-mixed-b.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":true,"waiting_on":[],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "a Cancelled dep satisfies the dependent (both terminal)" "$fr_json" \
-	'{"id":"FR-12","file":"current/FR-12-20260615-1200-nu.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
+	'{"id":"FR-12","file":"current/FR-12-20260615-1200-nu.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "the Cancelled dep itself lands in the Blocked/Cancelled lane" "$fr_json" \
-	'{"id":"FRD-3","file":"current/FRD-3-20260615-0900-cancelled-dep.md","status":"Cancelled","lane":"Blocked/Cancelled","archived":false,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
+	'{"id":"FRD-3","file":"current/FRD-3-20260615-0900-cancelled-dep.md","status":"Cancelled","lane":"Blocked/Cancelled","archived":false,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "a dep on a dup-ID group requires every member terminal" "$fr_json" \
-	'{"id":"FR-13","file":"current/FR-13-20260615-1200-xi.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":false,"waiting_on":["DUP-1"],"unknown_deps":[],"linked":[]}'
+	'{"id":"FR-13","file":"current/FR-13-20260615-1200-xi.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":false,"waiting_on":["DUP-1"],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "an archived dup of a live cycle member inherits the cycle flag" "$fr_json" \
-	'{"id":"FRC-1","file":"archive/FRC-1-20260615-0945-archived-dup.md","status":"Completed","lane":"Archive","archived":true,"runnable":false,"cycle":true,"waiting_on":[],"unknown_deps":[],"linked":[]}'
+	'{"id":"FRC-1","file":"archive/FRC-1-20260615-0945-archived-dup.md","status":"Completed","lane":"Archive","archived":true,"runnable":false,"cycle":true,"waiting_on":[],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "a terminal-in-current task lands in the Completed lane" "$fr_json" \
-	'{"id":"FRD-2","file":"current/FRD-2-20260615-1200-done.md","status":"Completed","lane":"Completed","archived":false,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
+	'{"id":"FRD-2","file":"current/FRD-2-20260615-1200-done.md","status":"Completed","lane":"Completed","archived":false,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "an archived task lands in the Archive lane" "$fr_json" \
-	'{"id":"FRD-1","file":"archive/FRD-1-20260615-0900-archived-dep.md","status":"Completed","lane":"Archive","archived":true,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
+	'{"id":"FRD-1","file":"archive/FRD-1-20260615-0900-archived-dep.md","status":"Completed","lane":"Archive","archived":true,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "the all-archived cycle's members stay inert and unflagged" "$fr_json" \
-	'{"id":"ACY-1","file":"archive/ACY-1-20260601-0900-archived-cycle-a.md","status":"Completed","lane":"Archive","archived":true,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
+	'{"id":"ACY-1","file":"archive/ACY-1-20260601-0900-archived-cycle-a.md","status":"Completed","lane":"Archive","archived":true,"runnable":false,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "the graph carries the fourteen dep edges in order" "$fr_json" \
 	'"edges":[{"from":"ACY-1","to":"ACY-2"},{"from":"ACY-2","to":"ACY-1"},{"from":"FR-10","to":"ACY-1"},{"from":"FR-11","to":"FRM-1"},{"from":"FR-12","to":"FRD-3"},{"from":"FR-13","to":"DUP-1"},{"from":"FR-2","to":"FR-1"},{"from":"FR-3","to":"FRD-1"},{"from":"FR-7","to":"FRC-1"},{"from":"FR-9","to":"FRD-2"},{"from":"FRC-1","to":"FRC-2"},{"from":"FRC-2","to":"FRC-1"},{"from":"FRM-1","to":"FRM-2"},{"from":"FRM-2","to":"FRM-1"}]'
 assert_eq "tasks ride the board-tree byte order" \
@@ -7031,9 +7032,9 @@ FR_DEPS='NI-1' fr_write "$fr_noid_dir/current/notaskid.md" Ready 0%
 t render --dir "$fr_noid_dir" >/dev/null
 fr_noid_json="$(t frontier --dir "$fr_noid_dir" --json)"
 assert_contains "an ID-less file keeps waiting data without the flag" "$fr_noid_json" \
-	'{"id":"","file":"current/notaskid.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":false,"waiting_on":["NI-1"],"unknown_deps":[],"linked":[]}'
+	'{"id":"","file":"current/notaskid.md","status":"Ready","lane":"Ready","archived":false,"runnable":false,"cycle":false,"waiting_on":["NI-1"],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "the named task beside it stays plainly runnable" "$fr_noid_json" \
-	'{"id":"NI-1","file":"current/NI-1-20260615-1200-named.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[]}'
+	'{"id":"NI-1","file":"current/NI-1-20260615-1200-named.md","status":"Ready","lane":"Ready","archived":false,"runnable":true,"cycle":false,"waiting_on":[],"unknown_deps":[],"linked":[],"labels":[]}'
 assert_contains "an ID-less file's resolved dep still emits no edge" "$fr_noid_json" '"edges":[]'
 fr_noid_human="$(t frontier --dir "$fr_noid_dir")"
 assert_eq "the frontier stays rc 0 with the ID-less board's grouped human view" \
@@ -8844,12 +8845,13 @@ section "global dashboard: the amended layout (five views, project index, no sub
 # per-project subset tables are dropped, the LANE_LATEST footer and the
 # reserved pending-link-set slot preserved.
 glob_headings="$(grep '^## ' "$glob_store/dashboard.md")"
-assert_eq "the parent's only sections are the summary and the five signal views" "## Summary
+assert_eq "the parent's only sections are the summary, the five signal views, and the labels view" "## Summary
 ## High-priority not started
 ## Blocked
 ## Stalled
 ## Aging
-## Unowned debris" "$glob_headings"
+## Unowned debris
+## Labels" "$glob_headings"
 assert_not_contains "no per-project subsection survives the drop" "$glob_parent" "### "
 assert_not_contains "the In Progress fixture appears in no parent row" "$glob_parent" "${glob_al1_id}"
 assert_not_contains "the second In Progress fixture appears in no parent row" "$glob_parent" "${glob_be2_id}"
@@ -10140,6 +10142,240 @@ assert_eq "two consecutive renders of the parallel assembly stay byte-identical 
 assert_contains "the converged fresh render carries the late slice's row" "$(cat "$ps3_store/dashboard.md")" "$ps3_pz1_id"
 assert_contains "the converged fresh render carries the early slice's probe write too" "$(cat "$ps3_store/dashboard.md")" "$(id_of "$ps3_pa2")"
 rm -rf "$ps3_root"
+
+section "labels: set writes the canonical field"
+# The write channel: set restates the whole token set per call (replace
+# semantics like every other header field), the empty value removes the
+# field, and the canonical stored form is lowercased, deduplicated,
+# first-occurrence-ordered tokens joined comma-space. The field rides
+# TEMPLATE_HEADER_FIELDS, so a set on a file that never carried it
+# inserts at the canonical slot after Priority, before Progress.
+lbl_root="$ROOT/labels"
+rm -rf "$lbl_root"
+export TASKS_DIR="$lbl_root/.tasks"
+t init >/dev/null
+DASH="$TASKS_DIR/dashboard.md"
+lbl_f="$(new_path --name "Label Write Target")"
+t set "$lbl_f" Labels="Bug, SECURITY bug" >/dev/null
+assert_contains "set writes the canonical comma-space form" "$(cat "$lbl_f")" "**Labels:** bug, security"
+t set "$lbl_f" Labels="ux,  docs,ux" >/dev/null
+assert_contains "a second set replaces the whole set with dedup and order" "$(cat "$lbl_f")" "**Labels:** ux, docs"
+t set "$lbl_f" Labels= >/dev/null
+assert_not_contains "the empty value removes the field" "$(cat "$lbl_f")" "**Labels:**"
+lbl_re="$(t set "$lbl_f" Labels="performance")"
+assert_eq "the inserted field sits in the canonical slot after Priority" "5:**Priority:** Medium
+6:**Labels:** performance
+7:**Progress:** 0%" "$(grep -n '^\*\*\(Priority\|Labels\|Progress\):\*\*' "$lbl_f")"
+t set "$lbl_f" Labels= >/dev/null
+
+section "labels: the grammar refusals leave the file untouched"
+lbl_before="$(cat "$lbl_f")"
+for lbl_case in "Bug!" ",,," "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17"; do
+	if t set "$lbl_f" "Labels=$lbl_case" </dev/null >/dev/null 2>&1; then
+		bad "the grammar refuses: $lbl_case"
+	else
+		ok "the grammar refuses: $lbl_case"
+	fi
+done
+assert_eq "every refused set leaves the file byte-identical" "$lbl_before" "$(cat "$lbl_f")"
+lbl_err="$(t set "$lbl_f" "Labels=Bug!" </dev/null 2>&1 >/dev/null || true)"
+assert_contains "the refusal message names the label grammar" "$lbl_err" "kebab-case"
+
+section "labels: new --label scaffolds the field"
+lbl_new="$(new_path --name "Label Scaffolding" --label "bug docs Bug")"
+assert_contains "new --label writes the canonical field" "$(cat "$lbl_new")" "**Labels:** bug, docs"
+lbl_plain="$(new_path --name "Labelless Scaffold")"
+assert_not_contains "new without --label carries no field" "$(cat "$lbl_plain")" "**Labels:**"
+if t new --name "Bad Label" --label "no!" </dev/null >/dev/null 2>&1; then
+	bad "new --label refuses a grammar violation"
+else
+	ok "new --label refuses a grammar violation"
+fi
+
+section "labels: the shared scan reads both separator forms identically"
+# A hand-maintained space-separated field and a set-written comma-
+# separated field must read identically through the header scan: show
+# --json carries the verbatim field string, and the parsed token set is
+# the consumer-side split, so the same tokens must surface from both
+# storage spellings.
+sed -i 's|^\*\*Progress:\*\* 0%$|**Progress:** 0%\n**Labels:** security  research|' "$lbl_f"
+lbl_hand="$(t show "$lbl_f" --json)"
+assert_contains "the show header object carries the verbatim hand-written field" "$lbl_hand" '"Labels":"security  research"'
+t set "$lbl_f" Labels="security research" >/dev/null
+lbl_set="$(t show "$lbl_f" --json)"
+assert_contains "the show header object carries the canonical set form" "$lbl_set" '"Labels":"security, research"'
+
+section "labels: lint shape findings"
+# The lint rides the existing header-shape family: a malformed Labels
+# field is hard on an open task, advisory on an archived one, and a
+# canonical field reports nothing.
+sed -i 's|^\*\*Labels:\*\* security, research$|**Labels:** bug,,security|' "$lbl_f"
+lbl_lint="$(t lint 2>&1 || true)"
+assert_contains "a double-comma field is a hard header-shape finding" "$lbl_lint" "HARD current/$(basename "$lbl_f"): header Labels not CLI-shaped"
+assert_contains "the shape expectation names the token grammar" "$lbl_lint" "kebab-case tokens"
+t close "$lbl_f" --force >/dev/null
+t archive "$lbl_f" >/dev/null
+lbl_lint_closed="$(t lint 2>&1 || true)"
+assert_contains "the same shape drift is advisory on a closed file" "$lbl_lint_closed" "ADVISORY archive/$(basename "$lbl_f"): header Labels not CLI-shaped"
+
+section "labels: usage text pins the grammar"
+lbl_usage="$(t --help)"
+assert_contains "the new usage line names the label option" "$lbl_usage" "--label TAGS"
+assert_contains "the new usage names the token grammar" "$lbl_usage" "kebab-case tokens"
+assert_contains "the set usage names the label grammar bounds" "$lbl_usage" "at most 32 characters and"
+assert_contains "the set usage names the empty-value removal" "$lbl_usage" "the empty value removes the field"
+rm -rf "$lbl_root"
+export TASKS_DIR="$ROOT/.tasks"
+DASH="$TASKS_DIR/dashboard.md"
+
+section "labels: the list rows carry the parsed labels array"
+# The row-level JSON surface: task_row objects carry labels as a parsed
+# JSON array (empty when the field is absent), whatever the storage
+# spelling. The human list line stays byte-identical to the unlabeled
+# contract.
+lb2_root="$ROOT/labels-rows"
+rm -rf "$lb2_root"
+export TASKS_DIR="$lb2_root/.tasks"
+t init >/dev/null
+DASH="$TASKS_DIR/dashboard.md"
+lb2_a="$(new_path --name "Row Labeled" --label "bug, security")"
+lb2_b="$(new_path --name "Row Handwritten")"
+sed -i 's|^\*\*Progress:\*\* 0%$|**Progress:** 0%\n**Labels:** UX  research|' "$lb2_b"
+lb2_c="$(new_path --name "Row Labelless")"
+lb2_d="$(new_path --name "Row Near Token" --label bugfix)"
+lb2_list_json="$(t list --json)"
+assert_contains "a set-written row carries the parsed array" "$lb2_list_json" '"labels":["bug","security"]'
+assert_contains "a hand-written row parses to the same canonical tokens" "$lb2_list_json" '"labels":["ux","research"]'
+assert_contains "a labelless row carries the empty array" "$lb2_list_json" '"labels":[]'
+lb2_line="$(t list | grep 'row-labeled')"
+assert_eq "the human list line stays byte-identical to the four-column contract" "$(id_of "$lb2_a")	Triage	Triage	current/$(basename "$lb2_a")" "$lb2_line"
+
+section "labels: the list --label filter"
+# Repeatable, case-insensitive, exact-token OR matching, applying to
+# both output modes; a no-match result prints the existing empty forms.
+lb2_sel="$(t list --label bug)"
+assert_eq "a single label selects exactly its rows" "$(id_of "$lb2_a")	Triage	Triage	current/$(basename "$lb2_a")" "$lb2_sel"
+lb2_or="$(t list --label security --label ux)"
+assert_contains "repeated flags OR across labels (first match)" "$lb2_or" "$(basename "$lb2_a")"
+assert_contains "repeated flags OR across labels (second match)" "$lb2_or" "$(basename "$lb2_b")"
+assert_not_contains "repeated flags stay exact OR (no labelless task)" "$lb2_or" "$(basename "$lb2_c")"
+assert_contains "the filter input is case-insensitive" "$(t list --label BUG)" "$(basename "$lb2_a")"
+assert_not_contains "exact-token matching never substring-matches (bug vs bugfix)" "$(t list --label bug)" "$(basename "$lb2_d")"
+assert_contains "the complement token selects its own row" "$(t list --label ux)" "$(basename "$lb2_b")"
+lb2_none_human="$(t list --label nosuch)"
+assert_eq "a no-match filter prints the existing human empty form (nothing)" "" "$lb2_none_human"
+assert_contains "a no-match filter prints the JSON empty array" "$(t list --label nosuch --json)" '"tasks":[]'
+lb2_fjson="$(t list --label ux --json)"
+assert_contains "the filter applies to JSON output too" "$lb2_fjson" '"labels":["ux","research"]'
+assert_not_contains "the filtered JSON drops non-matching rows" "$lb2_fjson" "$(basename "$lb2_a")"
+if t list --label "no!" </dev/null >/dev/null 2>&1; then
+	bad "list refuses a non-token --label value"
+else
+	ok "list refuses a non-token --label value"
+fi
+
+section "labels: the frontier rows carry labels and the filter"
+# The frontier row surface rides lint_scan_files' B record, so its task
+# objects carry the same parsed array and the same OR filter; the
+# summary counts describe the filtered set.
+t set "$lb2_b" Status=Ready >/dev/null
+lb2_fr_json="$(t frontier --json)"
+assert_contains "a frontier task object carries the parsed labels array" "$lb2_fr_json" '"labels":["bug","security"]'
+assert_contains "a labelless frontier object carries the empty array" "$lb2_fr_json" '"labels":[]'
+lb2_fr_sel="$(t frontier --label ux)"
+assert_contains "the frontier filter selects the matching row" "$lb2_fr_sel" "$(basename "$lb2_b")"
+assert_not_contains "the frontier filter drops the other rows" "$lb2_fr_sel" "$(basename "$lb2_a")"
+assert_contains "the frontier summary describes the filtered set" "$lb2_fr_sel" "frontier: 1 runnable of 1 task(s)"
+assert_contains "a no-match frontier prints the empty summary form" "$(t frontier --label nosuch)" "frontier: 0 runnable of 0 task(s)"
+if t frontier --label "no!" </dev/null >/dev/null 2>&1; then
+	bad "frontier refuses a non-token --label value"
+else
+	ok "frontier refuses a non-token --label value"
+fi
+
+section "labels: the list and frontier usage name the flag"
+lb2_usage="$(t --help)"
+assert_contains "the list usage line names the --label flag" "$lb2_usage" "[--label TOKEN] [--limit N]"
+assert_contains "the list usage names the OR semantics" "$lb2_usage" "OR across"
+assert_contains "the frontier usage line names the --label flag" "$lb2_usage" "[--json] [--label TOKEN]"
+assert_contains "the dashboard usage names the labels rollup array" "$lb2_usage" "labels array of per-label rollup records"
+assert_contains "the dashboard usage names the human Labels section" "$lb2_usage" "Labels section"
+rm -rf "$lb2_root"
+export TASKS_DIR="$ROOT/.tasks"
+DASH="$TASKS_DIR/dashboard.md"
+
+section "labels: the global rollup over the live working set"
+# The store-root parent's per-label rollup: counts across slices over
+# the live working set (archived and terminal labeled tasks drop out),
+# ordered count desc then label asc, rendered by the standing render
+# --global parent and composed identically by the fresh read. The
+# hand-written mixed-case space-separated field parses to the same
+# tokens the set-written fields do, so the rollup groups them together.
+lbl_root="$(mktemp -d)"
+lbl_devroot="$lbl_root/dev"
+lbl_store="$lbl_devroot/tasks"
+lbl_t() { env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$lbl_devroot" "$TASKS_BIN" "$@"; }
+lbl_clock_t() { local dir="$1" clock="$2"; shift 2; env TASKS_DIR="$dir" TASKS_TEST_CLOCK="$clock" TASKS_DEV_ROOT="$lbl_devroot" "$TASKS_BIN" "$@"; }
+lbl_render_t() { env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$lbl_devroot" "$TASKS_BIN" render --global; }
+lbl_read_t() { env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$lbl_devroot" "$TASKS_BIN" dashboard --global; }
+lbl_read_json_t() { env -u TASKS_DIR TASKS_TEST_CLOCK="2026-06-15 12:00" TASKS_DEV_ROOT="$lbl_devroot" "$TASKS_BIN" dashboard --global --json; }
+mkdir -p "$lbl_store/alpha" "$lbl_store/beta"
+lbl_t init --dir "$lbl_store/alpha" >/dev/null
+lbl_t init --dir "$lbl_store/beta" >/dev/null
+lbl_a1="$(wrapped_path lbl_clock_t "$lbl_store/alpha" "2026-06-14 10:00" new --name "Rollup Bug Security" --label "bug, security")"
+lbl_a2="$(wrapped_path lbl_clock_t "$lbl_store/alpha" "2026-06-14 10:30" new --name "Rollup Bug In Progress" --status "In Progress" --label bug)"
+lbl_a3="$(wrapped_path lbl_clock_t "$lbl_store/alpha" "2026-06-14 11:00" new --name "Rollup Research Archived" --label research)"
+sed -i 's/^- \[ \] TODO$/- [x] TODO/' "$lbl_a3"
+lbl_clock_t "$lbl_store/alpha" "2026-06-14 11:30" close "$lbl_a3" >/dev/null
+lbl_clock_t "$lbl_store/alpha" "2026-06-14 11:30" archive "$lbl_a3" >/dev/null
+lbl_b1="$(wrapped_path lbl_clock_t "$lbl_store/beta" "2026-06-14 12:00" new --name "Rollup Handwritten Bug UX")"
+sed -i 's|^\*\*Progress:\*\* 0%$|**Progress:** 0%\n**Labels:** Bug  UX|' "$lbl_b1"
+lbl_clock_t "$lbl_store/beta" "2026-06-14 12:30" set "$lbl_b1" Status=Ready >/dev/null
+lbl_b2="$(wrapped_path lbl_clock_t "$lbl_store/beta" "2026-06-14 13:00" new --name "Rollup Docs Completed" --label docs)"
+lbl_clock_t "$lbl_store/beta" "2026-06-14 13:30" set "$lbl_b2" Status=Completed Completed="2026-06-14 13:30" >/dev/null
+lbl_rc=0
+lbl_render_t >/dev/null 2>&1 || lbl_rc=$?
+if ((lbl_rc == 0)); then ok "the rollup render exits 0"; else bad "the rollup render exits 0"; fi
+assert_eq "the labels view is the parent's last section" "## Summary
+## High-priority not started
+## Blocked
+## Stalled
+## Aging
+## Unowned debris
+## Labels" "$(grep '^## ' "$lbl_store/dashboard.md")"
+lbl_labels_body="$(awk '/^## Labels$/{f=1;next} f && /^## /{exit} f && /^---$/{exit} f && NF' "$lbl_store/dashboard.md")"
+assert_eq "the labels view carries the live-set rollup in count desc then label asc order" "| Label | Count | Projects |
+|-------|-------|----------|
+| bug | 3 | alpha beta |
+| security | 1 | alpha |
+| ux | 1 | beta |" "$lbl_labels_body"
+lbl_json="$(lbl_read_json_t)"
+assert_contains "the JSON envelope carries the same rollup as a top-level labels array" "$lbl_json" '"labels":[{"label":"bug","count":3,"projects":["alpha","beta"]},{"label":"security","count":1,"projects":["alpha"]},{"label":"ux","count":1,"projects":["beta"]}]'
+lbl_parse_rc=0
+if command -v python3 >/dev/null 2>&1; then
+	lbl_labels_tokens="$(printf '%s\n' "$lbl_json" | python3 -c 'import json, sys; d=json.load(sys.stdin); print(" ".join(r["label"] for r in d["labels"]))' 2>/dev/null)" || lbl_parse_rc=1
+elif command -v jq >/dev/null 2>&1; then
+	lbl_labels_tokens="$(printf '%s\n' "$lbl_json" | jq -r '[.labels[].label] | join(" ")' 2>/dev/null)" || lbl_parse_rc=1
+else
+	lbl_parse_rc=1
+fi
+if ((lbl_parse_rc == 0)) && [[ "$lbl_labels_tokens" == "bug security ux" ]]; then ok "the envelope parses with the live-set labels (the archived and Completed tokens stay out)"; else bad "the envelope parses with the live-set labels (the archived and Completed tokens stay out)"; fi
+lbl_fresh="$(lbl_read_t)"
+lbl_fresh_body="$(printf '%s\n' "$lbl_fresh" | awk '/^## Labels$/{f=1;next} f && /^## /{exit} f && /^---$/{exit} f && NF')"
+assert_eq "the fresh read composes the labels view identically to the standing parent" "$lbl_labels_body" "$lbl_fresh_body"
+
+section "labels: the cross-consumer agreement battery"
+# One labeled task read through every surface in one place: the show
+# snapshot carries the verbatim storage string, the list and frontier
+# rows carry the same parsed array, and the global rollup counts the
+# same token set — the FM-12 agreement-matrix pattern applied to the
+# Labels field.
+assert_contains "show --json's header object carries the verbatim Labels string" "$(lbl_clock_t "$lbl_store/alpha" "2026-06-15 12:00" show "$lbl_a1" --json)" '"Labels":"bug, security"'
+assert_contains "list --json's row carries the parsed labels array" "$(lbl_clock_t "$lbl_store/alpha" "2026-06-15 12:00" list --json)" '"labels":["bug","security"]'
+assert_contains "frontier --json's task object carries the parsed labels array" "$(lbl_clock_t "$lbl_store/alpha" "2026-06-15 12:00" frontier --json)" '"labels":["bug","security"]'
+assert_contains "the rollup counts the agreement task's first token across both slices" "$lbl_json" '"label":"bug","count":3,"projects":["alpha","beta"]'
+assert_contains "the rollup counts the agreement task's unique token alone" "$lbl_json" '"label":"security","count":1,"projects":["alpha"]'
+rm -rf "$lbl_root"
 
 section "harness self-pin controls"
 
