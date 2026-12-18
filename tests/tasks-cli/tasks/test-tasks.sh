@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
 source "$REPO_ROOT/tests/lib/harness.sh"
-EXPECTED_ASSERTIONS=2205
+EXPECTED_ASSERTIONS=2211
 
 refuse() { # label; rest is the command to attempt
 	local label="$1"; shift
@@ -10397,6 +10397,31 @@ assert_contains "list --json's row carries the parsed labels array" "$(lbl_clock
 assert_contains "frontier --json's task object carries the parsed labels array" "$(lbl_clock_t "$lbl_store/alpha" "2026-06-15 12:00" frontier --json)" '"labels":["bug","security"]'
 assert_contains "the rollup counts the agreement task's first token across both slices" "$lbl_json" '"label":"bug","count":3,"projects":["alpha","beta"]'
 assert_contains "the rollup counts the agreement task's unique token alone" "$lbl_json" '"label":"security","count":1,"projects":["alpha"]'
+
+# The glob edge and the frontier separator-form leg: a hand-edited
+# glob-metacharacter token must surface as the identical literal token
+# on every read surface (list, frontier, and the rollup in both forms);
+# the pre-refactor frontier leaked cwd filenames through its unquoted
+# command substitution, so its leg here is the one intended behavior
+# change of the refactor. The write paths refuse the glob token and lint
+# flags the field hard on open tasks (the standing pins); these legs pin
+# the read-side agreement, plus the frontier leg for a hand-written
+# separator field, which the standing sections pin only through show
+# and list.
+lbl_glob_f="$(wrapped_path lbl_clock_t "$lbl_store/beta" "2026-06-14 14:00" new --name "Rollup Glob Edge")"
+lbl_sep_f="$(wrapped_path lbl_clock_t "$lbl_store/beta" "2026-06-14 14:30" new --name "Rollup Frontier Separator")"
+sed -i 's|^\*\*Progress:\*\* 0%$|**Progress:** 0%\n**Labels:** *|' "$lbl_glob_f"
+sed -i 's|^\*\*Progress:\*\* 0%$|**Progress:** 0%\n**Labels:** UX  Research|' "$lbl_sep_f"
+lbl_glob_rc=0
+lbl_render_t >/dev/null 2>&1 || lbl_glob_rc=$?
+if ((lbl_glob_rc == 0)); then ok "the glob-edge fixtures re-render the parent"; else bad "the glob-edge fixtures re-render the parent"; fi
+assert_contains "list --json carries the glob token as the literal token" "$(lbl_clock_t "$lbl_store/beta" "2026-06-15 12:00" list --json)" '"labels":["*"]'
+assert_contains "frontier --json carries the glob token as the literal token (no cwd filenames)" "$(lbl_clock_t "$lbl_store/beta" "2026-06-15 12:00" frontier --json)" '"labels":["*"]'
+lbl_glob_body="$(printf '%s\n' "$(lbl_read_t)" | awk '/^## Labels$/{f=1;next} f && /^## /{exit} f && /^---$/{exit} f && NF')"
+assert_contains "the rollup human table carries the glob token's row" "$lbl_glob_body" '| * | 1 | beta |'
+lbl_glob_json="$(lbl_read_json_t)"
+assert_contains "the rollup JSON array carries the glob token record" "$lbl_glob_json" '"label":"*","count":1,"projects":["beta"]'
+assert_contains "frontier --json parses a hand-written separator field to the parsed array" "$(lbl_clock_t "$lbl_store/beta" "2026-06-15 12:00" frontier --json)" '"labels":["ux","research"]'
 rm -rf "$lbl_root"
 
 section "readonly posture: seal-on-create and every verb's write"

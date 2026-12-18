@@ -707,6 +707,27 @@ readonly AWK_HEADER_FIELDS='		BEGIN {
 		}
 '
 
+# Shared awk function source: the read-side label tokenizer, so every
+# awk program that parses a Labels field reads through one grammar:
+# lowercased, split on comma-or-whitespace runs, empty tokens dropped,
+# deduplicated preserving first occurrence, space-joined. Self-contained
+# (its own regex literal, no shared state), so concatenation stays
+# order-independent in any fragment chain, the AWK_ROW_HELPERS idiom.
+# Concatenated into lint_scan_files (the B record's parsed payload),
+# cmd_list (the --label filter and the row labels array), and
+# global_labels_rollup (the per-record token set); the bash write side
+# keeps normalize_labels, whose refusal contract is a bash interface the
+# agreement pins hold to the same grammar.
+readonly AWK_LABEL_TOKENS='		function labels_norm(s,    arr, i, n, out) {
+			out = ""
+			n = split(tolower(s), arr, /[ \t\r,]+/)
+			for (i = 1; i <= n; i++)
+				if (arr[i] != "" && index(" " out " ", " " arr[i] " ") == 0)
+					out = out (out == "" ? "" : " ") arr[i]
+			return out
+		}
+'
+
 readonly DEFAULT_PRIORITY="Medium"
 readonly DEFAULT_STATUS="$STATUS_TRIAGE"
 readonly DEFAULT_FROM="Manager"
@@ -817,7 +838,7 @@ label_filter_check() { # <outvar> <verb> <values...>
 	shift 2
 	for val in "$@"; do
 		norm="${val,,}"
-		[[ "$norm" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] \
+		[[ "$norm" =~ ^$LABEL_TOKEN_RE$ ]] \
 			|| diec "$CODE_USAGE" "$verb: --label expects a kebab-case token (lowercase letters, digits, hyphens), got: $val"
 		dest+=("$norm")
 	done
@@ -952,6 +973,14 @@ valid_slug() { [[ "$1" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; }
 # documented convention seeded in the README, never a registry.
 readonly LABEL_TOKEN_MAX_LEN=32
 readonly LABEL_TOKEN_MAX_COUNT=16
+# The label token grammar's regex core, single-sited: one kebab-case
+# token (lowercase letters and digits, hyphen-separated). normalize_labels
+# and label_filter_check match whole values against the anchored form,
+# and the board lint's scanner receives it through its ENVIRON seam to
+# build the Labels shape expectation, so a grammar extension is a
+# one-constant edit on the bash side (the awk parse side single-sites
+# in the AWK_LABEL_TOKENS fragment).
+readonly LABEL_TOKEN_RE='[a-z0-9]+(-[a-z0-9]+)*'
 # Set by normalize_labels on failure: the reason clause callers splice
 # into their own die message (the verb prefix is the caller's).
 labels_error=""
@@ -977,7 +1006,7 @@ normalize_labels() { # <raw value> <outvar>
 				labels_error="token exceeds $LABEL_TOKEN_MAX_LEN characters: $token"
 				return 1
 			fi
-			if [[ ! "$token" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+			if [[ ! "$token" =~ ^$LABEL_TOKEN_RE$ ]]; then
 				labels_error="token is outside the label grammar (kebab-case: lowercase letters and digits, hyphen-separated): $token"
 				return 1
 			fi
@@ -1004,31 +1033,6 @@ normalize_labels() { # <raw value> <outvar>
 # A stable per-session identifier for claims. Callers may override with
 # --owner or TASKS_SESSION; the pid fallback keeps distinct shells distinct.
 session_id() { printf '%s' "${TASKS_SESSION:-$(hostname -s 2>/dev/null || hostname)-$$}"; }
-
-# The row-surface tokenizer: one raw field value in, the canonical
-# token set out (lowercased, comma-or-whitespace runs split, empty
-# tokens dropped, deduplicated first-occurrence, space-joined). Every
-# consumer that needs the parsed set (the row JSON arrays, the --label
-# filters, the filter side of the agreement battery) reads through this
-# one definition, so a hand-written or set-written field parses
-# identically everywhere. Output only; runs in a command substitution.
-label_tokens_of() { # <raw field value>
-	local tok
-	local -a out=()
-	local -A seen=()
-	while IFS= read -r tok || [[ -n "$tok" ]]; do
-		[[ -n "$tok" ]] || continue
-		tok="${tok,,}"
-		[[ -z "${seen[$tok]+x}" ]] || continue
-		seen["$tok"]=1
-		out+=("$tok")
-	done < <(printf '%s' "$1" | tr -s ' \t\r,' '\n')
-	if ((${#out[@]} > 0)); then
-		local joined
-		joined="$(printf '%s ' "${out[@]}")"
-		printf '%s' "${joined% }"
-	fi
-}
 
 # Fresh hex token, CLAIM_GENERATION_CHARS long, from the OS CSPRNG. A
 # short draw would silently weaken whatever the token guards, so a draw
@@ -2911,7 +2915,7 @@ global_link_sets() { # <link-all-file> <spec-file>
 global_labels_rollup() { # <spec-file> (the rollup stream on stdout)
 	AWK_SPEC="$1" \
 		AWK_COMPLETED="$STATUS_COMPLETED" AWK_CANCELLED="$STATUS_CANCELLED" \
-		awk '
+		awk "$AWK_LABEL_TOKENS"'
 		BEGIN {
 			sep = "\034"
 			ns = 0
@@ -2928,13 +2932,9 @@ global_labels_rollup() { # <spec-file> (the rollup stream on stdout)
 					if (rf[1] != "F") continue
 					if (rf[4] + 0 != 0) continue
 					if (rf[3] == ENVIRON["AWK_COMPLETED"] || rf[3] == ENVIRON["AWK_CANCELLED"]) continue
-					seen = ""
-					n = split(rf[16], toks, /[ \t\r,]+/)
+					n = split(labels_norm(rf[16]), toks, " ")
 					for (ti = 1; ti <= n; ti++) {
-						tok = tolower(toks[ti])
-						if (tok == "") continue
-						if (index(" " seen " ", " " tok " ") != 0) continue
-						seen = seen " " tok
+						tok = toks[ti]
 						cnt[tok]++
 						if (index(" " prj[tok] " ", " " sl[si] " ") == 0) prj[tok] = prj[tok] (prj[tok] == "" ? "" : " ") sl[si]
 					}
@@ -6373,7 +6373,8 @@ lint_scan_files() { # tasks_dir files...
 	local tasks_dir="$1"; shift
 	AWK_TASKS_DIR="$tasks_dir" AWK_ARCHIVE_DIR="$ARCHIVE_DIR" \
 		AWK_LINT_SECTIONS="$(printf '%s\034' "${LINT_REQUIRED_SECTIONS[@]}")" \
-		awk "$AWK_HEADING_LEVEL$AWK_CRITERIA_COUNTER"'
+		AWK_LABEL_TOKEN_RE="$LABEL_TOKEN_RE" \
+		awk "$AWK_HEADING_LEVEL$AWK_CRITERIA_COUNTER$AWK_LABEL_TOKENS"'
 		BEGIN {
 			sep = "\t"
 			td = ENVIRON["AWK_TASKS_DIR"] "/"
@@ -6405,7 +6406,7 @@ lint_scan_files() { # tasks_dir files...
 			shapexp["Duration"] = "N/A or d/h/m segments like 2h 15m, or absent"
 			shapere["Progress"] = progre
 			shapexp["Progress"] = "<n>% or absent"
-			labelsre = "[a-z0-9]+(-[a-z0-9]+)*"
+			labelsre = ENVIRON["AWK_LABEL_TOKEN_RE"]
 			shapere["Labels"] = "^" labelsre "(([ ]*,[ ]*|[ ]+)" labelsre ")*$"
 			shapexp["Labels"] = "kebab-case tokens (lowercase letters and digits, hyphen-separated), comma or space separated, or absent"
 		}
@@ -6545,15 +6546,16 @@ lint_scan_files() { # tasks_dir files...
 						have_labels = 1
 						lval = substr(line, RSTART + RLENGTH)
 						field_check(rel, "Labels", lval)
-						# The B record feeds the frontier row labels: the stored
-						# string with trailing whitespace trimmed and tabs folded to
-						# spaces, so the single-tab record framing survives and the
-						# consumer tokenizer that splits on comma-or-whitespace runs
-						# reads the same token set either way.
-						lb = lval
-						gsub(/[ \t\r]+$/, "", lb)
-						gsub(/\t/, " ", lb)
-						print "B" sep rel sep lb
+						# The B record feeds the frontier row labels: the parsed
+						# canonical token set (space-joined) the shared fragment
+						# produces. Tokens carry no comma, space, or tab by
+						# construction, so the single-tab record framing survives
+						# and the read-side whitespace split recovers the token set
+						# exactly; no consumer re-parses the raw string. The record
+						# stays emitted only when the field exists, so an absent
+						# field keeps the no-record contract and the empty default
+						# the consumer applies.
+						print "B" sep rel sep labels_norm(lval)
 					} else if (!have_owner && match(line, /^\*\*Owner:\*\*[ \t]*/)) {
 						owner = substr(line, RSTART + RLENGTH)
 						gsub(/[ \t\r]+$/, "", owner)
@@ -7786,7 +7788,16 @@ cmd_frontier() {
 	local -a task_objs=() human_run=() human_open=() wparts uparts
 	local st arch lane run notes wj uj runnable_count=0 done_count=0 shown_count=0 obj w u tasks_json="" ejson="" hr ea eb cycle_flagged
 	local lbl_tok lbl_want lbl_match lbl_arr
+	local -a lbl_toks=()
 	for rel in "${sorted_files[@]}"; do
+		# One read-based array split per row serves both the --label
+		# filter below and the labels array emission: read never
+		# pathname-expands, so a hand-edited glob-metacharacter token
+		# stays literal (the edge the old command substitution leaked
+		# cwd filenames through), and the parsed payload carries no
+		# whitespace inside a token by construction, so the pinned-IFS
+		# split recovers the scan's token set exactly.
+		IFS=' ' read -r -a lbl_toks <<<"${labels_of[$rel]:-}"
 		# The --label OR filter: a task survives when it carries any of the
 		# requested labels (exact-token, case folded). The filter drops the
 		# whole row before any counting, so the runnable and total counts
@@ -7796,7 +7807,7 @@ cmd_frontier() {
 		if ((${#label_norm[@]} == 0)); then
 			lbl_match=1
 		else
-			for lbl_tok in $(label_tokens_of "${labels_of[$rel]:-}"); do
+			for lbl_tok in "${lbl_toks[@]}"; do
 				for lbl_want in "${label_norm[@]}"; do
 					[[ "$lbl_tok" == "$lbl_want" ]] && lbl_match=1
 				done
@@ -7860,7 +7871,7 @@ cmd_frontier() {
 		obj+=",\"unknown_deps\":[$(IFS=,; printf '%s' "${uparts[*]:-}")]"
 		obj+=",\"linked\":[${linked_json_of[$rel]:-}]"
 		lbl_arr=""
-		for lbl_tok in $(label_tokens_of "${labels_of[$rel]:-}"); do
+		for lbl_tok in "${lbl_toks[@]}"; do
 			lbl_arr+="${lbl_arr:+,}$(jqstr_bash "$lbl_tok")"
 		done
 		obj+=",\"labels\":[$lbl_arr]"
@@ -10116,21 +10127,8 @@ cmd_list() {
 		AWK_COMPLETED="$STATUS_COMPLETED" \
 	AWK_LIVE="$live" AWK_LIST_JSON="$json" AWK_SCHEMA_VERSION="$SCHEMA_VERSION" \
 		AWK_LABELS="${label_norm[*]:-}" \
-		awk "$AWK_ROW_HELPERS$AWK_HEADER_FIELDS$AWK_JSON_ESCAPE"'
+		awk "$AWK_ROW_HELPERS$AWK_HEADER_FIELDS$AWK_JSON_ESCAPE$AWK_LABEL_TOKENS"'
 			function trimws(s) { sub(/[ \t\r]+$/, "", s); return s }
-			# The parsed token set of one raw Labels field: lowercased,
-			# split on comma-or-whitespace runs, empty tokens dropped,
-			# deduplicated first-occurrence, space-joined. The same rule the
-			# bash label_tokens_of reader applies, so a hand-maintained field
-			# and a set-written field parse identically on every surface.
-			function labels_norm(s,    arr, i, n, out) {
-				out = ""
-				n = split(tolower(s), arr, /[ \t\r,]+/)
-				for (i = 1; i <= n; i++)
-					if (arr[i] != "" && index(" " out " ", " " arr[i] " ") == 0)
-						out = out (out == "" ? "" : " ") arr[i]
-				return out
-			}
 			# The OR filter: the row matches when it carries any requested
 			# label; an empty request matches everything.
 			function labels_match(    lt, arr, n, i, j) {
