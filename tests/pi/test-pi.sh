@@ -221,11 +221,14 @@ else
 fi
 
 echo "== upstream-vendor isolation =="
-leaks="$(grep -rIl 'mariozechner' "$REPO_ROOT/bootstrap" "$REPO_ROOT/shell" 2>/dev/null || true)"
+# The shell tree stays in the dotfiles repository, so the isolation sweep
+# covers this repository's installer surface only; the dotfiles suite keeps
+# the shell half of the sweep live.
+leaks="$(grep -rIl 'mariozechner' "$REPO_ROOT/bootstrap" 2>/dev/null || true)"
 if [[ -z "$leaks" ]]; then
-	ok "mariozechner appears nowhere in bootstrap/ or shell/"
+	ok "mariozechner appears nowhere in bootstrap/"
 else
-	bad "mariozechner appears nowhere in bootstrap/ or shell/ (found in: $leaks)"
+	bad "mariozechner appears nowhere in bootstrap/ (found in: $leaks)"
 fi
 
 echo "== seed fixture: whitelist and secrets guard =="

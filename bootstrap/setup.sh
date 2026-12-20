@@ -570,30 +570,27 @@ step_verify() {
             missing+=("$tool")
         fi
     done
-    if [ "$WANT_PI" = "1" ]; then
-        # pi checks run only when selected and the deployed clone is
-        # present: a failed clone is already reported through
-        # FAILED_STEPS, and an adopted non-repo dir is not the managed
-        # clone.
-        if [ -e "$HOME/.pi/agent/.git" ]; then
-            if command -v pi &>/dev/null || compgen -G "$HOME/.nvm/versions/node/*/bin/pi" &>/dev/null; then
-                echo "    ✓ pi binary"
-            else
-                echo "    ✗ pi binary — NOT FOUND"
-                missing+=("pi binary")
-            fi
-            if [ "$(git -C "$HOME/.pi/agent" config --get remote.origin.url 2>/dev/null)" = "https://github.com/ThoDHa/pi.git" ]; then
-                echo "    ✓ pi config origin (ThoDHa/pi)"
-            else
-                echo "    ✗ pi config origin — NOT ThoDHa/pi"
-                missing+=("pi config origin")
-            fi
-            if git -C "$HOME/.pi/agent" ls-files --error-unmatch settings.json &>/dev/null; then
-                echo "    ✓ pi settings.json tracked"
-            else
-                echo "    ✗ pi settings.json — NOT TRACKED"
-                missing+=("pi settings.json")
-            fi
+    # pi checks run only when selected and the deployed clone is present:
+    # a failed clone is already reported through FAILED_STEPS, and an
+    # adopted non-repo dir is not the managed clone.
+    if [ "$WANT_PI" = "1" ] && [ -e "$HOME/.pi/agent/.git" ]; then
+        if command -v pi &>/dev/null || compgen -G "$HOME/.nvm/versions/node/*/bin/pi" &>/dev/null; then
+            echo "    ✓ pi binary"
+        else
+            echo "    ✗ pi binary — NOT FOUND"
+            missing+=("pi binary")
+        fi
+        if [ "$(git -C "$HOME/.pi/agent" config --get remote.origin.url 2>/dev/null)" = "https://github.com/ThoDHa/pi.git" ]; then
+            echo "    ✓ pi config origin (ThoDHa/pi)"
+        else
+            echo "    ✗ pi config origin — NOT ThoDHa/pi"
+            missing+=("pi config origin")
+        fi
+        if git -C "$HOME/.pi/agent" ls-files --error-unmatch settings.json &>/dev/null; then
+            echo "    ✓ pi settings.json tracked"
+        else
+            echo "    ✗ pi settings.json — NOT TRACKED"
+            missing+=("pi settings.json")
         fi
     fi
 
