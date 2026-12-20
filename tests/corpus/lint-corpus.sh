@@ -156,13 +156,10 @@ BUDGET_TASK_FILES_REFERENCE_LINES=625
 declare -A BUDGET_AGENT_FILE_LINES=(
 	[agents/manager.md]=385
 	[agents/worker.md]=130
-	[agents/worker-free.md]=130
 	[agents/verifier.md]=120
 	[agents/reviewer.md]=152
-	[agents/reviewer-openai.md]=155
 	[agents/planner.md]=125
 	[agents/advisor.md]=95
-	[agents/advisor-openai.md]=65
 	[agents/scout.md]=105
 )
 

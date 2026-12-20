@@ -18,17 +18,14 @@ skills/git-protocol/SKILL.md
 skills/simplify-review/SKILL.md
 skills/task-files/SKILL.md
 
-## Fleet agents (agents/, 10)
+## Fleet agents (agents/, 7)
 
-agents/advisor-openai.md
 agents/advisor.md
 agents/manager.md
 agents/planner.md
-agents/reviewer-openai.md
 agents/reviewer.md
 agents/scout.md
 agents/verifier.md
-agents/worker-free.md
 agents/worker.md
 
 ## Rules files (rules/, 5)

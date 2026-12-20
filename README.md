@@ -22,10 +22,10 @@ content.
 | Path | Contents |
 | --- | --- |
 | `rules/` | The rules corpus: `core.md`, `coding-standards.md`, `execution-standards.md`, `qhaway-memory.md`, and the documentation-standards skill source |
-| `agents/` | The ten fleet agent definitions |
+| `agents/` | The seven fleet agent definitions |
 | `skills/` | The seven-skill corpus (`documentation-standards` is the repo-side symlink to its rules-home source) |
 | `lib/` | `rules-generator-common.sh`, the shared generator scaffold |
-| `bin/` | The executable surface: the real `tasks` CLI plus `task-metrics`, `oc-continue`, `pi-continue` |
+| `bin/` | The executable surface: the real `tasks` CLI plus `task-metrics`, `oc-continue` |
 | `docs/` | `task-files-reference.md`, the human protocol documentation |
 | `pi/` | The pi consumer: the two generators and `DESIGN.md` |
 | `opencode/` | The opencode consumer: `opencode.json`, `cli.json`, the task-storage-guard plugin; `rules/` and `agents/` are repo-side symlinks into the core homes |

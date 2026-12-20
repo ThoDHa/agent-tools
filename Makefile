@@ -27,7 +27,7 @@ BASE_STAMP := $(HOME)/.local/state/dotfiles/bootstrap-base-done
 
 # The AI helper names, derived from bin/ itself: the single home of the
 # deployed executable surface (the transferred tasks binary plus the
-# oc-continue, pi-continue, and task-metrics helpers). setup.sh's marker
+# oc-continue and task-metrics helpers). setup.sh's marker
 # probe and the AI_DEPLOYED probe below read this derivation, so an
 # executable added under bin/ moves every consumer at once.
 AI_HELPERS := $(notdir $(wildcard bin/*))
@@ -78,7 +78,7 @@ PI_AGENTS_GENERATOR := $(CURDIR)/pi/generate-pi-agents.sh
 AGENTS_MD_GENERATOR := $(CURDIR)/pi/generate-agents-md.sh
 
 .PHONY: all stow unstow restow dry-run status install uninstall run help bootstrap-ai stow-ai clean-stow clean-stow-opencode build-ai run-ai check-bootstrap test-bootstrap-install install-opencode install-claude install-pi
-.PHONY: readopt test test-links test-rules test-task-metrics test-task-access-drift test-task-access-replay test-task-access-tierb test-task-storage-opencode test-task-storage-adversarial test-pi-extractor test-oc-continue test-pi-continue test-pi test-smoke lint-corpus test-gate-wiring test-tasks test-tasks-hazard check verify-inner
+.PHONY: readopt test test-links test-rules test-task-metrics test-task-access-drift test-task-access-replay test-task-access-tierb test-task-storage-opencode test-task-storage-adversarial test-pi-extractor test-oc-continue test-pi test-smoke lint-corpus test-gate-wiring test-tasks test-tasks-hazard check verify-inner
 .PHONY: stow-claudecode sync-pi-agents sync-agents-md pin-manager-body test-agents-md test-pi-agents
 
 # Default target
@@ -542,7 +542,7 @@ endef
 CORPUS_GATES := lint-corpus test-agents-md test-pi-agents
 
 # Test deployment completeness, symlinks, and opencode rules loading
-test: lint-corpus test-gate-wiring test-smoke test-links check-bootstrap test-bootstrap-install test-rules test-task-metrics test-tasks test-tasks-hazard test-pi-extractor test-oc-continue test-pi-continue test-agents-md test-pi-agents test-pi test-task-storage-opencode test-task-storage-adversarial
+test: lint-corpus test-gate-wiring test-smoke test-links check-bootstrap test-bootstrap-install test-rules test-task-metrics test-tasks test-tasks-hazard test-pi-extractor test-oc-continue test-agents-md test-pi-agents test-pi test-task-storage-opencode test-task-storage-adversarial
 	@echo ""
 	@echo "All tests passed!"
 
@@ -562,7 +562,7 @@ check: test
 # exit code can mask an individual suite failure (the coding standards'
 # Test Suite Invocation rule).
 verify-inner: export ISOLATION_ALLOW_DEGRADED := 1
-verify-inner: lint-corpus test-gate-wiring test-smoke check-bootstrap test-bootstrap-install test-task-metrics test-task-access-drift test-task-access-replay test-task-access-tierb test-pi-extractor test-oc-continue test-pi-continue test-agents-md test-pi-agents test-pi test-task-storage-opencode test-task-storage-adversarial
+verify-inner: lint-corpus test-gate-wiring test-smoke check-bootstrap test-bootstrap-install test-task-metrics test-task-access-drift test-task-access-replay test-task-access-tierb test-pi-extractor test-oc-continue test-agents-md test-pi-agents test-pi test-task-storage-opencode test-task-storage-adversarial
 	@echo ""
 	@echo "Running the transferred tasks battery from its landing path..."
 	@bash tests/tasks-cli/tasks/test-tasks.sh
@@ -731,12 +731,6 @@ test-oc-continue: $(CORPUS_GATES)
 	@echo "Testing oc-continue runner..."
 	@bash tests/oc-continue/test-oc-continue.sh
 
-# Test the pi-continue runner (quota-riding supervisor: attach-only
-# sessions, marker protocol, hermetic fake pi)
-test-pi-continue: $(CORPUS_GATES)
-	@echo "Testing pi-continue runner..."
-	@bash tests/pi-continue/test-pi-continue.sh
-
 # Test the versioned metrics ledger contract (schema, validator, fixtures)
 test-task-metrics: $(CORPUS_GATES)
 	@echo "Testing task-metrics ledger contract..."
@@ -867,7 +861,6 @@ help:
 	@echo "  make test-tasks  - Run the transferred tasks board battery"
 	@echo "  make test-tasks-hazard - Run the transferred parser hazard pins"
 	@echo "  make test-oc-continue - Verify the oc-continue runner"
-	@echo "  make test-pi-continue - Verify the pi-continue runner (quota-riding supervisor)"
 	@echo "  make test-agents-md - Verify ~/.pi/agent/AGENTS.md matches a fresh generation of the rules"
 	@echo "  make test-pi-agents - Verify ~/.pi/agent/agents matches a fresh compilation of the fleet"
 	@echo "  make test-pi     - Verify the pi integration contract (feed parsers, gates, seed repo guard)"

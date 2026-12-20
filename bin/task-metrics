@@ -11,8 +11,8 @@ concentration lesson). Modes:
       invocations already present in the --out target are skipped, so
       re-running an overlapping scope never appends a duplicate record.
   task-metrics pi [options]
-      Extract invocation records from a pi session store (session JSONL,
-      subagent toolResult details, pi-continue engine.log) into the same
+      Extract invocation records from a pi session store (session JSONL
+      and subagent toolResult details) into the same
       ledger contract.
   task-metrics rollup [options]
       Aggregate invocation ledger records into unit_rollup and
@@ -107,12 +107,6 @@ pi mode sources:
     for toolResults whose toolCallId is absent or unresolved); a
     result group resolving under neither key warns and is counted in
     the summary, never silently dropped.
-  - restarts from pi-continue engine.log park/restart cycles: the first
-    record at or after the restart invocation carries the prior
-    session's id and the park line verbatim; an interrupted park (park
-    interrupted, wait interrupted, stopped by user) and a fresh run
-    start clear the pending park so a stale park never completes
-    against a later run's invocation.
   - attribution: cwd-match when the session cwd sits in a unit
     worktree (.worktrees/<slug>, slug normalized to the task id),
     else task-file-reference from the first task-id token in the
@@ -220,7 +214,6 @@ WORKTREE_MARKER = "/.worktrees/"
 WORKTREE_SLUG_RE = re.compile(r"([a-z]+)(\d+(?:-\d+)*)\Z")
 TASK_ID_RE = re.compile(r"\b([A-Z][A-Z0-9]*-\d+(?:-\d+)+)\b")
 PI_SESSION_ROOT = "~/.pi/agent/sessions"
-PI_CONTINUE_STATE_DIR = "~/.local/share/pi/pi-continue"
 MANAGER_BODY_OPENING_MARKER = "You are a manager"
 
 MODES = ("oc", "pi", "rollup", "ac12")
@@ -478,13 +471,12 @@ def system_message_agent_role(message, source):
 
 def extract_session(path, batch_id):
 	"""Extract one session file into invocation records. Returns
-	(records, session_span, skipped_line_count, unattached_group_count)
-	where session_span is (session_id, first_record_epoch,
-	last_record_epoch) or None and unattached_group_count is the number
-	of subagent result groups no record claims."""
+	(records, skipped_line_count, unattached_group_count) where
+	unattached_group_count is the number of subagent result groups no
+	record claims."""
 	header, entries, skipped = read_session(path)
 	if not entries:
-		return [], None, skipped, 0
+		return [], skipped, 0
 	session_id = session_identity(path, header)
 	cwd = header.get("cwd") if isinstance(header, dict) else None
 	toolcall_owner = {}
@@ -519,7 +511,6 @@ def extract_session(path, batch_id):
 	records = []
 	prose = ""
 	previous_stop = None
-	first_epoch = last_epoch = None
 	governing_agent_role = None
 	for entry in entries:
 		message = entry.get("message")
@@ -572,9 +563,6 @@ def extract_session(path, batch_id):
 		record["nested"]["child_count"] = len(record["nested"]["children"])
 		records.append(record)
 		previous_stop = stop_reason
-		if first_epoch is None:
-			first_epoch = epoch
-		last_epoch = epoch
 	emitted = {record["message_id"] for record in records}
 	unattached = 0
 	for key, sources in children_sources.items():
@@ -584,108 +572,29 @@ def extract_session(path, batch_id):
 		for source in sources:
 			warn(f"{source} subagent result group resolves under neither "
 				f"its toolCallId nor its parentId, dropped")
-	if first_epoch is None:
-		return [], None, skipped, unattached
-	return records, (session_id, first_epoch, last_epoch), skipped, unattached
-
-
-def engine_restart_events(path):
-	"""Parse pi-continue engine.log into park/restart cycles: a line
-	naming a park followed by the next line invoking pi. Line timestamps
-	carry local offsets; entries are compared in absolute time. An
-	interrupted park (park interrupted, wait interrupted, stopped by
-	user) and a fresh run start clear the pending park, so an explicitly
-	interrupted park never completes against a later run's invocation."""
-	if not os.path.exists(path):
-		return []
-	try:
-		with open(path, encoding="utf-8") as handle:
-			lines = handle.read().splitlines()
-	except (OSError, UnicodeDecodeError) as exc:
-		warn(f"{path} is unreadable ({exc}), no restart joins")
-		return []
-	events = []
-	pending = None
-	for line in lines:
-		stripped = line.strip()
-		if not stripped:
-			continue
-		parts = stripped.split(None, 1)
-		epoch = None
-		try:
-			epoch = datetime.fromisoformat(parts[0]).timestamp()
-		except ValueError:
-			continue
-		text = parts[1] if len(parts) > 1 else ""
-		if "parking" in text:
-			pending = {"park_epoch": epoch, "park_line": stripped}
-		elif "invoking pi" in text and pending is not None:
-			pending["invoke_epoch"] = epoch
-			events.append(pending)
-			pending = None
-		elif pending is not None and ("interrupted" in text
-				or "stopped by user" in text or "run start" in text
-				or "one-shot start" in text):
-			pending = None
-	return events
-
-
-def attach_restarts(records, spans, events):
-	"""Annotate the first not-yet-annotated record at or after each
-	restart invocation with the prior session's id (the session newest at
-	the park moment) and the park line verbatim."""
-	spans_by_epoch = sorted(
-		(span for span in spans if span is not None),
-		key=lambda span: span[2])
-	for event in events:
-		if event.get("invoke_epoch") is None:
-			continue
-		prior = None
-		for span in spans_by_epoch:
-			if span[2] <= event["park_epoch"]:
-				prior = span[0]
-		for record in records:
-			epoch = entry_epoch(record["timestamp"])
-			if epoch is None or epoch < event["invoke_epoch"]:
-				continue
-			if record["restart"]["engine_log"] is not None:
-				continue
-			record["restart"] = {"of_session_id": prior,
-				"engine_log": event["park_line"]}
-			break
+	return records, skipped, unattached
 
 
 def cmd_pi(args):
 	"""Run the pi extraction; returns the process exit code."""
 	session_root = args.session_dir or os.environ.get("PI_CODING_AGENT_SESSION_DIR") \
 		or os.path.expanduser(PI_SESSION_ROOT)
-	engine_log = args.engine_log or os.path.join(
-		os.path.expanduser(os.environ.get("PI_CONTINUE_STATE_DIR") or PI_CONTINUE_STATE_DIR),
-		"engine.log")
 	if not os.path.isdir(session_root):
 		return die(f"session directory {session_root} does not exist")
-	if args.engine_log and not os.path.isfile(args.engine_log):
-		return die(f"engine log {args.engine_log} does not exist")
-	if not args.engine_log and not os.path.isfile(engine_log):
-		warn(f"default engine log {engine_log} does not exist, no restart joins")
 	paths = []
 	for directory, subdirs, files in os.walk(session_root):
 		subdirs.sort()
 		for name in sorted(files):
 			if name.endswith(".jsonl"):
 				paths.append(os.path.join(directory, name))
-	events = engine_restart_events(engine_log)
 	records = []
-	spans = []
 	skipped_total = 0
 	unattached_total = 0
 	for path in paths:
-		session_records, span, skipped, unattached = extract_session(path, args.batch_id)
+		session_records, skipped, unattached = extract_session(path, args.batch_id)
 		records.extend(session_records)
-		spans.append(span)
 		skipped_total += skipped
 		unattached_total += unattached
-	attach_restarts(records, spans, events)
 	try:
 		if args.output:
 			with open(args.output, "a", encoding="utf-8") as handle:
@@ -698,7 +607,7 @@ def cmd_pi(args):
 		return die(f"cannot write ledger {args.output or 'stdout'}: {exc}")
 	print(f"task-metrics: pi: {len(paths)} session file(s), {len(records)} record(s), "
 		f"{skipped_total} malformed line(s) skipped, {unattached_total} unattached "
-		f"subagent group(s), {len(events)} restart cycle(s) joined", file=sys.stderr)
+		f"subagent group(s)", file=sys.stderr)
 	return 0
 
 
@@ -2054,9 +1963,6 @@ def run_pi(argv):
 	parser.add_argument("--session-dir", default=None,
 		help="pi session root (default: $PI_CODING_AGENT_SESSION_DIR, "
 			f"else {PI_SESSION_ROOT})")
-	parser.add_argument("--engine-log", default=None,
-		help="pi-continue engine.log (default under $PI_CONTINUE_STATE_DIR, "
-			f"else {PI_CONTINUE_STATE_DIR}/engine.log)")
 	parser.add_argument("--batch-id", default=None,
 		help="stamp every record's attribution.batch_id with this batch")
 	parser.add_argument("--output", default=None,

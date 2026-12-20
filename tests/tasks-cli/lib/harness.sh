@@ -2,7 +2,7 @@
 # consumers are tests/tasks/test-tasks.sh and
 # tests/tasks/test-tasks-hazard.sh beside this file; the dotfiles
 # staying suites (tests/task-metrics/, tests/oc-continue/,
-# tests/pi-continue/, tests/agents-md/, tests/pi-agents/, and tests/pi/)
+# tests/agents-md/, tests/pi-agents/, and tests/pi/)
 # source it through the repo-side symlink at the dotfiles
 # tests/lib/harness.sh, which resolves into this store.
 # lint-corpus.sh runs a different contract
