@@ -109,7 +109,7 @@ endef
 # ── pi-sync tail ───────────────────────────────────────────────────────────
 # Deployment ownership probes, evaluated at shell time inside each recipe
 # (never at parse time): a deployed namespace is managed by this checkout
-# only when its surface resolves into the checkout — the pi clone carrying
+# only when its surface resolves into the checkout: the pi clone carrying
 # the pinned origin URL, the claude settings link resolving into the
 # claudecode package. A vendor-created namespace or a foreign checkout's
 # deployment fails the probe, and every write-bearing target skips it with
