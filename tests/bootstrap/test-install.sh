@@ -369,7 +369,9 @@ section "arbitrary checkout depth"
 
 # The depth installs run the committed installer out of clones, so the
 # coverage is honest only when the committed tree matches the working
-# tree; a dirty installer skips the section with that named cause.
+# tree; any tracked change (staged or unstaged) skips the section with
+# that named cause. Untracked files do not ride a clone and do not
+# block.
 depth_run() { # <checkout> <tool> <name-tag>
     local checkout="$1" tool="$2" tag="$3" home scratch_ref
     home="$(make_home "depth-home-$tag")"
@@ -412,8 +414,7 @@ depth_run() { # <checkout> <tool> <name-tag>
 for clone_dir in "$FIX/checkouts/r0/repo" "$FIX/checkouts/a/b/c/d/e/repo"; do
     git clone -q "$REPO_ROOT" "$clone_dir"
 done
-if cmp -s "$REPO_ROOT/bootstrap/setup.sh" "$FIX/checkouts/r0/repo/bootstrap/setup.sh" \
-    && cmp -s "$REPO_ROOT/Makefile" "$FIX/checkouts/r0/repo/Makefile"; then
+if git -C "$REPO_ROOT" diff-index --quiet HEAD --; then
     for tool in opencode claude pi; do
         depth_run "$FIX/checkouts/r0/repo" "$tool" "shallow-$tool"
         depth_run "$FIX/checkouts/a/b/c/d/e/repo" "$tool" "deep-$tool"
@@ -428,7 +429,7 @@ if cmp -s "$REPO_ROOT/bootstrap/setup.sh" "$FIX/checkouts/r0/repo/bootstrap/setu
         && ok "the deep-depth second run is a deployment no-op" \
         || bad "the deep-depth second run changed the deployment"
 else
-    skip_test "the working tree carries uncommitted installer changes; the depth clones install the committed tree, so commit before running the depth coverage"
+    skip_test "the working tree carries uncommitted changes; the depth clones install the committed tree, so commit before running the depth coverage"
 fi
 
 # ── prerequisite gates ───────────────────────────────────────────────────
