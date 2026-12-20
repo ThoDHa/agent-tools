@@ -111,7 +111,7 @@ Standing vocabulary disposition for S21 (ORCH-4-6-4 tf-fix round): the completio
 ## Live composition contract
 
 The live session is pi preamble plus the fleet manager body extracted from
-the worktree source (`opencode/.config/opencode/agents/manager.md`),
+the worktree source (`agents/manager.md`),
 injected via `--append-system-prompt` with Manager Mode's deployed body
 suppressed (`PI_MANAGER_MODE=off`), so exactly one charter runs and it is
 the file under test; host deployment points at the main tree, never this

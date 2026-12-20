@@ -7,10 +7,18 @@
 
 set -uo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
-source "$REPO_ROOT/tests/lib/harness.sh"
+# The maintenance Makefile stays in the private store (its targets are
+# store-side: the render sweep, the global dashboard, the clean sweep).
+# The make-driven sections below run make from the store checkout against
+# env-pinned fixture stores, so the live store tree is only ever read,
+# never written. The default follows the CLI's own TASKS_DEV_ROOT
+# semantics; TASKS_STORE overrides.
+STORE_ROOT="${TASKS_STORE:-${TASKS_DEV_ROOT:-/home/khave/dev}/tasks}"
+
+source "$REPO_ROOT/tests/tasks-cli/lib/harness.sh"
 EXPECTED_ASSERTIONS=2211
 
 refuse() { # label; rest is the command to attempt
@@ -9060,7 +9068,7 @@ glob_err="$(glob_t render --global --project alpha 2>&1 >/dev/null)" || glob_rc=
 if ((glob_rc != 0)); then ok "render --global refuses --project"; else bad "render --global refuses --project"; fi
 assert_contains "the --global/--project refusal is USAGE-coded" "$glob_err" "(code: USAGE)"
 glob_rc=0
-(cd "$REPO_ROOT" && env TASKS_DEV_ROOT="$glob_devroot" make -s global-dashboard) >/dev/null 2>&1 || glob_rc=$?
+(cd "$STORE_ROOT" && env TASKS_DEV_ROOT="$glob_devroot" make -s global-dashboard) >/dev/null 2>&1 || glob_rc=$?
 if ((glob_rc == 0)); then ok "make global-dashboard exits 0"; else bad "make global-dashboard exits 0"; fi
 assert_contains "the make target rendered the scratch store parent in the amended shape" "$(cat "$glob_store/dashboard.md")" "[beta](beta/dashboard.md)"
 
@@ -9117,7 +9125,7 @@ cat >"$sweep_store/beta/current/SB-1-20260610-0900-sweep-beta.md" <<'EOF'
 ## Objective
 EOF
 sweep_rc=0
-sweep_out="$(cd "$REPO_ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$sweep_devroot" make -s render-dashboards BOARDS="$sweep_store/alpha $sweep_store/beta" 2>&1)" || sweep_rc=$?
+sweep_out="$(cd "$STORE_ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$sweep_devroot" make -s render-dashboards BOARDS="$sweep_store/alpha $sweep_store/beta" 2>&1)" || sweep_rc=$?
 if ((sweep_rc == 0)); then ok "make render-dashboards exits 0 over the scratch slices"; else bad "make render-dashboards exits 0 over the scratch slices"; fi
 [[ -f "$sweep_store/alpha/dashboard.md" ]] && ok "the sweep rendered the alpha board dashboard" || bad "the sweep rendered the alpha board dashboard"
 [[ -f "$sweep_store/beta/dashboard.md" ]] && ok "the sweep rendered the beta board dashboard" || bad "the sweep rendered the beta board dashboard"
@@ -9134,7 +9142,7 @@ while IFS= read -r sweep_tgt; do
 done < <(grep -oP '\]\(\K[^)]+' "$sweep_store/dashboard.md" | LC_ALL=C sort -u)
 if [[ -f "$sweep_store/dashboard.md" ]] && ((sweep_dead_links == 0)); then ok "the sweep's final parent state carries zero dead links"; else bad "the sweep's final parent state carries zero dead links"; fi
 sweep_rc=0
-sweep_out="$(cd "$REPO_ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$sweep_devroot" make -s BOARDS="$sweep_store/alpha $sweep_store/beta" 2>&1)" || sweep_rc=$?
+sweep_out="$(cd "$STORE_ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$sweep_devroot" make -s BOARDS="$sweep_store/alpha $sweep_store/beta" 2>&1)" || sweep_rc=$?
 if ((sweep_rc == 0)); then ok "bare make runs the render sweep as the default target"; else bad "bare make runs the render sweep as the default target"; fi
 sweep_alpha_line="$(grep -n 'rendering .*alpha' <<<"$sweep_out" | head -1 | cut -d: -f1)"
 sweep_global_line="$(grep -n 'Rendering the store-root global dashboard' <<<"$sweep_out" | head -1 | cut -d: -f1)"
@@ -9164,7 +9172,7 @@ cat >"$fault_store/good/current/SG-1-20260610-1000-sweep-good.md" <<'EOF'
 ## Objective
 EOF
 fault_rc=0
-fault_out="$(cd "$REPO_ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$fault_devroot" make -s render-dashboards BOARDS="$fault_store/good $fault_store/no-such-board" 2>&1)" || fault_rc=$?
+fault_out="$(cd "$STORE_ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$fault_devroot" make -s render-dashboards BOARDS="$fault_store/good $fault_store/no-such-board" 2>&1)" || fault_rc=$?
 if ((fault_rc != 0)); then ok "a faulted child render aborts the sweep non-zero"; else bad "a faulted child render aborts the sweep non-zero"; fi
 [[ ! -f "$fault_store/dashboard.md" ]] && ok "the faulted sweep leaves the parent dashboard unrendered" || bad "the faulted sweep leaves the parent dashboard unrendered"
 assert_not_contains "the faulted sweep never runs the parent render" "$fault_out" "Rendering the store-root global dashboard"
@@ -9209,7 +9217,7 @@ printf '# Dashboard: the clean scratch store parent (planted seed)\n' >"$clean_s
 : >"$clean_store/clean-slice1/dashboard.md.beefca"
 : >"$clean_store/clean-slice1/.lock"
 : >"$clean_store/.lock"
-if (cd "$REPO_ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$clean_devroot" make -s clean BOARDS="$clean_boards") >/dev/null 2>&1; then
+if (cd "$STORE_ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$clean_devroot" make -s clean BOARDS="$clean_boards") >/dev/null 2>&1; then
 	ok "make clean exits 0 over the scratch slices"
 else
 	bad "make clean exits 0 over the scratch slices"
@@ -9226,7 +9234,7 @@ else
 	ok "make clean sweeps the orphaned staging temps at the store root and in the slices"
 fi
 [[ -f "$clean_store/clean-slice1/.lock" && -f "$clean_store/.lock" ]] && ok "make clean leaves the .lock claim state in place" || bad "make clean leaves the .lock claim state in place"
-if (cd "$REPO_ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$clean_devroot" make -s BOARDS="$clean_boards") >/dev/null 2>&1; then
+if (cd "$STORE_ROOT" && env -u TASKS_DIR -u TASKS_TEST_CLOCK TASKS_DEV_ROOT="$clean_devroot" make -s BOARDS="$clean_boards") >/dev/null 2>&1; then
 	ok "the round-trip's regeneration sweep exits 0"
 else
 	bad "the round-trip's regeneration sweep exits 0"
@@ -10552,7 +10560,7 @@ selfpin_fixture() { # outfile declared_total section_name...
 	{
 		printf '#!/usr/bin/env bash\n'
 		printf 'set -uo pipefail\n'
-		printf 'source %q\n' "$REPO_ROOT/tests/lib/harness.sh"
+		printf 'source %q\n' "$REPO_ROOT/tests/tasks-cli/lib/harness.sh"
 		printf 'EXPECTED_ASSERTIONS=%s\n' "$declared"
 		for s in "$@"; do
 			printf 'section "%s"\n' "$s"

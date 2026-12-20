@@ -104,9 +104,9 @@ export PYTHONDONTWRITEBYTECODE=1
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LIB="$REPO_ROOT/tests/smoke/smoke_lib.py"
 SCENARIO_DIR="$REPO_ROOT/tests/smoke/scenarios"
-MANAGER_REL="opencode/.config/opencode/agents/manager.md"
+MANAGER_REL="agents/manager.md"
 FLEET_MANAGER_MD="$REPO_ROOT/$MANAGER_REL"
-RULES_DIR_REL="opencode/.config/opencode/rules"
+RULES_DIR_REL="rules"
 # The fixed four-file list in the AGENTS.md generator's provenance order
 # (pi/generate-agents-md.sh): a rules-body scenario's injected corpus is
 # exactly the always-on chain that generation produces.
@@ -204,7 +204,7 @@ rules_body_from_ref() {
 # frontmatter (locked contract section 2). A real summon sits the skill on
 # top of the always-on rules chain, which the skill-only session omits, so
 # rubric pins stay on skill-retained text (the README authoring rule).
-SKILLS_DIR_REL="agents/.agents/skills"
+SKILLS_DIR_REL="skills"
 
 skill_body_from_dir() {
 	local name="$1" out="$2"
@@ -302,10 +302,10 @@ for path in files:
     if body in ("manager", "rules"):
         pass
     elif body.startswith("skill-"):
-        skill_root = os.path.join(scenario_dir, "..", "..", "..", "agents", ".agents", "skills")
+        skill_root = os.path.join(scenario_dir, "..", "..", "..", "skills")
         skill_file = os.path.join(skill_root, body[len("skill-"):], "SKILL.md")
         if not (os.path.isfile(skill_file) and os.path.getsize(skill_file) > 0):
-            fail(f"{sid}: body {body} names no non-empty skill at agents/.agents/skills/{body[len('skill-'):]}/SKILL.md")
+            fail(f"{sid}: body {body} names no non-empty skill at skills/{body[len('skill-'):]}/SKILL.md")
     else:
         fail(f"{sid}: unknown body kind: {body} (known: manager, rules, skill-<name>)")
 missing_ids = sorted(set(smoke_lib.REGISTRY) - set(seen))

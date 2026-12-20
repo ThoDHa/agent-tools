@@ -32,7 +32,7 @@ source "$REPO_ROOT/tests/lib/sync-comparator.sh"
 source "$REPO_ROOT/tests/lib/body-digest.sh"
 
 report_manager_drift() { # prints the reconcile duty and the refresh command
-	echo "  Fleet manager body drift: opencode/.config/opencode/agents/manager.md no longer matches tests/pi-agents/manager-body.sha256."
+	echo "  Fleet manager body drift: agents/manager.md no longer matches tests/pi-agents/manager-body.sha256."
 	echo "  Reconcile ~/.pi/agent/manager.md with the new fleet body, then refresh tests/pi-agents/manager-body.sha256: make pin-manager-body"
 }
 
@@ -63,14 +63,14 @@ fi
 # a near-miss directive is counted here but skipped by the generator's
 # strict '^# pi: ' matcher, so the typo fails these assertions loudly
 # instead of dropping the file from the pi fleet with a green suite.
-expected_count="$(grep -lE '^# pi:' "$REPO_ROOT"/opencode/.config/opencode/agents/*.md | wc -l)"
+expected_count="$(grep -lE '^# pi:' "$REPO_ROOT"/agents/*.md | wc -l)"
 actual_count="$(find "$fresh" -maxdepth 1 -name '*.md' | wc -l)"
 [[ "$actual_count" -gt 0 ]] && ok "scratch run generates agent files ($actual_count)" \
 	|| bad "scratch run generates agent files ($actual_count)"
 [[ "$actual_count" -eq "$expected_count" ]] \
 	&& ok "one generated file per pi-targeted fleet source ($actual_count)" \
 	|| bad "one generated file per pi-targeted fleet source (expected $expected_count, got $actual_count)"
-expected_names="$(grep -lE '^# pi:' "$REPO_ROOT"/opencode/.config/opencode/agents/*.md | xargs -n1 basename | sort)"
+expected_names="$(grep -lE '^# pi:' "$REPO_ROOT"/agents/*.md | xargs -n1 basename | sort)"
 actual_names="$(find "$fresh" -maxdepth 1 -name '*.md' -exec basename {} \; | sort)"
 [[ "$actual_names" == "$expected_names" ]] \
 	&& ok "generated basename set matches the directive-bearing source set" \
@@ -168,7 +168,7 @@ grep -q '^detach: false$' "$fresh/scout.md" \
 echo "== pin: fleet manager body digest =="
 HOST_CHARTER="$HOME/.pi/agent/manager.md"
 pinned="$(awk '!/^#/ && NF { print $1; exit }' "$REPO_ROOT/tests/pi-agents/manager-body.sha256")"
-current="$(manager_body_digest "$REPO_ROOT/opencode/.config/opencode/agents/manager.md")"
+current="$(manager_body_digest "$REPO_ROOT/agents/manager.md")"
 if [[ "$current" == "$pinned" ]]; then
 	ok "fleet manager body matches the pinned digest"
 else

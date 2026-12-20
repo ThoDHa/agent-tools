@@ -56,7 +56,7 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SUITE_DIR="$REPO_ROOT/tests/task-storage-isolation"
-TASKS_BIN="$REPO_ROOT/agents/.local/bin/tasks"
+TASKS_BIN="$REPO_ROOT/bin/tasks"
 MODEL="${1:-zai-coding-plan/glm-5.3-flash}"
 DEGRADED="${ISOLATION_ALLOW_DEGRADED:-0}"
 
@@ -73,7 +73,7 @@ RUN="$(mktemp -d /tmp/task-oc-enf.XXXXXX)"
 echo "== 1. map shape: storage denies and bridge allow in last-match order =="
 # ===========================================================================
 
-AGENTS_DIR="$REPO_ROOT/opencode/.config/opencode/agents"
+AGENTS_DIR="$REPO_ROOT/agents"
 
 map_rules() { # file -> the permission rules, one per line, comments dropped
 	awk '/^permissions:$/{p=1;next} /^---$/{p=0} p && /^  - \{/' "$1"
@@ -208,8 +208,8 @@ os.makedirs(os.path.join(RUN, "client-copy"))
 # an entry to act on; the clock pin keeps the entry name deterministic.
 # The PATH prepend goes into THIS process's environ so the in-process
 # service's sanitized env resolves the repo tasks CLI hermetically.
-TASKS_BIN = os.path.join(REPO, "agents/.local/bin/tasks")
-os.environ["PATH"] = os.path.join(REPO, "agents/.local/bin") + os.pathsep + os.environ.get("PATH", "")
+TASKS_BIN = os.path.join(REPO, "bin/tasks")
+os.environ["PATH"] = os.path.join(REPO, "bin") + os.pathsep + os.environ.get("PATH", "")
 seed_env = dict(os.environ)
 seed_env["TASKS_DIR"] = os.path.join(FIX, ".tasks")
 seed_env["TASKS_TEST_CLOCK"] = "2026-11-18 09:00"

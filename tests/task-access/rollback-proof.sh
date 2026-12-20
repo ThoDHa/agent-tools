@@ -89,7 +89,7 @@ MAIN_TREE="${MAIN_TREE%/.git}"
 # relative symlink that resolves only at the main tree, so the pinned
 # wording is read through the main tree's link into the store from any
 # checkout (worktree included).
-ESCAPE_HATCH_DOC="$MAIN_TREE/agents/.agents/skills/task-files/SKILL.md"
+ESCAPE_HATCH_DOC="$MAIN_TREE/skills/task-files/SKILL.md"
 
 # The live board lives in the central store; the legacy local .tasks/
 # path is retired and never resolves (the CLI's chain stands alone, and
@@ -368,7 +368,7 @@ cp -R "$SCRATCH/repo" "$SCRATCH/board-repo"
 cp -R "$LIVE_BOARD" "$SCRATCH/board-repo/.tasks"
 # The export leg runs the ROLLED-BACK CLI, so the path is the reverted
 # tree's own pre-move home (opencode/.local/bin at 4d52cd9^), not the
-# current tree's agents/.local/bin home.
+# current tree's bin home.
 rollback_tasks="$SCRATCH/board-repo/opencode/.local/bin/tasks"
 export_records="$SCRATCH/rollback-export.jsonl"
 # lint is deliberately excluded here: its commit-reachability check

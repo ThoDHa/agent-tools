@@ -207,11 +207,18 @@ assert_eq "installed-version parser keeps only the leading token" "2.0.0" "$(run
 	&& ok "installed-version parser degrades to empty without the pi binary" \
 	|| bad "installed-version parser degrades to empty without the pi binary"
 
-echo "== .zshrc: session-dir export =="
-zshrc="$(cat "$ZSHRC")"
-assert_eq "zshrc carries exactly one pi export" "1" "$(grep -cF 'PI_CODING_AGENT_SESSION_DIR' "$ZSHRC")"
-assert_contains "the pi export pins the session dir under ~/.local/share when pi is available" "$zshrc" \
-	'export PI_CODING_AGENT_SESSION_DIR="$HOME/.local/share/pi/sessions"'
+echo "== .zshrc: session-dir export (skipped where the shell package is absent) =="
+# The shell package stays in the dotfiles repository, so its .zshrc export
+# pin runs only where that file exists (the dotfiles checkout keeps the
+# assertion live; this repo skips it with the reason named).
+if [[ -f "$ZSHRC" ]]; then
+	zshrc="$(cat "$ZSHRC")"
+	assert_eq "zshrc carries exactly one pi export" "1" "$(grep -cF 'PI_CODING_AGENT_SESSION_DIR' "$ZSHRC")"
+	assert_contains "the pi export pins the session dir under ~/.local/share when pi is available" "$zshrc" \
+		'export PI_CODING_AGENT_SESSION_DIR="$HOME/.local/share/pi/sessions"'
+else
+	skip_test "no shell/.zshrc in this repository; the session-dir export is pinned by the dotfiles suite"
+fi
 
 echo "== upstream-vendor isolation =="
 leaks="$(grep -rIl 'mariozechner' "$REPO_ROOT/bootstrap" "$REPO_ROOT/shell" 2>/dev/null || true)"

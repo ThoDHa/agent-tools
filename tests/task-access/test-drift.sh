@@ -41,8 +41,8 @@ run_drift "default run exits 0 on the real migrated-surfaces list"
 assert_contains "default run scans every listed surface" "$out" "$expected_surfaces migrated surface(s) clean"
 assert_eq "default run writes nothing to stderr" "" "$err"
 real_list="$(cat "$REPO_ROOT/tests/fixtures/task-access/migrated-surfaces.txt")"
-assert_contains "the real list carries the migrated task-files skill" "$real_list" "agents/.agents/skills/task-files/SKILL.md"
-assert_contains "the real list carries the migrated delegation skill" "$real_list" "agents/.agents/skills/delegation/SKILL.md"
+assert_contains "the real list carries the migrated task-files skill" "$real_list" "skills/task-files/SKILL.md"
+assert_contains "the real list carries the migrated delegation skill" "$real_list" "skills/delegation/SKILL.md"
 
 echo "== list validation =="
 out="$(bash "$DRIFT" --list "$ROOT/no-such-list.txt" 2>&1)"; rc=$?

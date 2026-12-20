@@ -25,10 +25,10 @@
 
 set -uo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 TASKS_BIN="$REPO_ROOT/bin/tasks"
 
-source "$REPO_ROOT/tests/lib/harness.sh"
+source "$REPO_ROOT/tests/tasks-cli/lib/harness.sh"
 EXPECTED_ASSERTIONS=61
 
 accept() { # label; rest is the command that must succeed

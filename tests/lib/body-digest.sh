@@ -1,6 +1,6 @@
 # Single home of the fleet manager body digest: sha256 of everything
 # below the frontmatter closing --- line of the fleet manager source
-# (opencode/.config/opencode/agents/manager.md). Consumed two ways:
+# (agents/manager.md). Consumed two ways:
 # tests/pi-agents/test-sync.sh sources the manager_body_digest
 # function for its pin check (it also applies it to the host charter
 # manager.md for its notice-only divergence check), and
