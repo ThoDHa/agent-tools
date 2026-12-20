@@ -13,12 +13,14 @@ WORKDIR /root/agent-tools
 # so the image needs the repo content, not just the script. The common
 # package deploys the shared ~/.agents/skills and ~/.local/bin surface;
 # opencode stows via its install flow (FORCE_OPENCODE); claudecode stows
-# inside the claude step list.
+# inside the claude step list; the codex package rides along for the
+# completeness walks (the image's tool selection stays opencode claude).
 COPY Makefile ./
 COPY bootstrap/ bootstrap/
 COPY common/ common/
 COPY opencode/ opencode/
 COPY claudecode/ claudecode/
+COPY codex/ codex/
 COPY bin/ bin/
 COPY lib/ lib/
 COPY pi/ pi/

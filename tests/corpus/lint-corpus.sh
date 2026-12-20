@@ -109,7 +109,7 @@ RULES_SCOPE="rules"
 INVENTORY="INVENTORY.md"
 MAKEFILE="Makefile"
 DESIGN_ROLES_FILE="opencode/DESIGN.md"
-CORPUS_SCOPES=("$SKILL_SCOPE" "$AGENTS_SCOPE" "$RULES_SCOPE" "README.md" "opencode/DESIGN.md" "pi/DESIGN.md" "docs/task-files-reference.md" "$INVENTORY")
+CORPUS_SCOPES=("$SKILL_SCOPE" "$AGENTS_SCOPE" "$RULES_SCOPE" "README.md" "opencode/DESIGN.md" "pi/DESIGN.md" "codex/DESIGN.md" "docs/task-files-reference.md" "$INVENTORY")
 
 # The corpus-docs class names no directory in its heading; the parser
 # marks it with this placeholder and the membership check switches to
@@ -630,13 +630,13 @@ check_line_budgets() {
 			"$RULES_SCOPE"/*.md) budget=$BUDGET_RULE_LINES ;;
 			"$SKILL_SCOPE"/*/SKILL.md) budget=$BUDGET_SKILL_LINES ;;
 			docs/task-files-reference.md) budget=$BUDGET_TASK_FILES_REFERENCE_LINES ;;
-			README.md | opencode/DESIGN.md | pi/DESIGN.md) budget=$BUDGET_CORPUS_DOC_LINES ;;
+			README.md | opencode/DESIGN.md | pi/DESIGN.md | codex/DESIGN.md) budget=$BUDGET_CORPUS_DOC_LINES ;;
 		esac
 		[[ -n "$budget" ]] || continue
 		assert_present "$file"
 		lines="$(wc -l < "$file")"
 		case "$file" in
-			README.md | opencode/DESIGN.md | pi/DESIGN.md)
+			README.md | opencode/DESIGN.md | pi/DESIGN.md | codex/DESIGN.md)
 				((lines < budget)) || fail_at "$file" "$lines" \
 					"file has $lines lines; corpus docs must stay under $budget"
 				;;

@@ -40,7 +40,7 @@ PI_ORIGIN="https://github.com/ThoDHa/pi.git"
 CM_ORIGIN="https://github.com/ThoDHa/opencode-context-manager.git"
 AGENTS_MD_GENERATOR="$REPO_ROOT/pi/generate-agents-md.sh"
 PI_AGENTS_GENERATOR="$REPO_ROOT/pi/generate-pi-agents.sh"
-COMBOS=("opencode" "claude" "pi" "opencode claude" "opencode pi" "claude pi" "opencode claude pi")
+COMBOS=("opencode" "claude" "pi" "codex" "opencode claude" "opencode pi" "claude pi" "opencode codex" "claude codex" "pi codex" "opencode claude pi" "opencode claude codex" "opencode pi codex" "claude pi codex" "opencode claude pi codex")
 
 mkdir -p "$FIX/logs"
 
@@ -63,6 +63,7 @@ write_shim() { # <name> <version-or-mode>
 write_shim opencode "opencode v9.9.9"
 write_shim claude "9.9.9 (Claude Code)"
 write_shim pi "9.9.9"
+write_shim codex "codex 9.9.9"
 write_shim curl fail
 write_shim npm noop
 ok "tool and network shims planted (versions pinned, feeds fail closed)"
@@ -130,6 +131,12 @@ plant_stamp_user_files() { # <home> <combo>
         *" claude "*)
             mkdir -p "$1/.claude/projects"
             printf 'user-notes\n' >"$1/.claude/projects/notes.md"
+            ;;
+    esac
+    case " $2 " in
+        *" codex "*)
+            mkdir -p "$1/.codex"
+            printf 'user-codex-auth\n' >"$1/.codex/auth.json"
             ;;
     esac
 }
@@ -245,6 +252,29 @@ assert_combo_shapes() { # <home> <repo> <combo>
     esac
 
     case " $combo " in
+        *" codex "*)
+            assert_resolves_to "~/.codex/config.toml deploys from the codex package" \
+                "$home/.codex/config.toml" "$repo/codex/.codex/config.toml"
+            if [ -f "$home/.codex/AGENTS.md" ] && [ ! -L "$home/.codex/AGENTS.md" ]; then
+                ok "~/.codex/AGENTS.md is a real-file copy"
+                fresh_agents_md "$home" "$scratch/ref-$(basename "$home").md"
+                if cmp -s "$home/.codex/AGENTS.md" "$scratch/ref-$(basename "$home").md"; then
+                    ok "~/.codex/AGENTS.md matches a fresh generation resolving through this deployment"
+                else
+                    bad "~/.codex/AGENTS.md does not match a fresh generation"
+                fi
+            else
+                bad "~/.codex/AGENTS.md is missing or is not a real file"
+            fi
+            ;;
+        *)
+            [ ! -e "$home/.codex" ] \
+                && ok "no codex surface exists without the codex install" \
+                || bad "the codex surface exists without the codex install"
+            ;;
+    esac
+
+    case " $combo " in
         *" pi "*)
             [ -e "$home/.pi/agent/.git" ] \
                 && ok "~/.pi/agent is the installer's managed clone" \
@@ -332,6 +362,13 @@ run_combo() { # <combo>: install, shapes, second-run idempotency, user files
                 || bad "the install clobbered claude user data"
             ;;
     esac
+    case " $combo " in
+        *" codex "*)
+            [ "$(cat "$home/.codex/auth.json")" = "user-codex-auth" ] \
+                && ok "codex user data survives both runs" \
+                || bad "the install clobbered codex user data"
+            ;;
+    esac
 
     snap2="$(snapshot_home "$home")"
     if [ "$snap1" = "$snap2" ]; then
@@ -347,7 +384,7 @@ run_combo() { # <combo>: install, shapes, second-run idempotency, user files
 # PATH for the wrong reason.
 BASH_BIN="$(command -v bash)"
 
-section "combination matrix (each tool alone, each pair, all three)"
+section "combination matrix (each tool alone, each pair, each triple, all four)"
 for combo in "${COMBOS[@]}"; do
     run_combo "$combo"
 done

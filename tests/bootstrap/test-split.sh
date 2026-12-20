@@ -71,7 +71,7 @@ fi
 tools_refusal="$(bash bootstrap/setup.sh --ai --tools="pi bogus" </dev/null 2>&1)" \
     && { echo "An unknown --tools name must refuse" >&2; exit 1; }
 grep -Fq 'bogus' <<<"$tools_refusal"
-grep -Fq 'opencode claude pi' <<<"$tools_refusal"
+grep -Fq 'opencode claude pi codex' <<<"$tools_refusal"
 
 # Declaration bridge: the plans' surface previews must match the Makefile
 # declarations exactly, so behavior and tests move together on a change.
@@ -80,6 +80,7 @@ grep -Fxq "PLAN: ai stow packages: $ai_pkgs" <<<"$ai"
 grep -Fxq "PLAN: tool opencode steps: $(bridge TOOL_OPENCODE_STEPS)" <<<"$ai"
 grep -Fxq "PLAN: tool claude steps: $(bridge TOOL_CLAUDE_STEPS)" <<<"$ai"
 grep -Fxq "PLAN: tool pi steps: $(bridge TOOL_PI_STEPS)" <<<"$ai"
+grep -Fxq "PLAN: tool codex steps: $(bridge TOOL_CODEX_STEPS)" <<<"$ai"
 
 # AI_HELPERS derivation: the bridged list must equal the bin/ contents
 # exactly, and the marker probes must read it, so an executable added

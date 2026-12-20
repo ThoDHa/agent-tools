@@ -1,0 +1,7 @@
+# Codex CLI configuration, deployed by the agent-tools codex package
+# (stow). This file is the deployment's ownership marker: sync-agents-md
+# writes ~/.codex/AGENTS.md only while this link resolves into the
+# managing checkout's codex/ package, so a vendor-created ~/.codex is
+# never rewritten by an install for another tool.
+#
+# Codex runs with its defaults on this file; add personal settings below.

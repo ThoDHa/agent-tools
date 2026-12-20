@@ -7,7 +7,7 @@ CONTAINER   := agenttools_dev
 BASE_IMAGE  ?= base_dev:latest
 
 # Stow packages (the shared common surface plus the per-tool configs)
-STOW_PACKAGES_ALL := common opencode claudecode
+STOW_PACKAGES_ALL := common opencode claudecode codex
 STOW_TARGET   := $(HOME)
 
 # ── Bootstrap phase declarations ─────────────────────────────────────────────
@@ -42,9 +42,11 @@ PI_ORIGIN := https://github.com/ThoDHa/pi.git
 # the setup.sh step functions each install target runs, in execution order.
 OPENCODE_PACKAGE := opencode
 CLAUDECODE_PACKAGE := claudecode
+CODEX_PACKAGE := codex
 TOOL_OPENCODE_STEPS := step_stow_opencode step_opencode step_context_manager
 TOOL_CLAUDE_STEPS := step_stow_claude step_claude step_claude_stow step_claude_sync
 TOOL_PI_STEPS := step_stow_pi step_pi step_sync_pi
+TOOL_CODEX_STEPS := step_stow_codex step_codex_stow step_codex_sync
 
 # Print bridge: echo any variable's value to shell consumers
 # (`make print-AI_PACKAGES`), the single channel setup.sh and the
@@ -65,9 +67,11 @@ endif
 endif
 OPENCODE_PRESENT  := $(shell command -v opencode >/dev/null 2>&1 && echo 1)
 CLAUDE_PRESENT    := $(shell command -v claude >/dev/null 2>&1 || test -x "$(HOME)/.local/bin/claude" && echo 1)
+CODEX_PRESENT     := $(shell command -v codex >/dev/null 2>&1 && echo 1)
 OPENCODE_STOW     := $(if $(or $(FORCE_OPENCODE),$(OPENCODE_PRESENT)),opencode)
 CLAUDECODE_STOW   := $(if $(or $(FORCE_CLAUDECODE),$(CLAUDE_PRESENT)),claudecode)
-STOW_PACKAGES     := common $(OPENCODE_STOW) $(CLAUDECODE_STOW)
+CODEX_STOW        := $(if $(or $(FORCE_CODEX),$(CODEX_PRESENT)),codex)
+STOW_PACKAGES     := common $(OPENCODE_STOW) $(CLAUDECODE_STOW) $(CODEX_STOW)
 SKIPPED_PACKAGES  := $(filter-out $(STOW_PACKAGES),$(STOW_PACKAGES_ALL))
 # Rules target path (after stow): used by tests
 OPENCODE_RULES := $(STOW_TARGET)/.config/opencode/rules
@@ -117,6 +121,7 @@ endef
 # install for one tool never rewrites another tool's or a vendor's files.
 pi_deployment_managed = [ -e "$(STOW_TARGET)/.pi/agent/.git" ] && [ "$$(git -C "$(STOW_TARGET)/.pi/agent" config --get remote.origin.url 2>/dev/null)" = "$(PI_ORIGIN)" ]
 claude_deployment_managed = [ -L "$(STOW_TARGET)/.claude/settings.json" ] && case "$$(readlink -f "$(STOW_TARGET)/.claude/settings.json" 2>/dev/null)" in "$(CURDIR)/claudecode/"*) ;; *) false ;; esac
+codex_deployment_managed = [ -L "$(STOW_TARGET)/.codex/config.toml" ] && case "$$(readlink -f "$(STOW_TARGET)/.codex/config.toml" 2>/dev/null)" in "$(CURDIR)/codex/"*) ;; *) false ;; esac
 
 # The stow, stow-ai, and restow recipes end with the pi agents sync when
 # the pi deployment is managed by this checkout and announce the skip when
@@ -354,16 +359,17 @@ sync-pi-agents:
 	fi
 	@echo "Done! pi agents sync pass complete."
 
-# Generate the instruction corpus's compiled AGENTS.md and refresh both
+# Generate the instruction corpus's compiled AGENTS.md and refresh the
 # deployed copies of it in one pass: ~/.pi/agent/AGENTS.md (pi's surface)
-# and ~/.claude/CLAUDE.md (a real-file copy), each refreshed only where
-# that tool's deployment is managed by this checkout (the ownership probes
-# above). Both sides are containment-gated at the write, so a claude-only
-# install never writes into the pi namespace, a pi-only install never
-# writes into the claude one, and a vendor-created namespace is never
-# rewritten by any install: each tool's install stands alone, and the
-# claude copy is written by generation, never by linking, so neither
-# install depends on the other's deployment or on the checkout's layout.
+# and ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md (real-file copies), each
+# refreshed only where that tool's deployment is managed by this checkout
+# (the ownership probes above). All three sides are containment-gated at
+# the write, so a claude-only install never writes into the pi namespace,
+# a pi-only install never writes into the claude or codex ones, and a
+# vendor-created namespace is never rewritten by any install: each tool's
+# install stands alone, and the claude and codex copies are written by
+# generation, never by linking, so no install depends on another tool's
+# deployment or on the checkout's layout.
 sync-agents-md:
 	@echo "Syncing AGENTS.md with the rules corpus..."
 	@test -f $(AGENTS_MD_GENERATOR) || (echo "ERROR: Generator script not found at $(AGENTS_MD_GENERATOR)" && exit 1)
@@ -379,6 +385,14 @@ sync-agents-md:
 		$(AGENTS_MD_GENERATOR) "$(STOW_TARGET)/.claude/CLAUDE.md" || exit 1; \
 	else \
 		echo "Skipping ~/.claude/CLAUDE.md refresh (no managed claude deployment: ~/.claude/settings.json must be a link resolving into this checkout)"; \
+	fi; \
+	if $(codex_deployment_managed); then \
+		if [ -L "$(STOW_TARGET)/.codex/AGENTS.md" ]; then \
+			rm -f "$(STOW_TARGET)/.codex/AGENTS.md"; \
+		fi; \
+		$(AGENTS_MD_GENERATOR) "$(STOW_TARGET)/.codex/AGENTS.md" || exit 1; \
+	else \
+		echo "Skipping ~/.codex/AGENTS.md refresh (no managed codex deployment: ~/.codex/config.toml must be a link resolving into this checkout)"; \
 	fi; \
 	echo "Done! AGENTS.md sync pass complete."
 
@@ -667,6 +681,12 @@ ifneq ($(CLAUDE_PRESENT),)
 else
 	@echo "  Skipping claudecode checks (claude not installed)"
 endif
+ifneq ($(CODEX_PRESENT),)
+	@test -L $(STOW_TARGET)/.codex/config.toml || (echo "FAIL: ~/.codex/config.toml link missing" && exit 1)
+	@echo "    ~/.codex/config.toml OK"
+else
+	@echo "  Skipping codex checks (codex not installed)"
+endif
 	@echo "  Checking the deployed AGENTS.md copies (content-resolution)..."
 	@if $(claude_deployment_managed); then \
 		check_tmp=$$(mktemp -d) || exit 1; \
@@ -682,6 +702,21 @@ endif
 		echo "    ~/.claude/CLAUDE.md matches the generated bytes OK"; \
 	else \
 		echo "    Skipping ~/.claude/CLAUDE.md (not managed by this checkout)"; \
+	fi; \
+	if $(codex_deployment_managed); then \
+		check_tmp=$$(mktemp -d) || exit 1; \
+		if ! $(AGENTS_MD_GENERATOR) "$$check_tmp/AGENTS.md" >/dev/null 2>&1; then \
+			rm -rf "$$check_tmp"; \
+			echo "FAIL: fresh codex AGENTS.md generation failed" && exit 1; \
+		fi; \
+		if ! cmp -s "$$check_tmp/AGENTS.md" "$(STOW_TARGET)/.codex/AGENTS.md"; then \
+			rm -rf "$$check_tmp"; \
+			echo "FAIL: ~/.codex/AGENTS.md does not match a fresh generation of the rules; run 'make sync-agents-md'" && exit 1; \
+		fi; \
+		rm -rf "$$check_tmp"; \
+		echo "    ~/.codex/AGENTS.md matches the generated bytes OK"; \
+	else \
+		echo "    Skipping ~/.codex/AGENTS.md (not managed by this checkout)"; \
 	fi
 	@echo "Symlink tests passed!"
 
@@ -911,10 +946,12 @@ help:
 	@echo "Claude Code Configuration:"
 	@echo "  make stow-claudecode    - Stow claudecode package (settings, skills)"
 	@echo "  make unstow-claudecode  - Unstow claudecode package"
+	@echo "  make stow-codex         - Stow codex package (config.toml ownership marker)"
+	@echo "  make unstow-codex       - Unstow codex package"
 	@echo ""
 	@echo "Compiled Instruction Surfaces:"
 	@echo "  make sync-pi-agents     - Compile ~/.pi/agent/agents from the fleet"
-	@echo "  make sync-agents-md     - Generate AGENTS.md and refresh both deployed copies (pi and claude)"
+	@echo "  make sync-agents-md     - Generate AGENTS.md and refresh the deployed copies (pi, claude, codex)"
 	@echo "  make pin-manager-body   - Regenerate the manager body digest pin (rejects missing or empty body)"
 	@echo ""
 	@echo "Testing:"
