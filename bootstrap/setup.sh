@@ -133,20 +133,6 @@ source_nvm
 
 # ── Base-completion evidence ────────────────────────────────────────────
 
-# The AI deployment markers: an agents tree or any deployed helper link
-# means the machine opted into the AI phase at some point. Mirrors the
-# Makefile's AI_DEPLOYED probe. Args: <helper name list> (the caller reads
-# AI_HELPERS through the bridge, so a failed declaration read fails the
-# step loudly instead of reporting markers absent).
-ai_markers_present() {
-    local h
-    [ -e "$HOME/.agents" ] && return 0
-    for h in $1; do
-        [ -e "$HOME/.local/bin/$h" ] && return 0
-    done
-    return 1
-}
-
 # Whether the base phase has deployed on this machine: the stamp, or the
 # manual-stow fallback (a ~/.zshrc symlink resolving into a dotfiles
 # checkout's shell package, the stow layout signature) so hand-stowed
