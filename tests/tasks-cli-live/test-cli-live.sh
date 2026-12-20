@@ -43,11 +43,13 @@ TASKS="$DEPLOY_HOME/.local/bin/tasks"
 
 repo_dirty_before="$(git -C "$REPO_ROOT" status --porcelain)"
 
-run_t() { # <cwd> [env assignments...] -- <args...>; runs the deployed
-    # command from a project directory with the fixture dev root
+run_bin() { # <binary> <cwd> [env assignments...] -- <args...>; runs a
+    # tasks binary from a project directory with the fixture dev root
+    local bin="$1"
+    shift
     local cwd="$1"
     shift
-    local -a env_args=() cmd=()
+    local -a env_args=()
     while [ "$1" != "--" ]; do
         env_args+=("$1")
         shift
@@ -55,8 +57,10 @@ run_t() { # <cwd> [env assignments...] -- <args...>; runs the deployed
     shift
     (cd "$cwd" && env -u TASKS_DIR -u TASKS_TEST_CLOCK -u TASKS_SESSION \
         HOME="$DEPLOY_HOME" TASKS_DEV_ROOT="$DEV_ROOT" \
-        "${env_args[@]}" "$TASKS" "$@")
+        "${env_args[@]}" "$bin" "$@")
 }
+run_t() { run_bin "$TASKS" "$@"; }       # the deployed command
+run_base() { run_bin "$baseline" "$@"; } # the transferred baseline binary
 
 gen_of() { sed -n 's/^generation //p' "$1.claim" | head -1; }
 
@@ -279,8 +283,6 @@ else
     bad "the Owner field does not record a race winner: '$winner_session'"
 fi
 race_token="$(gen_of "$STORE/beta/current/$race_task")"
-winner_session="racer-a"
-grep -q "racer-a" "$STORE/beta/current/$race_task.claim" || winner_session="racer-b"
 run_t "$DEV_ROOT/beta" TASKS_SESSION="$winner_session" -- release "$race_task" --generation "$race_token" >/dev/null 2>&1
 [ ! -f "$STORE/beta/current/$race_task.claim" ] \
     && ok "the winner's tokened release cleans up" \
@@ -298,37 +300,31 @@ else
 fi
 
 live_out="$(run_t "$DEV_ROOT/beta" -- list)"
-base_out="$(cd "$DEV_ROOT/beta" && env -u TASKS_DIR -u TASKS_TEST_CLOCK -u TASKS_SESSION \
-    HOME="$DEPLOY_HOME" TASKS_DEV_ROOT="$DEV_ROOT" "$baseline" list)"
+base_out="$(run_base "$DEV_ROOT/beta" -- list)"
 assert_eq "list output is byte-identical under both binaries" "$live_out" "$base_out"
 
 live_out="$(run_t "$DEV_ROOT/beta" -- show "$race_task")"
-base_out="$(cd "$DEV_ROOT/beta" && env -u TASKS_DIR -u TASKS_TEST_CLOCK -u TASKS_SESSION \
-    HOME="$DEPLOY_HOME" TASKS_DEV_ROOT="$DEV_ROOT" "$baseline" show "$race_task")"
+base_out="$(run_base "$DEV_ROOT/beta" -- show "$race_task")"
 assert_eq "show output is byte-identical under both binaries" "$live_out" "$base_out"
 
 live_out="$(run_t "$DEV_ROOT/beta" -- lint 2>&1)"
-base_out="$(cd "$DEV_ROOT/beta" && env -u TASKS_DIR -u TASKS_TEST_CLOCK -u TASKS_SESSION \
-    HOME="$DEPLOY_HOME" TASKS_DEV_ROOT="$DEV_ROOT" "$baseline" lint 2>&1)"
+base_out="$(run_base "$DEV_ROOT/beta" -- lint 2>&1)"
 assert_eq "lint output is byte-identical under both binaries" "$live_out" "$base_out"
 
 live_out="$(run_t "$DEV_ROOT/beta" -- doctor 2>&1)"
-base_out="$(cd "$DEV_ROOT/beta" && env -u TASKS_DIR -u TASKS_TEST_CLOCK -u TASKS_SESSION \
-    HOME="$DEPLOY_HOME" TASKS_DEV_ROOT="$DEV_ROOT" "$baseline" doctor 2>&1)"
+base_out="$(run_base "$DEV_ROOT/beta" -- doctor 2>&1)"
 assert_eq "doctor output is byte-identical under both binaries" "$live_out" "$base_out"
 
 live_out="$(run_t "$FIX" -- projects)"
-base_out="$(cd "$FIX" && env -u TASKS_DIR -u TASKS_TEST_CLOCK -u TASKS_SESSION \
-    HOME="$DEPLOY_HOME" TASKS_DEV_ROOT="$DEV_ROOT" "$baseline" projects)"
+base_out="$(run_base "$FIX" -- projects)"
 assert_eq "projects output is byte-identical under both binaries" "$live_out" "$base_out"
 
 render_a="$FIX/render-a"
 render_b="$FIX/render-b"
 cp -r "$STORE/alphapin" "$render_a"
 cp -r "$STORE/alphapin" "$render_b"
-run_t "$FIX" -- render --dir "$render_a" >/dev/null 2>&1
-(cd "$FIX" && env -u TASKS_DIR -u TASKS_TEST_CLOCK -u TASKS_SESSION \
-    HOME="$DEPLOY_HOME" TASKS_DEV_ROOT="$DEV_ROOT" "$baseline" render --dir "$render_b") >/dev/null 2>&1
+run_t "$FIX" TASKS_TEST_CLOCK="2026-06-10 12:00" -- render --dir "$render_a" >/dev/null 2>&1
+run_base "$FIX" TASKS_TEST_CLOCK="2026-06-10 12:00" -- render --dir "$render_b" >/dev/null 2>&1
 if cmp -s "$render_a/dashboard.md" "$render_b/dashboard.md"; then
     ok "the rendered dashboard is byte-identical under both binaries"
 else
@@ -337,8 +333,8 @@ fi
 # The pinned-clock shape: identical inputs and evaluation time produce
 # byte-identical output per binary and across binaries.
 live_out="$(run_t "$DEV_ROOT/beta" TASKS_TEST_CLOCK="2026-06-10 12:00" TASKS_DIR="$STORE/alphapin" -- render --dir "$STORE/alphapin")"
-base_out="$(cd "$DEV_ROOT/beta" && env -u TASKS_SESSION HOME="$DEPLOY_HOME" TASKS_DEV_ROOT="$DEV_ROOT" \
-    TASKS_TEST_CLOCK="2026-06-10 12:00" TASKS_DIR="$STORE/alphapin" "$baseline" render --dir "$STORE/alphapin")"
+base_out="$(run_base "$DEV_ROOT/beta" TASKS_TEST_CLOCK="2026-06-10 12:00" TASKS_DIR="$STORE/alphapin" \
+    -- render --dir "$STORE/alphapin")"
 assert_eq "a pinned-clock render is byte-identical under both binaries" "$live_out" "$base_out"
 
 section "close-out"
