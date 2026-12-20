@@ -10540,6 +10540,7 @@ ro_sealed_before="$(cat "$f_ro1")"
 if ((EUID == 0)); then
 	skip_test "a truncating redirect to a sealed task file is denied (root is immune to permission bits)"
 	skip_test "an appending redirect to a sealed task file is denied (root is immune to permission bits)"
+	skip_test "the denied writes leave the sealed content untouched (root is immune to permission bits)"
 else
 	( >"$f_ro1" ) 2>/dev/null && bad "a truncating redirect to a sealed task file is denied" || ok "a truncating redirect to a sealed task file is denied"
 	( printf 'trespass\n' >>"$f_ro1" ) 2>/dev/null && bad "an appending redirect to a sealed task file is denied" || ok "an appending redirect to a sealed task file is denied"
