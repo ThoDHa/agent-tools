@@ -253,6 +253,9 @@ assert_combo_shapes() { # <home> <repo> <combo>
 
     case " $combo " in
         *" codex "*)
+            [ ! -e "$home/DESIGN.md" ] \
+                && ok "no repo doc deploys into the home (the stow-local-ignore holds)" \
+                || bad "the codex package deployed a repo doc into the home"
             assert_resolves_to "~/.codex/config.toml deploys from the codex package" \
                 "$home/.codex/config.toml" "$repo/codex/.codex/config.toml"
             if [ -f "$home/.codex/AGENTS.md" ] && [ ! -L "$home/.codex/AGENTS.md" ]; then
