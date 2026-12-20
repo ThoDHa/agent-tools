@@ -1,0 +1,70 @@
+diff --git a/retarget-work/a/Makefile b/retarget-work/b/Makefile
+index 3c5af5d..af8b4df 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,13 +1,19 @@
+-# The tasks CLI binary this store owns: the real file. Consumers in other
+-# repos resolve their deployed entries through relative repo-side symlinks
+-# pointing here, keeping every external path working unchanged.
+-TASKS_BIN := $(CURDIR)/bin/tasks
+-
+-# The sibling dotfiles checkout whose repo-side symlinks point back into
+-# this store; the cross-check gate runs one of its staying suites through
+-# that chain. Resolved from this Makefile's location so the check works
+-# from any cwd make is invoked with inside the store.
+-DOTFILES_ROOT := $(abspath $(CURDIR)/../.dotfiles)
++# The tasks CLI binary the maintenance targets run: the deployed
++# ~/.local/bin/tasks entry. The ?= keeps the target overridable from the
++# environment or the command line (tests and foreign checkouts drive the
++# targets with their own binary), and the default stays correct across the
++# cutover: the deployed chain resolves into this store's bin/tasks until
++# the switch re-points it into agent-tools.
++TASKS_BIN ?= $(HOME)/.local/bin/tasks
++
++# The sibling checkout carrying the transferred suites and the tasks CLI
++# source; the cross-check gate runs one of its staying suites from that
++# checkout, so the suite resolves its harness and binary inside the
++# sibling and the fixed deployment geometry (the sibling beside this
++# store) stays exercised. Resolved from this Makefile's location so the
++# check works from any cwd make is invoked with inside the store;
++# overridable for nonstandard placements.
++SIBLING_ROOT ?= $(abspath $(CURDIR)/../agent-tools)
+ 
+ # Board slices: directories carrying a current/ layout, the structural
+ # board marker `tasks init` always lays out and the code directories
+@@ -52,17 +58,16 @@ test-tasks-hazard:
+ 	@echo "Testing tasks CLI parser hazard pins..."
+ 	@bash tests/tasks/test-tasks-hazard.sh
+ 
+-# The two-sided seam check: one representative dotfiles staying suite,
+-# invoked from this store so the suite resolves its REPO_ROOT in the
+-# sibling dotfiles checkout and reaches this store's real binary and
+-# harness through the repo-side relative symlinks, exercising the exact
+-# deployed chain end to end. The dependency is two-sided by design: this
+-# gate needs the sibling checkout beside this repo (the fixed deployment
+-# geometry), and the dotfiles container verify covers the reverse leg
+-# through its /root/tasks store mount.
++# The seam check against the sibling: one representative agent-tools
++# staying suite, invoked from this store so the gate proves the fixed
++# deployment geometry (the sibling checkout beside the store, its suites
++# and binary resolvable from the store side). The reverse leg is
++# agent-tools' container verify, which mounts this store read-only at its
++# host path so the transferred battery's maintenance sections resolve it
++# in-container.
+ cross-check:
+-	@echo "Cross-checking a dotfiles staying suite through the symlink chain..."
+-	@bash "$(DOTFILES_ROOT)/tests/task-metrics/test-task-metrics.sh"
++	@echo "Cross-checking an agent-tools staying suite through the sibling checkout..."
++	@bash "$(SIBLING_ROOT)/tests/task-metrics/test-task-metrics.sh"
+ 
+ # ── Boards ────────────────────────────────────────────────────────────────────
+ 
+@@ -177,7 +182,7 @@ help:
+ 	@echo "  make test               - Run the store test suite (the moved gates)"
+ 	@echo "  make test-tasks         - Verify the tasks board tool"
+ 	@echo "  make test-tasks-hazard  - Verify the tasks CLI parser hazard pins (FM-1..FM-12)"
+-	@echo "  make cross-check        - Run one dotfiles staying suite through the repo-side symlink chain"
++	@echo "  make cross-check        - Run one agent-tools staying suite through the sibling checkout"
+ 	@echo ""
+ 	@echo "Boards:"
+ 	@echo "  make render-dashboards  - Render every board slice dashboard.md, then the store-root parent (the default target)"

@@ -35,10 +35,13 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/tests/lib/harness.sh"
 
 # Assertion total for the self-pin: 19 pinned targets x 4 (one make -n
-# exit check plus three gate checks) + 4 detector self-test checks + 5
-# outer-edge and derived-set checks (check gates, acyclicity, verify
-# chain, wiring-line count, target-universe diff).
-EXPECTED_ASSERTIONS=81
+# exit check plus three gate checks; the array below carries 19 entries
+# after test-maintenance-retarget joined) + 4 detector self-test checks +
+# 5 outer-edge and derived-set checks (check gates, acyclicity, verify
+# chain, wiring-line count, target-universe diff). The pre-existing
+# comment said 19 against an 18-entry array; corrected here with the
+# addition.
+EXPECTED_ASSERTIONS=85
 
 # Every suite target a landing gate list can name that is not itself a
 # corpus gate, the pin's own target, and the two aggregates whose
@@ -49,6 +52,7 @@ WIRED_TARGETS=(
 	test-rules
 	test-tasks
 	test-tasks-hazard
+	test-maintenance-retarget
 	test-task-metrics
 	test-task-access-drift
 	test-task-access-replay
@@ -110,7 +114,7 @@ verify_dry_run="$(make -C "$REPO_ROOT" -n verify 2>&1)"
 assert_contains "verify: dry run chains to verify-inner (the gate-carrying aggregate)" "$verify_dry_run" "make verify-inner"
 
 wired_line_count="$(grep -cE '^[A-Za-z0-9_.-]+:[[:space:]]*\$\(CORPUS_GATES\)' "$REPO_ROOT/Makefile")"
-assert_eq 'Makefile wiring lines matching ": $(CORPUS_GATES)" number exactly 16' "16" "$wired_line_count"
+assert_eq 'Makefile wiring lines matching ": $(CORPUS_GATES)" number exactly 17' "17" "$wired_line_count"
 
 declared_gates="$(sed -nE 's/^CORPUS_GATES[[:space:]]*[:?+]?=[[:space:]]*(.*)$/\1/p' "$REPO_ROOT/Makefile")"
 discovered_universe="$(grep -oE '^test[A-Za-z0-9_-]*:' "$REPO_ROOT/Makefile" | sed 's/:$//' | LC_ALL=C sort -u)"

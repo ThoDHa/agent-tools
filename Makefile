@@ -84,7 +84,7 @@ PI_AGENTS_GENERATOR := $(CURDIR)/pi/generate-pi-agents.sh
 AGENTS_MD_GENERATOR := $(CURDIR)/pi/generate-agents-md.sh
 
 .PHONY: all stow unstow restow dry-run status install uninstall run help bootstrap-ai stow-ai clean-stow clean-stow-opencode build-ai run-ai check-bootstrap test-bootstrap-install install-opencode install-claude install-pi
-.PHONY: readopt test test-links test-rules test-task-metrics test-task-access-drift test-task-access-replay test-task-access-tierb test-task-storage-opencode test-task-storage-adversarial test-pi-extractor test-oc-continue test-pi test-smoke lint-corpus test-gate-wiring test-tasks test-tasks-hazard check verify-inner
+.PHONY: readopt test test-links test-rules test-task-metrics test-task-access-drift test-task-access-replay test-task-access-tierb test-task-storage-opencode test-task-storage-adversarial test-pi-extractor test-oc-continue test-pi test-smoke lint-corpus test-gate-wiring test-tasks test-tasks-hazard test-maintenance-retarget check verify-inner
 .PHONY: stow-claudecode sync-pi-agents sync-agents-md pin-manager-body test-agents-md test-pi-agents
 
 # Default target
@@ -567,7 +567,7 @@ endef
 CORPUS_GATES := lint-corpus test-agents-md test-pi-agents
 
 # Test deployment completeness, symlinks, and opencode rules loading
-test: lint-corpus test-gate-wiring test-smoke test-links check-bootstrap test-bootstrap-install test-rules test-task-metrics test-tasks test-tasks-hazard test-pi-extractor test-oc-continue test-agents-md test-pi-agents test-pi test-task-storage-opencode test-task-storage-adversarial
+test: lint-corpus test-gate-wiring test-smoke test-links check-bootstrap test-bootstrap-install test-rules test-task-metrics test-tasks test-tasks-hazard test-maintenance-retarget test-pi-extractor test-oc-continue test-agents-md test-pi-agents test-pi test-task-storage-opencode test-task-storage-adversarial
 	@echo ""
 	@echo "All tests passed!"
 
@@ -779,6 +779,14 @@ test-tasks-hazard: $(CORPUS_GATES)
 	@echo "Testing the tasks parser hazard pins..."
 	@bash tests/tasks-cli/tasks/test-tasks-hazard.sh
 
+# The store maintenance retarget: the prepared Makefile change proven
+# against a fixture store with the repo binary driving the targets (the
+# suite is pre/post-landing aware, so it stays green across the user's
+# store-side landing)
+test-maintenance-retarget: $(CORPUS_GATES)
+	@echo "Testing the store maintenance retarget..."
+	@bash tests/tasks-maintenance/test-maintenance-retarget.sh
+
 # Test that the generated pi AGENTS.md matches a fresh generation of the rules
 test-agents-md:
 	@echo "Testing pi AGENTS.md sync (~/.pi/agent/AGENTS.md vs rules)..."
@@ -885,6 +893,7 @@ help:
 	@echo "  make test-rules  - Verify opencode loads all rules files"
 	@echo "  make test-tasks  - Run the transferred tasks board battery"
 	@echo "  make test-tasks-hazard - Run the transferred parser hazard pins"
+	@echo "  make test-maintenance-retarget - Prove the store maintenance targets run with an external binary (the prepared retarget)"
 	@echo "  make test-oc-continue - Verify the oc-continue runner"
 	@echo "  make test-agents-md - Verify ~/.pi/agent/AGENTS.md matches a fresh generation of the rules"
 	@echo "  make test-pi-agents - Verify ~/.pi/agent/agents matches a fresh compilation of the fleet"
