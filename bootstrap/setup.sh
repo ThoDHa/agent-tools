@@ -674,6 +674,10 @@ if [ "$BOOTSTRAP_PLAN" = "0" ]; then
     if [ "$WANT_PI" = "1" ]; then
         command -v npm >/dev/null || { echo "Missing npm; install Node.js and re-run." >&2; exit 1; }
     fi
+    if [ ! -w "$HOME" ]; then
+        echo "ERROR: $HOME is not writable by this user; the stow deployment cannot create its links there. Fix the home directory permissions and re-run." >&2
+        exit 1
+    fi
 fi
 if [ "$WANT_OPENCODE" = "1" ]; then run_tool_steps opencode; else echo "  Skipping OpenCode (not selected)"; fi
 if [ "$WANT_CLAUDE"   = "1" ]; then run_tool_steps claude;    else echo "  Skipping Claude Code (not selected)"; fi
