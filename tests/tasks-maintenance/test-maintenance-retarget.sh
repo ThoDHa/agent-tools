@@ -13,7 +13,12 @@
 # clean round-trip with .lock claim state kept, the override being what
 # enables the external binary, and byte-level equivalence of every swept
 # dashboard against the transferred baseline binary extracted from the
-# pinned carrier commit.
+# pinned carrier commit. The equivalence comparison follows the copy
+# pattern: one fixture store, cp -r for the baseline side, so both
+# binaries sweep byte-identical board content and any dashboard delta
+# is a binary delta, never fixture-creation variance (wall-clock stamps
+# baked into the seeded task files would otherwise leak into the
+# comparison as flakes).
 #
 # The live store is never written: every invocation runs from fixture
 # copies with fixture BOARDS and a fixture TASKS_DEV_ROOT, and the suite
@@ -208,16 +213,25 @@ if git -C "$REPO_ROOT" cat-file blob "$BASELINE_REF:bin/tasks" >"$baseline" 2>/d
 else
     bad "the baseline blob at $BASELINE_REF:bin/tasks is unavailable; bump BASELINE_REF only with a deliberate CLI change"
 fi
-base_devroot="$(make_fixture_store baseline)"
+# One fixture store swept by both binaries: the repo binary renders the
+# original, the cp -r copy is rendered by the baseline, and cmp is then a
+# pure binary-equivalence proof over identical board content.
+eq_devroot="$(make_fixture_store equiv)"
+eq_store="$eq_devroot/tasks"
 if [ "$LANDING_STATE" = "pre" ]; then
-    (cd "$base_devroot/tasks" && git apply "$PATCH") >/dev/null 2>&1
+    (cd "$eq_store" && git apply "$PATCH") >/dev/null 2>&1
 fi
+base_devroot="$FIX/equiv-baseline-dev"
+cp -r "$eq_devroot" "$base_devroot"
+(cd "$eq_store" && env -u TASKS_DIR -u TASKS_TEST_CLOCK \
+    TASKS_DEV_ROOT="$eq_devroot" TASKS_BIN="$REPO_ROOT/bin/tasks" \
+    make -s render-dashboards) >/dev/null 2>&1
 (cd "$base_devroot/tasks" && env -u TASKS_DIR -u TASKS_TEST_CLOCK \
     TASKS_DEV_ROOT="$base_devroot" TASKS_BIN="$baseline" \
     make -s render-dashboards) >/dev/null 2>&1
 for board in alpha beta ""; do
     board_rel="${board:+$board/}dashboard.md"
-    if cmp -s "$store/$board_rel" "$base_devroot/tasks/$board_rel"; then
+    if cmp -s "$eq_store/$board_rel" "$base_devroot/tasks/$board_rel"; then
         ok "the ${board:-parent} dashboard is byte-identical under both binaries"
     else
         bad "the ${board:-parent} dashboard differs between the repo binary and the baseline"
