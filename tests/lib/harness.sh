@@ -1,1 +1,1 @@
-../../../tasks/tests/lib/harness.sh
+../tasks-cli/lib/harness.sh

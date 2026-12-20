@@ -1,0 +1,1 @@
+../../../../rules/qhaway-memory.md
