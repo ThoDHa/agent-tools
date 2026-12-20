@@ -9,7 +9,7 @@ set -e
 # library from its git toplevel, falling back to the conventional clone
 # location for a copy running outside any repository.
 SCRIPT_FILE="$(readlink -f "${BASH_SOURCE[0]}")"
-source "$(git -C "$(dirname "$SCRIPT_FILE")" rev-parse --show-toplevel 2>/dev/null || echo "$HOME/.dotfiles")/lib/rules-generator-common.sh"
+source "$(git -C "$(dirname "$SCRIPT_FILE")" rev-parse --show-toplevel 2>/dev/null || echo "$HOME/dev/agent-tools")/lib/rules-generator-common.sh"
 
 rules_generator_init "$HOME/.pi/agent/AGENTS.md" "$@"
 

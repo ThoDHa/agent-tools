@@ -71,4 +71,4 @@ When working under task files, each iteration MUST be recorded in the Work Log u
 
 ---
 
-Conformance is canonical in the core rule's [Conformance](../../../../opencode/.config/opencode/rules/core.md#conformance) section.
+Conformance is canonical in the core rule's [Conformance](../../rules/core.md#conformance) section.

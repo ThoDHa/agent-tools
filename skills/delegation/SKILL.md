@@ -209,4 +209,4 @@ No failure is hidden or minimized, under either mode. Without a standing restart
 
 ---
 
-Conformance is canonical in the core rule's [Conformance](../../../../opencode/.config/opencode/rules/core.md#conformance) section.
+Conformance is canonical in the core rule's [Conformance](../../rules/core.md#conformance) section.

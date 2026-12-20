@@ -1,10 +1,10 @@
 # Task-Files Reference
 
-Plain human documentation for the task-files protocol: the store geometry, the formats and templates, the naming convention, the ID tables, the lifecycle states, and the `tasks` CLI surface. This file is not part of any LLM loading path: no harness discovery mechanism reads it and it is not stowed; it exists for the user and the protocol record. The normative owners of what is documented here are the [task-files skill](../agents/.agents/skills/task-files/SKILL.md), which carries the behavioral protocol, and the `tasks` CLI, which enforces the mechanics; each section below cites its owner. Where this file and an owner disagree, the owner governs.
+Plain human documentation for the task-files protocol: the store geometry, the formats and templates, the naming convention, the ID tables, the lifecycle states, and the `tasks` CLI surface. This file is not part of any LLM loading path: no harness discovery mechanism reads it and it is not stowed; it exists for the user and the protocol record. The normative owners of what is documented here are the [task-files skill](../skills/task-files/SKILL.md), which carries the behavioral protocol, and the `tasks` CLI, which enforces the mechanics; each section below cites its owner. Where this file and an owner disagree, the owner governs.
 
 ## The Store
 
-Normative owner: the skill's [Board Access Rides the Tasks CLI](../agents/.agents/skills/task-files/SKILL.md#board-access-rides-the-tasks-cli) mandate. The layout exists so implementations understand the system, not so they can navigate it by hand.
+Normative owner: the skill's [Board Access Rides the Tasks CLI](../skills/task-files/SKILL.md#board-access-rides-the-tasks-cli) mandate. The layout exists so implementations understand the system, not so they can navigate it by hand.
 
 ### Required Structure
 
@@ -26,7 +26,7 @@ Boards live in one central store rather than in project workspaces: the store ro
         └── PREFIX-N-YYYYMMDD-HHMM-task-description.md  # Archived task files
 ```
 
-`tasks init` lays out `dashboard.md`, `current/`, and `archive/` at the top of a project slice, and `reports/` appears with the first report deposit (see [Reports Namespace](../agents/.agents/skills/task-files/SKILL.md#reports-namespace)); task files and reports never sit loose at the slice top: every individual task file lives in `current/` or `archive/`, and verbatim agent reports live under `reports/`. When a task is moved to the dashboard's Archive table through `tasks archive`, its file MUST be moved from `current/` into `archive/`; its reports never move. The slice is dedicated to task tracking; other artifacts (for example `.opencode/no-verify.log`) live in their own project trees, never inside the store.
+`tasks init` lays out `dashboard.md`, `current/`, and `archive/` at the top of a project slice, and `reports/` appears with the first report deposit (see [Reports Namespace](../skills/task-files/SKILL.md#reports-namespace)); task files and reports never sit loose at the slice top: every individual task file lives in `current/` or `archive/`, and verbatim agent reports live under `reports/`. When a task is moved to the dashboard's Archive table through `tasks archive`, its file MUST be moved from `current/` into `archive/`; its reports never move. The slice is dedicated to task tracking; other artifacts (for example `.opencode/no-verify.log`) live in their own project trees, never inside the store.
 
 ### Project-to-Store Mapping
 
@@ -59,7 +59,7 @@ The kebab-case rule governs the **description component of the filename** only; 
 
 ## Reports Namespace Layout
 
-Normative owner: the skill's [Reports Namespace](../agents/.agents/skills/task-files/SKILL.md#reports-namespace) section, which carries the behavioral rules (permanence, never-move-on-archive, the report-body contract); this section documents the layout those rules bind.
+Normative owner: the skill's [Reports Namespace](../skills/task-files/SKILL.md#reports-namespace) section, which carries the behavioral rules (permanence, never-move-on-archive, the report-body contract); this section documents the layout those rules bind.
 
 Verbatim agent reports live as files under the board's `reports/` directory in the store slice, deposited through `tasks report`, not inline in task files:
 
@@ -160,7 +160,7 @@ Cell rules:
 
 - In every lane, the `Task` cell MUST be a markdown link whose text follows the `ID: Descriptive Name` form: the ID is the filename's leading Task ID component (e.g. `AUTH-1`), and the descriptive name is the task's `# Task:` title, filename-derived when the title is missing, in title case per [File Naming Convention](#file-naming-convention). When the filename carries no leading Task ID component, the text falls back to the bare descriptive name. The target is `./current/<file>.md` while active or `./archive/<file>.md` once archived.
 - In Triage, Ready, and Blocked/Cancelled tables, `Created` and `Updated` MUST each hold only a `YYYY-MM-DD HH:MM` timestamp, drawn from the task file's **Created** and **Updated** header fields. `Created` is set once and MUST NOT change; `Updated` moves with every change, so a waiting task's age stays visible. Use `N/A` when no creation timestamp is derivable.
-- In Progress: `Progress` MUST be only a completion percentage (`10%`, `45%`), never a summary or status phrase. The at-a-glance summary lives in the task file's [Latest Update field](../agents/.agents/skills/task-files/SKILL.md#latest-update-field).
+- In Progress: `Progress` MUST be only a completion percentage (`10%`, `45%`), never a summary or status phrase. The at-a-glance summary lives in the task file's [Latest Update field](../skills/task-files/SKILL.md#latest-update-field).
 - Completed/Archive: `Duration` MUST be only an elapsed time value (`3h 20m`, `2d 4h`, `45m`) or `N/A`. It is the wall-clock span from the first Work Log entry anchor to the last, the exact span the CLI derives at closure, and it includes Blocked periods and idle waits; only the anchors bound it. Never a date, description, or placeholder like `-` or `TBD`.
 
 ### Index Maintenance
@@ -177,11 +177,11 @@ The master index and individual task files MUST remain synchronized at all times
 | Task blocked (`tasks set`) or cancelled (`tasks close --cancelled`) | The row moves to Blocked/Cancelled; the reason is recorded in the task file (never the dashboard) |
 | Any task file write | The dashboard's "Last updated" footer reflects the newest **Updated** stamp in the same render |
 
-No hand step completes any row: the render-only discipline holds in single-session and concurrent operation alike, and the board lock that [Concurrency and Multi-Session Safety](../agents/.agents/skills/task-files/SKILL.md#concurrency-and-multi-session-safety) governs is what makes the same-render guarantee hold when sessions share the board.
+No hand step completes any row: the render-only discipline holds in single-session and concurrent operation alike, and the board lock that [Concurrency and Multi-Session Safety](../skills/task-files/SKILL.md#concurrency-and-multi-session-safety) governs is what makes the same-render guarantee hold when sessions share the board.
 
 ## The Global Dashboard
 
-Normative owner: the `tasks` CLI; `tasks --help` is the authority on both global verbs. The skill's [Board Access Rides the Tasks CLI](../agents/.agents/skills/task-files/SKILL.md#board-access-rides-the-tasks-cli) mandate names the read verb as the sanctioned store-root read.
+Normative owner: the `tasks` CLI; `tasks --help` is the authority on both global verbs. The skill's [Board Access Rides the Tasks CLI](../skills/task-files/SKILL.md#board-access-rides-the-tasks-cli) mandate names the read verb as the sanctioned store-root read.
 
 The global dashboard is the store root's own derived `dashboard.md`, one attention view aggregated from every slice's dashboard, rebuilt only by the `tasks` CLI and never hand-edited; the file's own provenance note says as much. The reserved-name rule beneath it is the CLI's board-location contract: the store root never resolves as a board, every resolution shape (an explicit `--dir` or `--project`, an exported `TASKS_DIR`, init's create mode) refuses it by name, and the refusal points at the two store-wide views, `tasks render --global` and `tasks dashboard --global`.
 
@@ -193,7 +193,7 @@ The read verb `tasks dashboard --global [--json] [--aging-days N]` is read-only 
 
 ## Cross-Board Links
 
-Normative owner: the `tasks` CLI, which owns the verb, the gates, and the read surfaces; the skill's [Cross-Reference Convention](../agents/.agents/skills/task-files/SKILL.md#cross-reference-convention) owns the behavioral rule for when a link may exist.
+Normative owner: the `tasks` CLI, which owns the verb, the gates, and the read surfaces; the skill's [Cross-Reference Convention](../skills/task-files/SKILL.md#cross-reference-convention) owns the behavioral rule for when a link may exist.
 
 A link set couples open work across boards: related tasks on different project slices that close together. Every member's task file carries a `**Linked:**` field line in the body, bound only before the `## Work Log` heading exactly like the dependency field forms, holding space-separated `project/TASK-ID` tokens naming the other members. The token grammar is project-qualified (the project segment matches the flat store-slice name charset, the ID segment the task-ID shape), so a link token never collides with a bare dependency token: the two grammars stay disjoint by surface and by shape.
 
@@ -205,7 +205,7 @@ The read surfaces: the doctor counts two link classes among its twelve, MISSING_
 
 ## Concurrency Machinery
 
-Normative owner: the `tasks` CLI write verbs; the skill's [Concurrency and Multi-Session Safety](../agents/.agents/skills/task-files/SKILL.md#concurrency-and-multi-session-safety) section carries the behavioral core these mechanisms enforce.
+Normative owner: the `tasks` CLI write verbs; the skill's [Concurrency and Multi-Session Safety](../skills/task-files/SKILL.md#concurrency-and-multi-session-safety) section carries the behavioral core these mechanisms enforce.
 
 ### Derived Dashboard with Serialized Mutation
 
@@ -239,9 +239,9 @@ In this environment the tool is the `tasks` command (on `PATH` at `~/.local/bin/
 - `tasks archive <taskfile>` moves a terminal (Completed or Cancelled) task file from `current/` into `archive/` under the board lock, dropping any claim sidecar, then renders; non-terminal tasks are refused, and the link gate refuses a task whose linked siblings are non-terminal (see [Cross-Board Links](#cross-board-links))
 - `tasks link <taskfile> <project/TASK-ID>...` declares a cross-board link set: every member's file gains the symmetric **Linked:** field in one slice-ordered multi-board write under the involved boards' locks, with a Work Log entry and a Latest Update refresh per member, every validation (unknown project, unknown task ID, self-link, duplicate or malformed token, terminal or archived target) preceding any write; unlinking rides the edit channel (see [Cross-Board Links](#cross-board-links))
 - `tasks new --name <Name>` creates a task file with canonical header fields in the resolved board (the project's store slice for mapped projects), assigns the Task ID itself (the prefix derived from the board name; see [Task ID Format](#task-id-format)), prints the assigned ID and the created path, then renders; `--status` accepts only Triage or Ready (deeper states are lifecycle positions reachable through set and close, and a test board pinning the clock seam may create them for fixtures); `--id` and `--force` are removed: the ID is never caller-chosen
-- `tasks edit <taskfile> --section <heading> [--append] [<file>|-]` replaces or appends a section body (the lines from its heading to the next same-or-higher-level heading) from a file or stdin, creates a missing template-defined section at its canonical template position when one is named, refreshes **Updated** and renders, all as one serialized operation under the same lock; body lines may carry headings strictly deeper than the section's own level (the template's `### Decision Log` inside `## Technical Approach`, `### Task` entries inside `## Task Breakdown`), while same-or-higher-level headings are refused; this is the manager's channel for body prose (see [Serialized Task-File Body Edits](../agents/.agents/skills/task-files/SKILL.md#serialized-task-file-body-edits) and [Agent Write Path](../agents/.agents/skills/task-files/SKILL.md#agent-write-path))
-- `tasks log <taskfile> [--from <worker>] "<message>"` appends a Work Log entry whose heading is `### <timestamp>: <from>: <first line>`, refreshing **Updated** and rendering, all as one serialized operation under the same lock; dispatched agents pass `--from` with their agent identifier to record interim progress (see [Agent Write Path](../agents/.agents/skills/task-files/SKILL.md#agent-write-path))
-- `tasks report <taskfile> --slug <slug> [--from <worker>] --digest "<line>" [<file>|-]` deposits a report file under the board's `reports/` directory in the store slice and appends its link+digest Work Log entry, refreshing header fields and rendering, all as one serialized operation under the same lock; dispatched agents pass `--from` with their agent identifier to deposit their final report (see [Agent Write Path](../agents/.agents/skills/task-files/SKILL.md#agent-write-path))
+- `tasks edit <taskfile> --section <heading> [--append] [<file>|-]` replaces or appends a section body (the lines from its heading to the next same-or-higher-level heading) from a file or stdin, creates a missing template-defined section at its canonical template position when one is named, refreshes **Updated** and renders, all as one serialized operation under the same lock; body lines may carry headings strictly deeper than the section's own level (the template's `### Decision Log` inside `## Technical Approach`, `### Task` entries inside `## Task Breakdown`), while same-or-higher-level headings are refused; this is the manager's channel for body prose (see [Serialized Task-File Body Edits](../skills/task-files/SKILL.md#serialized-task-file-body-edits) and [Agent Write Path](../skills/task-files/SKILL.md#agent-write-path))
+- `tasks log <taskfile> [--from <worker>] "<message>"` appends a Work Log entry whose heading is `### <timestamp>: <from>: <first line>`, refreshing **Updated** and rendering, all as one serialized operation under the same lock; dispatched agents pass `--from` with their agent identifier to record interim progress (see [Agent Write Path](../skills/task-files/SKILL.md#agent-write-path))
+- `tasks report <taskfile> --slug <slug> [--from <worker>] --digest "<line>" [<file>|-]` deposits a report file under the board's `reports/` directory in the store slice and appends its link+digest Work Log entry, refreshing header fields and rendering, all as one serialized operation under the same lock; dispatched agents pass `--from` with their agent identifier to deposit their final report (see [Agent Write Path](../skills/task-files/SKILL.md#agent-write-path))
 - `tasks show <taskfile> [--tail N] [--json] [--section <heading>] [--raw]` prints header fields, Latest Update, and the last N Work Log entries (default 10); `--json` prints the full structured snapshot, `--section` prints one section's canonical body, and `--raw` prints the whole file byte-exact, the escape hatch when no projection fits; strictly read-only: no lock, no render, no header refresh
 - `tasks show <taskfile> --project [--entries N] [--bytes N] [--role <name>] [--json]` is the bounded default re-read: the seven-element projection (verbatim header block plus the live-claim Restrictions line, Objective digest, open and superseded Success Criteria verbatim, decision titles and dates, the latest three Work Log entries capped at 512 bytes each, degrading to 384 under ceiling pressure with the newest entry always surviving, the last three report digest lines, open dependency lines, and the linked members) at a 4 KB target and an 8 KB ceiling with every elision marked and naming its escape hatch; restriction-bearing content survives every bound, `--entries`/`--bytes`/`--role` override the CLI-owned bounds (worker default; scout compact), and `--json` carries the same content as a schema_version 1 record; strictly read-only
 - `tasks list [--dir DIR] [--project NAME] [--json] [--live] [--lane NAME] [--limit N] [--offset N]` is the read-only board listing in dashboard lane order; `--live` selects the live working set (non-archived, Status neither Completed nor Cancelled, the doctor/frontier/stuck predicate), `--lane` filters one lane, `--limit`/`--offset` page the sorted set, and `--json` emits the schema_version 1 payload with logical fields and owner and claim restrictions included

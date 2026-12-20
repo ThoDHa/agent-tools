@@ -27,12 +27,12 @@ set -e
 # from its git toplevel, falling back to the conventional clone location
 # for a copy running outside any repository.
 SCRIPT_FILE="$(readlink -f "${BASH_SOURCE[0]}")"
-source "$(git -C "$(dirname "$SCRIPT_FILE")" rev-parse --show-toplevel 2>/dev/null || echo "$HOME/.dotfiles")/lib/rules-generator-common.sh"
+source "$(git -C "$(dirname "$SCRIPT_FILE")" rev-parse --show-toplevel 2>/dev/null || echo "$HOME/dev/agent-tools")/lib/rules-generator-common.sh"
 
 # Paths: the fleet sources no longer sit next to the script after its
 # move into pi/; resolve them from the repo root one level above.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-AGENT_SRC_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)/opencode/.config/opencode/agents"
+AGENT_SRC_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)/agents"
 
 # Output location: an optional first argument redirects the generated
 # files into a scratch directory (used by the sync test to regenerate

@@ -36,7 +36,7 @@ DOTFILES_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 rules_generator_resolve_rules_dir() {
     RULES_DIR="$HOME/.config/opencode/rules"
     if [ ! -d "$RULES_DIR" ]; then
-        RULES_DIR="$DOTFILES_REPO/opencode/.config/opencode/rules"
+        RULES_DIR="$DOTFILES_REPO/rules"
         echo "  opencode rules not stowed — using repo copy: $RULES_DIR"
     fi
 }
