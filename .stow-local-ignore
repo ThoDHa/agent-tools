@@ -1,0 +1,27 @@
+# Stow local ignore file
+# These patterns are excluded when stowing packages
+
+# Repository infrastructure
+^Makefile$
+^README\.md$
+^INVENTORY\.md$
+^\.git$
+^\.gitignore$
+^\.tasksrc$
+
+# Bootstrap scripts and Docker (not dotfiles)
+^bootstrap$
+
+# Core homes and repo data directories (never linked into $HOME;
+# the packages carry the symlinks into these)
+^rules$
+^agents$
+^skills$
+^bin$
+^lib$
+^docs$
+^tests$
+^reference$
+
+# This file
+^\.stow-local-ignore$
