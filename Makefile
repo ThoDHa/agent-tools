@@ -343,7 +343,7 @@ sync-agents-md:
 	@echo "Syncing AGENTS.md with the rules corpus..."
 	@test -f $(AGENTS_MD_GENERATOR) || (echo "ERROR: Generator script not found at $(AGENTS_MD_GENERATOR)" && exit 1)
 	@if [ -d "$(STOW_TARGET)/.pi/agent" ]; then \
-		$(AGENTS_MD_GENERATOR); \
+		$(AGENTS_MD_GENERATOR) || exit 1; \
 	else \
 		echo "Skipping ~/.pi/agent/AGENTS.md (no pi deployment)"; \
 	fi; \
@@ -351,7 +351,7 @@ sync-agents-md:
 		if [ -L "$(STOW_TARGET)/.claude/CLAUDE.md" ]; then \
 			rm -f "$(STOW_TARGET)/.claude/CLAUDE.md"; \
 		fi; \
-		$(AGENTS_MD_GENERATOR) "$(STOW_TARGET)/.claude/CLAUDE.md"; \
+		$(AGENTS_MD_GENERATOR) "$(STOW_TARGET)/.claude/CLAUDE.md" || exit 1; \
 	else \
 		echo "Skipping ~/.claude/CLAUDE.md refresh (no claude deployment)"; \
 	fi; \

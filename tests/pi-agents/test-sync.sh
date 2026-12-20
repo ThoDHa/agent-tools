@@ -99,6 +99,26 @@ diff -r "$first_pass" "$fresh" >/dev/null 2>&1 \
 	&& ok "repeat generation to the same dir is byte-identical (idempotent overwrite)" \
 	|| bad "repeat generation to the same dir is byte-identical (idempotent overwrite)"
 
+# Non-git copy resolution: the container image and any plain copy carry
+# no .git, so the library must resolve from the script's own location
+# (the layout contract: lib/ one level above the generator). A repo
+# lookup with a hardcoded conventional fallback is the failure shape the
+# image build caught; this pins the position-independent resolution.
+section "generator: non-git copy resolution"
+nogit="$ROOT/nogit/agent-tools"
+mkdir -p "$nogit"
+cp -r "$REPO_ROOT/pi" "$nogit/pi"
+cp -r "$REPO_ROOT/lib" "$nogit/lib"
+cp -r "$REPO_ROOT/agents" "$nogit/agents"
+if HOME="$nogit/home" "$nogit/pi/generate-pi-agents.sh" "$ROOT/nogit/out/agents" >/dev/null 2>&1; then
+	ok "generator resolves its library in a non-git copy"
+else
+	bad "generator resolves its library in a non-git copy"
+fi
+[[ -n "$(find "$ROOT/nogit/out/agents" -name '*.md' -print -quit 2>/dev/null)" ]] \
+	&& ok "non-git copy compilation produces the agent files" \
+	|| bad "non-git copy compilation produces the agent files"
+
 # pi frontmatter shape: every generated file must open with exactly the
 # four keys pi's loader consumes (name, description, model, tools) plus
 # at most the two optional generator keys (a thinkingLevel line from a

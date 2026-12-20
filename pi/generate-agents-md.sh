@@ -5,11 +5,18 @@
 set -e
 
 # Shared scaffold (colors, rules-dir fallback, output-path contract).
-# Resolve this script through any stow symlink, then locate the repo-root
-# library from its git toplevel, falling back to the conventional clone
-# location for a copy running outside any repository.
+# The layout contract places lib/ one level above this script, so the
+# library resolves from the script's own location: through stow symlinks
+# (readlink -f first), in any git checkout at any depth, and in non-git
+# copies like the container image, where a repository lookup would fall
+# back to a hardcoded conventional path and silently source nothing.
 SCRIPT_FILE="$(readlink -f "${BASH_SOURCE[0]}")"
-source "$(git -C "$(dirname "$SCRIPT_FILE")" rev-parse --show-toplevel 2>/dev/null || echo "$HOME/dev/agent-tools")/lib/rules-generator-common.sh"
+GENERATOR_LIB="$(cd "$(dirname "$SCRIPT_FILE")/.." && pwd -P)/lib/rules-generator-common.sh"
+if [ ! -f "$GENERATOR_LIB" ]; then
+    echo "Error: shared generator library not found at $GENERATOR_LIB" >&2
+    exit 1
+fi
+source "$GENERATOR_LIB"
 
 rules_generator_init "$HOME/.pi/agent/AGENTS.md" "$@"
 

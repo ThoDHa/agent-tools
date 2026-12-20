@@ -75,6 +75,26 @@ cmp -s "$first_pass" "$fresh" \
 	&& ok "repeat generation to the same path is byte-identical (idempotent overwrite)" \
 	|| bad "repeat generation to the same path is byte-identical (idempotent overwrite)"
 
+# Non-git copy resolution: the container image and any plain copy carry
+# no .git, so the library must resolve from the script's own location
+# (the layout contract: lib/ one level above the generator). A repo
+# lookup with a hardcoded conventional fallback is the failure shape the
+# image build caught; this pins the position-independent resolution.
+section "generator: non-git copy resolution"
+nogit="$ROOT/nogit/agent-tools"
+mkdir -p "$nogit"
+cp -r "$REPO_ROOT/pi" "$nogit/pi"
+cp -r "$REPO_ROOT/lib" "$nogit/lib"
+cp -r "$REPO_ROOT/rules" "$nogit/rules"
+if HOME="$nogit/home" "$nogit/pi/generate-agents-md.sh" "$ROOT/nogit/out/AGENTS.md" >/dev/null 2>&1; then
+	ok "generator resolves its library in a non-git copy"
+else
+	bad "generator resolves its library in a non-git copy"
+fi
+[[ -s "$ROOT/nogit/out/AGENTS.md" ]] \
+	&& ok "non-git copy generation produces the artifact" \
+	|| bad "non-git copy generation produces the artifact"
+
 # Header contract: the provenance paragraph names the exact reconcile
 # commands, independent of host state so the pin holds on CI too.
 header="$(sed -n '3p' "$fresh")"
