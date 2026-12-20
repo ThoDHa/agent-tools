@@ -377,15 +377,6 @@ install-pi:
 check-bootstrap:
 	@bash tests/bootstrap/test-split.sh
 
-# Fresh-install suite: the installer exercised end to end under throwaway
-# homes with synthetic fixtures, covering the combination matrix (each
-# tool alone, each pair, all three), the idempotent second run, installs
-# from nonstandard checkout depths, the prerequisite gates, and the
-# generated-output content resolution against the deployment mechanisms.
-test-bootstrap-install: $(CORPUS_GATES)
-	@echo "Testing the installer (fresh installs under temporary HOMEs)..."
-	@bash tests/bootstrap/test-install.sh
-
 # Aliases
 install: stow
 uninstall: unstow
@@ -816,6 +807,18 @@ pin-manager-body:
 test-pi: $(CORPUS_GATES)
 	@echo "Testing the pi integration contract..."
 	@bash tests/pi/test-pi.sh
+
+# Fresh-install suite: the installer exercised end to end under throwaway
+# homes with synthetic fixtures, covering the combination matrix (each
+# tool alone, each pair, all three), the idempotent second run, installs
+# from nonstandard checkout depths, the prerequisite gates, and the
+# generated-output content resolution against the deployment mechanisms.
+# Defined after CORPUS_GATES on purpose: the gate list is an immediately
+# expanded variable, so a target defined before it would carry an empty
+# prerequisite list and silently skip the gates.
+test-bootstrap-install: $(CORPUS_GATES)
+	@echo "Testing the installer (fresh installs under temporary HOMEs)..."
+	@bash tests/bootstrap/test-install.sh
 
 # Help
 help:
