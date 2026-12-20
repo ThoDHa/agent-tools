@@ -32,6 +32,12 @@ BASE_STAMP := $(HOME)/.local/state/dotfiles/bootstrap-base-done
 # executable added under bin/ moves every consumer at once.
 AI_HELPERS := $(notdir $(wildcard bin/*))
 
+# The pinned pi config origin: the URL the installer's clone step uses and
+# the ownership predicates below require, so only a clone agent-tools
+# itself deployed is managed by the sync and check targets (the same
+# predicate setup.sh's verify step applies).
+PI_ORIGIN := https://github.com/ThoDHa/pi.git
+
 # Per-tool AI surfaces: the stow package carrying the tool's config, and
 # the setup.sh step functions each install target runs, in execution order.
 OPENCODE_PACKAGE := opencode
@@ -101,17 +107,28 @@ done
 endef
 
 # ── pi-sync tail ───────────────────────────────────────────────────────────
+# Deployment ownership probes, evaluated at shell time inside each recipe
+# (never at parse time): a deployed namespace is managed by this checkout
+# only when its surface resolves into the checkout — the pi clone carrying
+# the pinned origin URL, the claude settings link resolving into the
+# claudecode package. A vendor-created namespace or a foreign checkout's
+# deployment fails the probe, and every write-bearing target skips it with
+# the cause named: a gate writes only into the namespace it gates, so an
+# install for one tool never rewrites another tool's or a vendor's files.
+pi_deployment_managed = [ -e "$(STOW_TARGET)/.pi/agent/.git" ] && [ "$$(git -C "$(STOW_TARGET)/.pi/agent" config --get remote.origin.url 2>/dev/null)" = "$(PI_ORIGIN)" ]
+claude_deployment_managed = [ -L "$(STOW_TARGET)/.claude/settings.json" ] && case "$$(readlink -f "$(STOW_TARGET)/.claude/settings.json" 2>/dev/null)" in "$(CURDIR)/claudecode/"*) ;; *) false ;; esac
+
 # The stow, stow-ai, and restow recipes end with the pi agents sync when
-# the pi deployment exists and announce the skip when it does not. The
-# gate runs at recipe time against the deployment, never at parse time
-# against the binary: a pi binary without a ~/.pi/agent clone is a fresh
-# machine mid-install, and compiling the fleet there would leave a
+# the pi deployment is managed by this checkout and announce the skip when
+# it is not. The gate runs at recipe time against the deployment, never at
+# parse time against the binary: a pi binary without a ~/.pi/agent clone is
+# a fresh machine mid-install, and compiling the fleet there would leave a
 # non-git ~/.pi/agent that blocks the installer's own clone step.
 define pi_sync_run
-@if [ -d "$(STOW_TARGET)/.pi/agent" ]; then \
+@if $(pi_deployment_managed); then \
     $(MAKE) --no-print-directory sync-pi-agents; \
 else \
-    echo "Skipping pi agents sync (no pi deployment)"; \
+    echo "Skipping pi agents sync (no managed pi deployment: ~/.pi/agent must be a clone carrying the pinned origin $(PI_ORIGIN))"; \
 fi
 endef
 
@@ -323,37 +340,45 @@ stow-claudecode:
 
 # Compile ~/.pi/agent/agents from the fleet agents (single source of truth;
 # the pi frontmatter is constructed from each source's filename (the agent
-# name), "# pi:" directive, description, and body).
+# name), "# pi:" directive, description, and body). The write is
+# ownership-gated at the target itself, so every caller (the installer's
+# step, the stow tails) is contained: only a managed pi deployment receives
+# the compiled fleet.
 sync-pi-agents:
 	@echo "Syncing pi agents from the fleet..."
 	@test -f $(PI_AGENTS_GENERATOR) || (echo "ERROR: Generator script not found at $(PI_AGENTS_GENERATOR)" && exit 1)
-	@$(PI_AGENTS_GENERATOR)
-	@echo "Done! pi agents compiled from the fleet."
+	@if $(pi_deployment_managed); then \
+		$(PI_AGENTS_GENERATOR) "$(STOW_TARGET)/.pi/agent/agents"; \
+	else \
+		echo "Skipping the pi agents compile (no managed pi deployment: ~/.pi/agent must be a clone carrying the pinned origin $(PI_ORIGIN))"; \
+	fi
+	@echo "Done! pi agents sync pass complete."
 
 # Generate the instruction corpus's compiled AGENTS.md and refresh both
 # deployed copies of it in one pass: ~/.pi/agent/AGENTS.md (pi's surface)
 # and ~/.claude/CLAUDE.md (a real-file copy), each refreshed only where
-# that tool's deployment exists. Both sides are deployment-gated, so a
-# claude-only install never writes into the pi namespace and a pi-only
-# install never writes into the claude one: each tool's install stands
-# alone, and the claude copy is written by generation, never by linking,
-# so neither install depends on the other's deployment or on the
-# checkout's layout.
+# that tool's deployment is managed by this checkout (the ownership probes
+# above). Both sides are containment-gated at the write, so a claude-only
+# install never writes into the pi namespace, a pi-only install never
+# writes into the claude one, and a vendor-created namespace is never
+# rewritten by any install: each tool's install stands alone, and the
+# claude copy is written by generation, never by linking, so neither
+# install depends on the other's deployment or on the checkout's layout.
 sync-agents-md:
 	@echo "Syncing AGENTS.md with the rules corpus..."
 	@test -f $(AGENTS_MD_GENERATOR) || (echo "ERROR: Generator script not found at $(AGENTS_MD_GENERATOR)" && exit 1)
-	@if [ -d "$(STOW_TARGET)/.pi/agent" ]; then \
-		$(AGENTS_MD_GENERATOR) || exit 1; \
+	@if $(pi_deployment_managed); then \
+		$(AGENTS_MD_GENERATOR) "$(STOW_TARGET)/.pi/agent/AGENTS.md" || exit 1; \
 	else \
-		echo "Skipping ~/.pi/agent/AGENTS.md (no pi deployment)"; \
+		echo "Skipping ~/.pi/agent/AGENTS.md (no managed pi deployment: the clone must carry the pinned origin $(PI_ORIGIN))"; \
 	fi; \
-	if [ -d "$(STOW_TARGET)/.claude" ]; then \
+	if $(claude_deployment_managed); then \
 		if [ -L "$(STOW_TARGET)/.claude/CLAUDE.md" ]; then \
 			rm -f "$(STOW_TARGET)/.claude/CLAUDE.md"; \
 		fi; \
 		$(AGENTS_MD_GENERATOR) "$(STOW_TARGET)/.claude/CLAUDE.md" || exit 1; \
 	else \
-		echo "Skipping ~/.claude/CLAUDE.md refresh (no claude deployment)"; \
+		echo "Skipping ~/.claude/CLAUDE.md refresh (no managed claude deployment: ~/.claude/settings.json must be a link resolving into this checkout)"; \
 	fi; \
 	echo "Done! AGENTS.md sync pass complete."
 
@@ -617,7 +642,7 @@ else
 	@echo "  Skipping claudecode checks (claude not installed)"
 endif
 	@echo "  Checking the deployed AGENTS.md copies (content-resolution)..."
-	@if [ -e $(STOW_TARGET)/.claude/CLAUDE.md ] || [ -L $(STOW_TARGET)/.claude/CLAUDE.md ]; then \
+	@if $(claude_deployment_managed); then \
 		check_tmp=$$(mktemp -d) || exit 1; \
 		if ! $(AGENTS_MD_GENERATOR) "$$check_tmp/CLAUDE.md" >/dev/null 2>&1; then \
 			rm -rf "$$check_tmp"; \
@@ -630,7 +655,7 @@ endif
 		rm -rf "$$check_tmp"; \
 		echo "    ~/.claude/CLAUDE.md matches the generated bytes OK"; \
 	else \
-		echo "    Skipping ~/.claude/CLAUDE.md (not deployed)"; \
+		echo "    Skipping ~/.claude/CLAUDE.md (not managed by this checkout)"; \
 	fi
 	@echo "Symlink tests passed!"
 

@@ -20,10 +20,12 @@
 # home), and the installer's own verification step riding every run.
 #
 # The suite reads the repository it lives in and writes nothing into it:
-# the before/after git status comparison at the ends pins that. The host
-# baseline comparisons (the deployed fixture artifacts against this
-# machine's live generated artifacts) skip where the host artifacts are
-# absent, which is the container's normal state.
+# the before/after git status comparison at the ends pins that. The suite
+# is fully hermetic: every generated artifact is compared against a fresh
+# generation resolved through the fixture deployment itself, never against
+# the host's live artifacts, so a red here always means an installer
+# defect; the repo-versus-live agreement signal lives on the cutover
+# surface (the post-switch battery).
 
 set -uo pipefail
 
@@ -259,13 +261,6 @@ assert_combo_shapes() { # <home> <repo> <combo>
                 else
                     bad "~/.pi/agent/AGENTS.md does not match a fresh generation"
                 fi
-                if [ -f "$HOME/.pi/agent/AGENTS.md" ]; then
-                    cmp -s "$home/.pi/agent/AGENTS.md" "$HOME/.pi/agent/AGENTS.md" \
-                        && ok "the fixture generation matches the host's baseline-verified artifact" \
-                        || bad "the fixture generation differs from the host's baseline artifact"
-                else
-                    skip_test "no host ~/.pi/agent artifact; the baseline comparison is host-only"
-                fi
             else
                 bad "~/.pi/agent/AGENTS.md was not generated"
             fi
@@ -274,13 +269,6 @@ assert_combo_shapes() { # <home> <repo> <combo>
                 ok "~/.pi/agent/agents matches a fresh compilation of the fleet"
             else
                 bad "~/.pi/agent/agents does not match a fresh compilation"
-            fi
-            if [ -d "$HOME/.pi/agent/agents" ]; then
-                diff -r "$home/.pi/agent/agents" "$HOME/.pi/agent/agents" >/dev/null 2>&1 \
-                    && ok "the fixture compilation matches the host's baseline-verified agents" \
-                    || bad "the fixture compilation differs from the host's baseline agents"
-            else
-                skip_test "no host ~/.pi/agent/agents; the baseline comparison is host-only"
             fi
             ;;
         *)
@@ -363,6 +351,59 @@ section "combination matrix (each tool alone, each pair, all three)"
 for combo in "${COMBOS[@]}"; do
     run_combo "$combo"
 done
+
+section "deployment-gate containment (foreign namespaces are never written)"
+# The containment rider (the unit-3 review's F1, adopted): the
+# write-bearing sync targets gate on deployment ownership, not directory
+# existence, so an install for one tool never rewrites a vendor-created
+# or foreign namespace of another tool. The falsifiable shape: with
+# existence gates, a pi-only install on a machine carrying a vendor
+# ~/.claude rewrote the vendor CLAUDE.md, and a foreign ~/.pi/agent (the
+# adopt-manually state the installer itself refuses to manage) received
+# compiled fleet content; with ownership gates the run prints the skip
+# line naming the unmanaged deployment and the foreign bytes stay
+# untouched, while the tool's own managed surfaces still sync.
+
+vendor_home="$(make_home "containment-vendor-claude")"
+if [ "$CLONE_MODE" = "preplant" ]; then
+    ensure_pi_config "$vendor_home"
+fi
+mkdir -p "$vendor_home/.claude/projects"
+printf 'vendor settings\n' >"$vendor_home/.claude/settings.json"
+printf '# vendor-authored claude memory\n' >"$vendor_home/.claude/CLAUDE.md"
+run_install "$REPO_ROOT" "$vendor_home" "pi"
+assert_eq "the pi-only install exits clean beside a vendor claude" "0" "$RUN_RC"
+[ "$(cat "$vendor_home/.claude/CLAUDE.md")" = "# vendor-authored claude memory" ] \
+    && ok "the vendor CLAUDE.md is byte-unchanged by a pi-only install" \
+    || bad "the pi-only install rewrote the vendor CLAUDE.md"
+[ -f "$vendor_home/.claude/settings.json" ] && [ ! -L "$vendor_home/.claude/settings.json" ] \
+    && ok "the vendor settings.json stays a real file" \
+    || bad "the install touched the vendor settings.json"
+assert_contains "the sync pass names the unmanaged claude deployment as the skip cause" \
+    "$(cat "$RUN_LOG")" "no managed claude deployment"
+[ -f "$vendor_home/.pi/agent/AGENTS.md" ] \
+    && ok "the managed pi surface still syncs beside the vendor claude" \
+    || bad "the managed pi surface did not sync"
+
+foreign_pi_home="$(make_home "containment-foreign-pi")"
+mkdir -p "$foreign_pi_home/.pi/agent/agents"
+printf '# foreign generated content\n' >"$foreign_pi_home/.pi/agent/AGENTS.md"
+printf 'foreign compiled agent\n' >"$foreign_pi_home/.pi/agent/agents/foreign.md"
+run_install "$REPO_ROOT" "$foreign_pi_home" "claude"
+assert_eq "the claude-only install exits clean beside a foreign pi directory" "0" "$RUN_RC"
+[ "$(cat "$foreign_pi_home/.pi/agent/AGENTS.md")" = "# foreign generated content" ] \
+    && ok "the foreign AGENTS.md is byte-unchanged by a claude-only install" \
+    || bad "the claude-only install rewrote the foreign AGENTS.md"
+[ "$(cat "$foreign_pi_home/.pi/agent/agents/foreign.md")" = "foreign compiled agent" ] \
+    && ok "the foreign agents directory receives no compiled fleet" \
+    || bad "the install wrote into the foreign agents directory"
+assert_contains "the sync pass names the unmanaged pi deployment as the skip cause" \
+    "$(cat "$RUN_LOG")" "no managed pi deployment"
+if [ -f "$foreign_pi_home/.claude/CLAUDE.md" ] && [ ! -L "$foreign_pi_home/.claude/CLAUDE.md" ]; then
+    ok "the managed claude surface still receives the real-file copy"
+else
+    bad "the managed claude surface did not receive the copy"
+fi
 
 # ── arbitrary checkout depth ─────────────────────────────────────────────
 section "arbitrary checkout depth"
