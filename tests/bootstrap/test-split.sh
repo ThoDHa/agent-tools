@@ -122,12 +122,12 @@ if HOME="$fixture" bash bootstrap/setup.sh --ai </dev/null >/dev/null 2>"$fixtur
 fi
 grep -Fq 'bootstrap-base-done' "$fixture/refusal.log"
 
-make -n bootstrap-ai | grep -Fxq './bootstrap/setup.sh --ai'
-make -n bootstrap-ai TOOLS="pi claude" | grep -Fxq "./bootstrap/setup.sh --ai --tools='pi claude'"
-make -n bootstrap-ai TOOLS= | grep -Fxq "./bootstrap/setup.sh --ai --tools=''"
-make -n install-opencode | grep -Fxq './bootstrap/setup.sh --ai --tool=opencode'
-make -n install-claude | grep -Fxq './bootstrap/setup.sh --ai --tool=claude'
-make -n install-pi | grep -Fxq './bootstrap/setup.sh --ai --tool=pi'
+grep -Fxq './bootstrap/setup.sh --ai' <<<"$(make -n bootstrap-ai)"
+grep -Fxq "./bootstrap/setup.sh --ai --tools='pi claude'" <<<"$(make -n bootstrap-ai TOOLS="pi claude")"
+grep -Fxq "./bootstrap/setup.sh --ai --tools=''" <<<"$(make -n bootstrap-ai TOOLS=)"
+grep -Fxq './bootstrap/setup.sh --ai --tool=opencode' <<<"$(make -n install-opencode)"
+grep -Fxq './bootstrap/setup.sh --ai --tool=claude' <<<"$(make -n install-claude)"
+grep -Fxq './bootstrap/setup.sh --ai --tool=pi' <<<"$(make -n install-pi)"
 
 # stow-ai deploys exactly the declared AI set (plus opencode when forced)
 # with no filter, pinning the AI-phase stow surface to the declaration.
@@ -342,7 +342,8 @@ if grep -Eq '^PLAN: step_(stow_pi|pi|sync_pi)' <<<"$ai_plan"; then
 fi
 
 # Vendor isolation: no upstream-vendor identity may enter the bootstrap.
-if grep -rIl 'mariozechner' bootstrap 2>/dev/null | grep -q .; then
+vendor_hits="$(grep -rIl 'mariozechner' bootstrap 2>/dev/null || true)"
+if [ -n "$vendor_hits" ]; then
     echo "bootstrap/ carries an upstream-vendor identity leak" >&2; exit 1
 fi
 
