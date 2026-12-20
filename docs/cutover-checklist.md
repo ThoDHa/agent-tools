@@ -8,7 +8,7 @@ stage below is recorded, not executed.
 
 ## Recorded revisions (rollback record, at preparation time)
 
-- agent-tools: `7e9bcc8f0bd11e195ee74106a9883dcb40e2ce5b`, plus the unit-5 preparation commits that follow it (this document and the maintenance-suite copy-pattern fix).
+- agent-tools: `c16dab9` and the unit-5 preparation commits that follow it (the maintenance-suite copy-pattern fix `22dff79`, the checklist `4265152`, the bootstrap-suite SIGPIPE-race fix `52a68c5`, the verification record `c16dab9`'s own commit, and the codex thin consumer `dded771`, plus this document's refresh).
 - dotfiles: `d54369d6b620083217a8b97764e7868d92eaddfe` (tree clean; the plan-pinned rollback baseline `da7d81af` is an ancestor of this HEAD).
 - store: `a753e877d56e7d7429eb0d50f9f51336654d3649` (the plan baseline `a753e87`, unchanged; the working tree carries derived-dashboard churn only, `bin/` and `Makefile` clean).
 - pi runtime checkout: `68ab1175bc0533d5a09ef4cb9a8894c9fb084e97` (tree clean; the plan baseline `3da633c` is superseded by upstream movement; origin `git@github.com:ThoDHa/pi.git`, SSH form).
@@ -28,6 +28,7 @@ Per-tool configs:
 
 - opencode: `~/.config/opencode/opencode.json` and `cli.json` symlinks into `dev/.dotfiles/opencode/`; `rules/` carries four links (core.md, coding-standards.md, execution-standards.md, qhaway-memory.md); `agents/` carries seven links (advisor.md, manager.md, planner.md, reviewer.md, scout.md, verifier.md, worker.md).
 - claude: the tool is not installed on this host and `~/.claude` is empty, so the claudecode package deploys nothing and the switch has no claude side.
+- codex: the tool is not installed on this host (`~/.codex` absent, no binary), so the codex package deploys nothing and the switch has no codex side; selecting codex on a future host deploys the `~/.codex/config.toml` ownership-marker link and the generated real-file `~/.codex/AGENTS.md` (the codex thin consumer, `dded771`), and the installer's codex flow never installs the binary itself.
 - pi: `~/.pi/agent` is the adopted runtime clone; its `AGENTS.md` and `agents/` are generated artifacts owned by the sync targets, gated on the pinned origin `https://github.com/ThoDHa/pi.git`.
 
 Unmanaged entries recorded as untouched: `~/.local/bin/opencode-ab*` real files, the `opencode-abx` and `opencode-abx-work` links into the context-manager checkout, `tmux-sessionizer` and `tmux-windowizer` (the dotfiles base tmux package, outside AI territory), `~/.local/bin/pi` into the pi runtime, and the `opencode.json.bak-ctx1` / `tui.json.bak-*` residue in `~/.config/opencode`.
@@ -57,7 +58,9 @@ Stage 3, the per-tool configs: the opencode package lands, `opencode.json`, `cli
 
 Stage 4, the pi surfaces: with consent item 2 landed, the installer's pi flow pulls the clone, sets `core.hooksPath`, and the sync targets compile `~/.pi/agent/agents` and regenerate `~/.pi/agent/AGENTS.md`; the managed-gate skip line appearing here is a halt-and-investigate signal, not a pass.
 
-Stage 5, the litellm consent: consent item 1 executes; independent of the restow, orderable anywhere after the go.
+Stage 5, the codex surfaces (only on a host whose tool selection includes codex): the codex package stows the `~/.codex/config.toml` link and the sync pass writes `~/.codex/AGENTS.md` as a real file; on this host the stage is a no-op (no codex install), and a codex selection without the binary still deploys and verifies cleanly (the verification arm is config-only).
+
+Stage 6, the litellm consent: consent item 1 executes; independent of the restow, orderable anywhere after the go.
 
 Package granularity note: the installer stows `common` and `opencode` together (`make stow-ai FORCE_OPENCODE=1` inside the opencode flow), so stages 1 through 3 land in one installer run and the staged proofs run in this order against the landed state. The installer halts on any stale managed link and on any unmanaged conflict among the new deployment's targets; a halt is the strict stop condition working, and the conflict is resolved by decision, never by silent repair.
 
@@ -68,6 +71,7 @@ Package granularity note: the installer stows `common` and `opencode` together (
 - `test-cli-live`: the installed command resolves and drives boards from project directories.
 - `test-maintenance-retarget`: the store maintenance targets run with the deployed binary; once the user lands the prepared store retarget (`docs/store-maintenance-retarget.patch`, a user-routed store git operation), the targets resolve the deployed entry against the live store.
 - `make status` and the `test-links` completeness projection against the live home.
+- The codex surface check (only where codex is selected): `~/.codex/config.toml` resolves into the checkout's codex package, `~/.codex/AGENTS.md` is a real file matching a fresh generation, and the `make check` codex block prints its OK lines; where codex is not selected, no `~/.codex` surface exists.
 - `make verify`: the container battery stays green as the regression floor.
 
 ## Rollback path (intact through units 5 and 6; retirement is unit 7 and gated)
@@ -80,10 +84,11 @@ Gates: the reverse flip runs only on the user's second explicit go (unit 6), and
 
 ## Pre-switch verification record
 
-Filled at the preparation head by the unit-5 worker; every entry is an exit-status-gated run with its counts. The verified head is `52a68c5` (the copy-pattern fix `22dff79`, the checklist `4265152`, and the bootstrap-suite SIGPIPE-race fix `52a68c5`).
+Filled at the preparation head by the unit-5 worker; every entry is an exit-status-gated run with its counts. The verified head is `dded771` (the copy-pattern fix `22dff79`, the checklist `4265152`, the SIGPIPE-race fix `52a68c5`, the verification record `c16dab9`, and the codex thin consumer `dded771`).
 
-- Maintenance suite with the DC2 copy pattern: 8 consecutive runs, each exit 0, each 28 passed, 0 failed, 0 skipped (at `22dff79`; re-confirmed at the final head below).
-- Full host aggregate `make test`: exit 0; every suite line reports 0 failed, including the board battery 2211 passed / 0 failed, hazard 61 passed / 0 failed, maintenance 28 / 0, cli-live 43 / 0, the pi suite 80 passed / 0 failed / 1 named skip, and the corpus lint 10 checks clean. One pre-existing latent flake surfaced during this verification (the bootstrap suite's `make -n | grep -q` SIGPIPE race, exit 141 twice in-aggregate, never standalone) and is fixed by `52a68c5`; the suite code is byte-identical at the unit base `7e9bcc8`, so the flake predates this unit's diff.
-- Container battery `make verify`: exit 0; the board battery 2183 passed / 0 failed / 28 labeled root-geometry skips, hazard 61 / 0, and all thirteen prerequisite-suite lines 0 failed with their labeled skips.
-- Installed-command resolution from a project directory: the deployed `~/.local/bin/tasks` chain resolved from this repository's working tree through the live store for the board operations this dispatch ran (the section read and the log writes above all executed through the deployed command); `test-cli-live` green pins the full resolution matrix on fixtures.
-- Corpus gates at the final head: recorded in the follow-through run below this entry's commit.
+- Maintenance suite with the DC2 copy pattern: 28 passed, 0 failed (exit 0 in the host aggregate below; the copy-pattern shape re-confirmed at the final head).
+- Full host aggregate `make test`: exit 0; every suite line reports 0 failed: smoke 26 / 0, gate-wiring 89 / 0, the installer matrix 386 passed / 0 failed / 1 named skip (the host's `GIT_CONFIG_GLOBAL` insteadOf probe; the matrix now covers all 15 tool subsets including the 8 codex shapes), the 309 and 2211 passed / 0 failed board suites, hazard 61 / 0, maintenance 28 / 0, cli-live 43 / 0, the pi suite 80 passed / 0 failed / 1 named skip, and the corpus lint 10 checks clean (the corpus docs class now carries `codex/DESIGN.md`).
+- Container battery `make verify`: exit 0 at `dded771`; the board battery 2183 passed / 0 failed / 28 labeled root-geometry skips, hazard 61 / 0, the installer matrix 384 passed / 0 failed / 2 named skips (the insteadOf probe and a root-permission probe), and all thirteen prerequisite-suite lines 0 failed with their labeled skips.
+- Installed-command resolution from a project directory: the deployed `~/.local/bin/tasks` chain resolved from this repository's working tree through the live store for the board operations this dispatch ran (the section read and the log writes all executed through the deployed command); `tasks lint --project agent-tools` answered exit 0 from this working tree, and `test-cli-live` 43 / 0 pins the full resolution matrix on fixtures.
+- Rollback revisions re-recorded at this head: dotfiles `d54369d` (tree clean), store `a753e87` (derived-dashboard churn only, `bin/` and `Makefile` clean), pi checkout `68ab117` (origin in SSH form; consent item 2 stands), all matching the records above.
+- The codex consumer's pre-switch state: the host carries no codex (no `~/.codex`, no binary), so the switch deploys nothing codex; the consumer's correctness is proven by the installer matrix's 8 codex combinations and 7 codex-absent combinations (the link resolves into the checkout, the generated copy matches a fresh generation, user auth survives both runs, no surface without the selection).
