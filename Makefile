@@ -425,6 +425,21 @@ ifeq ($(origin FLEET_VERIFY_SCRATCH),undefined)
 FLEET_VERIFY_SCRATCH := /tmp/llm/fleet-verify-$(shell date +%s%N)
 endif
 
+# The sibling tasks store: the transferred battery's maintenance sections
+# run the store's make targets (with fixture BOARDS and a fixture
+# TASKS_DEV_ROOT), so the container needs to resolve the store path the
+# suites derive. The mount is read-only, which makes the no-live-store-
+# mutation guarantee structural in-container; the suites' own fixture
+# pins cover the host side. Present only when the store exists at its
+# default location; override to relocate. The identical host path keeps
+# every suite-side resolution unchanged.
+TASKS_STORE_MOUNT_PATH ?= /home/khave/dev/tasks
+ifneq ($(wildcard $(TASKS_STORE_MOUNT_PATH)/Makefile),)
+TASKS_STORE_MOUNT := -v $(TASKS_STORE_MOUNT_PATH):$(TASKS_STORE_MOUNT_PATH):ro
+else
+TASKS_STORE_MOUNT :=
+endif
+
 # A linked worktree's .git file points at the main .git by absolute path, so
 # git inside the container resolves only when the common dir exists at that
 # same path. A main checkout carries .git inside the repo mount and needs no
@@ -438,11 +453,13 @@ else
 DOCKER_WORKTREE_GIT_MOUNT :=
 endif
 
-# Containerized verification entry for verifier subagent dispatches. The
+# In-container verification entry for verifier subagent dispatches. The
 # payload runs inside agenttools_dev: the repo mounts read-only, the network
 # is off, and writes are bounded to the designated scratch, so recipe code
-# cannot mutate the repo or the host and cannot reach remote endpoints.
-# The suite's exit code survives both cleanups: the in-container trailing
+# cannot mutate the repo or the host and cannot reach remote endpoints. The
+# sibling store mounts read-only at its host path (the transferred battery's
+# maintenance sections resolve it; every write stays on the scratch-backed
+# fixtures). The suite's exit code survives both cleanups: the in-container trailing
 # rm removes the run's root-owned scratch files, which the host user could
 # not delete, and the host-side wrapper then rmdirs the run's scratch dir,
 # which succeeds only when that cleanup emptied it, so remnants stay
@@ -453,7 +470,7 @@ verify:
 		|| { echo "ERROR: image $(CONTAINER):ai not found; run 'make build-ai' first" >&2; exit 1; }
 	@mkdir -p $(FLEET_VERIFY_SCRATCH)
 	@echo "Running the container verification suite (repo read-only, network off)..."
-	docker run --rm --network none -v $(CURDIR):/root/agent-tools:ro $(DOCKER_WORKTREE_GIT_MOUNT) -v $(FLEET_VERIFY_SCRATCH):/scratch -e TMPDIR=/scratch -w /root/agent-tools $(CONTAINER):ai sh -c 'make verify-inner; rc=$$?; rm -rf /scratch/* /scratch/.[!.]* /scratch/..?* 2>/dev/null; exit $$rc'; status=$$?; rmdir $(FLEET_VERIFY_SCRATCH) 2>/dev/null; exit $$status
+	docker run --rm --network none -v $(CURDIR):/root/agent-tools:ro $(DOCKER_WORKTREE_GIT_MOUNT) $(TASKS_STORE_MOUNT) -v $(FLEET_VERIFY_SCRATCH):/scratch -e TMPDIR=/scratch -w /root/agent-tools $(CONTAINER):ai sh -c 'make verify-inner; rc=$$?; rm -rf /scratch/* /scratch/.[!.]* /scratch/..?* 2>/dev/null; exit $$rc'; status=$$?; rmdir $(FLEET_VERIFY_SCRATCH) 2>/dev/null; exit $$status
 
 # ── Testing ───────────────────────────────────────────────────────────────────
 
@@ -581,12 +598,21 @@ check: test
 # has no bwrap, no node, and no opencode), so enforced labels come only
 # from full-mode host runs. The transferred tasks battery runs from its
 # landing path with the repo's own bin/tasks; the suites build their own
-# fixture stores, so no store mount is needed. The prerequisite chain
+# fixture stores, and the maintenance sections resolve the sibling store
+# through the read-only mount the verify target supplies, so no writable
+# store access is needed. The prerequisite chain
 # is the per-suite exit-gating loop itself: each suite target runs its own
 # runner script and make stops at the first nonzero exit, so no aggregate
 # exit code can mask an individual suite failure (the coding standards'
 # Test Suite Invocation rule).
 verify-inner: export ISOLATION_ALLOW_DEGRADED := 1
+# The battery's lint-reachability fixtures plant real commits; hosts carry
+# a git identity in their config, a fresh container does not, so the
+# fixture commits get the repository's own public identity from here.
+verify-inner: export GIT_AUTHOR_NAME := Tho Ha
+verify-inner: export GIT_AUTHOR_EMAIL := ThoDHa@users.noreply.github.com
+verify-inner: export GIT_COMMITTER_NAME := Tho Ha
+verify-inner: export GIT_COMMITTER_EMAIL := ThoDHa@users.noreply.github.com
 verify-inner: lint-corpus test-gate-wiring test-smoke check-bootstrap test-bootstrap-install test-task-metrics test-task-access-drift test-task-access-replay test-task-access-tierb test-pi-extractor test-oc-continue test-agents-md test-pi-agents test-pi test-task-storage-opencode test-task-storage-adversarial
 	@echo ""
 	@echo "Running the transferred tasks battery from its landing path..."
