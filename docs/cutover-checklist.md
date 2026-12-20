@@ -80,7 +80,10 @@ Gates: the reverse flip runs only on the user's second explicit go (unit 6), and
 
 ## Pre-switch verification record
 
-Filled at the preparation head by the unit-5 worker; every entry is an exit-status-gated run with its counts.
+Filled at the preparation head by the unit-5 worker; every entry is an exit-status-gated run with its counts. The verified head is `52a68c5` (the copy-pattern fix `22dff79`, the checklist `4265152`, and the bootstrap-suite SIGPIPE-race fix `52a68c5`).
 
-- Maintenance suite with the DC2 copy pattern: 8 consecutive runs, each exit 0, each 28 passed, 0 failed, 0 skipped.
-- Full host aggregate and the remaining entries: recorded in the unit-5 preparation report (10-report.md) deposited on the board.
+- Maintenance suite with the DC2 copy pattern: 8 consecutive runs, each exit 0, each 28 passed, 0 failed, 0 skipped (at `22dff79`; re-confirmed at the final head below).
+- Full host aggregate `make test`: exit 0; every suite line reports 0 failed, including the board battery 2211 passed / 0 failed, hazard 61 passed / 0 failed, maintenance 28 / 0, cli-live 43 / 0, the pi suite 80 passed / 0 failed / 1 named skip, and the corpus lint 10 checks clean. One pre-existing latent flake surfaced during this verification (the bootstrap suite's `make -n | grep -q` SIGPIPE race, exit 141 twice in-aggregate, never standalone) and is fixed by `52a68c5`; the suite code is byte-identical at the unit base `7e9bcc8`, so the flake predates this unit's diff.
+- Container battery `make verify`: exit 0; the board battery 2183 passed / 0 failed / 28 labeled root-geometry skips, hazard 61 / 0, and all thirteen prerequisite-suite lines 0 failed with their labeled skips.
+- Installed-command resolution from a project directory: the deployed `~/.local/bin/tasks` chain resolved from this repository's working tree through the live store for the board operations this dispatch ran (the section read and the log writes above all executed through the deployed command); `test-cli-live` green pins the full resolution matrix on fixtures.
+- Corpus gates at the final head: recorded in the follow-through run below this entry's commit.
