@@ -63,8 +63,6 @@ OPENCODE_STOW     := $(if $(or $(FORCE_OPENCODE),$(OPENCODE_PRESENT)),opencode)
 CLAUDECODE_STOW   := $(if $(or $(FORCE_CLAUDECODE),$(CLAUDE_PRESENT)),claudecode)
 STOW_PACKAGES     := common $(OPENCODE_STOW) $(CLAUDECODE_STOW)
 SKIPPED_PACKAGES  := $(filter-out $(STOW_PACKAGES),$(STOW_PACKAGES_ALL))
-PI_PRESENT        := $(shell command -v pi >/dev/null 2>&1 && echo 1)
-
 # Rules target path (after stow): used by tests
 OPENCODE_RULES := $(STOW_TARGET)/.config/opencode/rules
 
@@ -79,7 +77,7 @@ PI_AGENTS_GENERATOR := $(CURDIR)/pi/generate-pi-agents.sh
 # pi AGENTS.md generator (compiled from the rules corpus)
 AGENTS_MD_GENERATOR := $(CURDIR)/pi/generate-agents-md.sh
 
-.PHONY: all stow unstow restow dry-run status install uninstall run help bootstrap-ai stow-ai clean-stow clean-stow-opencode build-ai run-ai check-bootstrap install-opencode install-claude install-pi
+.PHONY: all stow unstow restow dry-run status install uninstall run help bootstrap-ai stow-ai clean-stow clean-stow-opencode build-ai run-ai check-bootstrap test-bootstrap-install install-opencode install-claude install-pi
 .PHONY: readopt test test-links test-rules test-task-metrics test-task-access-drift test-task-access-replay test-task-access-tierb test-task-storage-opencode test-task-storage-adversarial test-pi-extractor test-oc-continue test-pi-continue test-pi test-smoke lint-corpus test-gate-wiring test-tasks test-tasks-hazard check verify-inner
 .PHONY: stow-claudecode sync-pi-agents sync-agents-md pin-manager-body test-agents-md test-pi-agents
 
@@ -102,31 +100,26 @@ define announce_skips
 done
 endef
 
-# ── Optional-sync macro ───────────────────────────────────────────────────────
-# The stow and restow recipes end with the optional tool syncs: run the
-# tool's syncs when installed, announce the skip when not. The ifneq
-# block selects, at parse time, the branch the tail macro holds, and
-# both recipes expand the selected tail via $(call), so every branch's
-# recipe lines are defined exactly once.
+# ── pi-sync tail ───────────────────────────────────────────────────────────
+# The stow, stow-ai, and restow recipes end with the pi agents sync when
+# the pi deployment exists and announce the skip when it does not. The
+# gate runs at recipe time against the deployment, never at parse time
+# against the binary: a pi binary without a ~/.pi/agent clone is a fresh
+# machine mid-install, and compiling the fleet there would leave a
+# non-git ~/.pi/agent that blocks the installer's own clone step.
 define pi_sync_run
-@$(MAKE) sync-pi-agents
+@if [ -d "$(STOW_TARGET)/.pi/agent" ]; then \
+    $(MAKE) --no-print-directory sync-pi-agents; \
+else \
+    echo "Skipping pi agents sync (no pi deployment)"; \
+fi
 endef
-
-define pi_sync_skip
-@echo "Skipping pi agents sync (pi not installed)"
-endef
-
-ifneq ($(PI_PRESENT),)
-PI_SYNC_TAIL := pi_sync_run
-else
-PI_SYNC_TAIL := pi_sync_skip
-endif
 
 # The AI phase's stow: the common package plus the opencode config when its
 # install flow forces it.
 stow-ai:
 	$(call stow_all,$(AI_PACKAGES) $(if $(filter 1,$(FORCE_OPENCODE)),$(OPENCODE_PACKAGE)),--no-folding,Stow)
-	$(call $(PI_SYNC_TAIL))
+	$(call pi_sync_run)
 
 # Stow all applicable packages to home directory
 stow:
@@ -134,7 +127,7 @@ stow:
 	$(call announce_skips)
 	$(call stow_all,$(STOW_PACKAGES),--no-folding,Stow)
 	@echo "Done! All packages stowed."
-	$(call $(PI_SYNC_TAIL))
+	$(call pi_sync_run)
 
 # Unstow all packages (full list, so configs of uninstalled tools are removed)
 unstow:
@@ -151,7 +144,7 @@ restow:
 	$(call stow_all,$(STOW_PACKAGES_ALL),-D,Unstow)
 	$(call announce_skips)
 	$(call stow_all,$(STOW_PACKAGES),--no-folding,Stow)
-	$(call $(PI_SYNC_TAIL))
+	$(call pi_sync_run)
 	@echo "Done! All packages restowed."
 
 # Stow / unstow / restow individual packages
@@ -339,14 +332,22 @@ sync-pi-agents:
 
 # Generate the instruction corpus's compiled AGENTS.md and refresh both
 # deployed copies of it in one pass: ~/.pi/agent/AGENTS.md (pi's surface)
-# and ~/.claude/CLAUDE.md (a real-file copy, refreshed only where a claude
-# deployment exists). The claude copy is written by generation, never by
-# linking, so neither tool's install depends on the other's deployment.
+# and ~/.claude/CLAUDE.md (a real-file copy), each refreshed only where
+# that tool's deployment exists. Both sides are deployment-gated, so a
+# claude-only install never writes into the pi namespace and a pi-only
+# install never writes into the claude one: each tool's install stands
+# alone, and the claude copy is written by generation, never by linking,
+# so neither install depends on the other's deployment or on the
+# checkout's layout.
 sync-agents-md:
 	@echo "Syncing AGENTS.md with the rules corpus..."
 	@test -f $(AGENTS_MD_GENERATOR) || (echo "ERROR: Generator script not found at $(AGENTS_MD_GENERATOR)" && exit 1)
-	@$(AGENTS_MD_GENERATOR)
-	@if [ -d "$(STOW_TARGET)/.claude" ]; then \
+	@if [ -d "$(STOW_TARGET)/.pi/agent" ]; then \
+		$(AGENTS_MD_GENERATOR); \
+	else \
+		echo "Skipping ~/.pi/agent/AGENTS.md (no pi deployment)"; \
+	fi; \
+	if [ -d "$(STOW_TARGET)/.claude" ]; then \
 		if [ -L "$(STOW_TARGET)/.claude/CLAUDE.md" ]; then \
 			rm -f "$(STOW_TARGET)/.claude/CLAUDE.md"; \
 		fi; \
@@ -354,7 +355,7 @@ sync-agents-md:
 	else \
 		echo "Skipping ~/.claude/CLAUDE.md refresh (no claude deployment)"; \
 	fi; \
-	echo "Done! AGENTS.md generated and both deployed copies refreshed."
+	echo "Done! AGENTS.md sync pass complete."
 
 # AI bootstrap; TOOLS="pi claude" composes the named per-tool flows in
 # one setup.sh run with no prompts. An explicitly empty TOOLS refuses at
@@ -375,6 +376,15 @@ install-pi:
 
 check-bootstrap:
 	@bash tests/bootstrap/test-split.sh
+
+# Fresh-install suite: the installer exercised end to end under throwaway
+# homes with synthetic fixtures, covering the combination matrix (each
+# tool alone, each pair, all three), the idempotent second run, installs
+# from nonstandard checkout depths, the prerequisite gates, and the
+# generated-output content resolution against the deployment mechanisms.
+test-bootstrap-install: $(CORPUS_GATES)
+	@echo "Testing the installer (fresh installs under temporary HOMEs)..."
+	@bash tests/bootstrap/test-install.sh
 
 # Aliases
 install: stow
@@ -541,7 +551,7 @@ endef
 CORPUS_GATES := lint-corpus test-agents-md test-pi-agents
 
 # Test deployment completeness, symlinks, and opencode rules loading
-test: lint-corpus test-gate-wiring test-smoke test-links check-bootstrap test-rules test-task-metrics test-tasks test-tasks-hazard test-pi-extractor test-oc-continue test-pi-continue test-agents-md test-pi-agents test-pi test-task-storage-opencode test-task-storage-adversarial
+test: lint-corpus test-gate-wiring test-smoke test-links check-bootstrap test-bootstrap-install test-rules test-task-metrics test-tasks test-tasks-hazard test-pi-extractor test-oc-continue test-pi-continue test-agents-md test-pi-agents test-pi test-task-storage-opencode test-task-storage-adversarial
 	@echo ""
 	@echo "All tests passed!"
 
@@ -561,7 +571,7 @@ check: test
 # exit code can mask an individual suite failure (the coding standards'
 # Test Suite Invocation rule).
 verify-inner: export ISOLATION_ALLOW_DEGRADED := 1
-verify-inner: lint-corpus test-gate-wiring test-smoke check-bootstrap test-task-metrics test-task-access-drift test-task-access-replay test-task-access-tierb test-pi-extractor test-oc-continue test-pi-continue test-agents-md test-pi-agents test-pi test-task-storage-opencode test-task-storage-adversarial
+verify-inner: lint-corpus test-gate-wiring test-smoke check-bootstrap test-bootstrap-install test-task-metrics test-task-access-drift test-task-access-replay test-task-access-tierb test-pi-extractor test-oc-continue test-pi-continue test-agents-md test-pi-agents test-pi test-task-storage-opencode test-task-storage-adversarial
 	@echo ""
 	@echo "Running the transferred tasks battery from its landing path..."
 	@bash tests/tasks-cli/tasks/test-tasks.sh
@@ -572,11 +582,13 @@ verify-inner: lint-corpus test-gate-wiring test-smoke check-bootstrap test-task-
 # AI deployment markers: an agents tree or any deployed helper link (the
 # AI_HELPERS derivation) means the machine opted into the AI phase at
 # some point. The marker probe scopes only the verdict wording; the
-# completeness walk always covers this repository's whole package set,
-# because agent-tools has no base phase of its own. Overridable on the
+# completeness walk in test-links follows the same applicability rule
+# the stow set uses (the applicable packages when the AI phase is
+# deployed, nothing when it is not), so a machine without a tool is
+# never failed for that tool's undeployed links. Overridable on the
 # command line so the split test can pin both branches.
 AI_DEPLOYED := $(shell [ -e "$(HOME)/.agents" ] && echo 1 || for h in $(AI_HELPERS); do if [ -e "$(HOME)/.local/bin/$$h" ]; then echo 1; break; fi; done)
-TEST_LINK_PACKAGES := $(STOW_PACKAGES_ALL)
+TEST_LINK_PACKAGES := $(if $(AI_DEPLOYED),$(STOW_PACKAGES),)
 
 # Test deployment completeness and that all expected symlinks exist
 test-links: $(CORPUS_GATES)

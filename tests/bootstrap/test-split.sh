@@ -147,9 +147,31 @@ fi
 ai_stow_forced="$(make -n stow-ai FORCE_OPENCODE=1)"
 grep -qw "$(bridge OPENCODE_PACKAGE)" <<<"$ai_stow_forced"
 
-# test-links scoping: this repository has no base phase of its own, so the
-# completeness walk always covers the whole package set.
-[ "$(make -s print-TEST_LINK_PACKAGES)" = "$(make -s print-STOW_PACKAGES_ALL)" ]
+# The sync surfaces are deployment-gated per tool: sync-agents-md carries
+# both the pi and the claude deployment gates, and the stow recipes' pi
+# tail gates on the deployment too, so a claude-only install never
+# writes into the pi namespace and a fresh pi install never gets its
+# clone blocked by an early fleet compile.
+sync_md_target="@stow-target-probe@"
+sync_md="$(make -n sync-agents-md STOW_TARGET="$sync_md_target")"
+grep -Fq -- "$sync_md_target/.pi/agent" <<<"$sync_md" \
+    || { echo "sync-agents-md lost the pi deployment gate" >&2; exit 1; }
+grep -Fq -- "$sync_md_target/.claude" <<<"$sync_md" \
+    || { echo "sync-agents-md lost the claude deployment gate" >&2; exit 1; }
+stow_ai_dry="$(make -n stow-ai)"
+grep -Fq -- '.pi/agent' <<<"$stow_ai_dry" \
+    || { echo "the stow recipes' pi sync tail lost the deployment gate" >&2; exit 1; }
+
+# test-links scoping: the completeness walk follows the stow set's
+# applicability rule, never the whole package set, so a machine without
+# a tool is never failed for that tool's undeployed links. Deployed,
+# the walk scopes exactly to the applicable stow set (whatever tools
+# the host's own detection admits); undeployed, the walk scopes to
+# nothing.
+[ "$(make -s --no-print-directory print-TEST_LINK_PACKAGES HOME="$fixture" AI_DEPLOYED=1)" = "$(make -s --no-print-directory print-STOW_PACKAGES HOME="$fixture")" ] \
+    || { echo "test-links must scope its walk to the applicable stow set" >&2; exit 1; }
+[ -z "$(make -s --no-print-directory print-TEST_LINK_PACKAGES HOME="$fixture" AI_DEPLOYED=)" ] \
+    || { echo "test-links must scope its walk to nothing when the AI phase is undeployed" >&2; exit 1; }
 
 # AI_DEPLOYED derives from the same helper list: a bare fixture leaves
 # the probe empty, a planted helper link flips it, so the marker probe
