@@ -8,7 +8,7 @@ stage below is recorded, not executed.
 
 ## Recorded revisions (rollback record, at preparation time)
 
-- agent-tools: `c16dab9` and the unit-5 preparation commits that follow it (the maintenance-suite copy-pattern fix `22dff79`, the checklist `4265152`, the bootstrap-suite SIGPIPE-race fix `52a68c5`, the verification record `c16dab9`'s own commit, and the codex thin consumer `dded771`, plus this document's refresh).
+- agent-tools: `c16dab9` and the unit-5 preparation commits that follow it (the maintenance-suite copy-pattern fix `22dff79`, the checklist `4265152`, the bootstrap-suite SIGPIPE-race fix `52a68c5`, the verification record `c16dab9`'s own commit, and the codex thin consumer `dded771`, plus this document's refreshes).
 - dotfiles: `d54369d6b620083217a8b97764e7868d92eaddfe` (tree clean; the plan-pinned rollback baseline `da7d81af` is an ancestor of this HEAD).
 - store: `a753e877d56e7d7429eb0d50f9f51336654d3649` (the plan baseline `a753e87`, unchanged; the working tree carries derived-dashboard churn only, `bin/` and `Makefile` clean).
 - pi runtime checkout: `68ab1175bc0533d5a09ef4cb9a8894c9fb084e97` (tree clean; the plan baseline `3da633c` is superseded by upstream movement; origin `git@github.com:ThoDHa/pi.git`, SSH form).
