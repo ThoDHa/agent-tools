@@ -36,11 +36,12 @@ rules/documentation-standards/SKILL.md
 rules/execution-standards.md
 rules/qhaway-memory.md
 
-## Corpus docs (6)
+## Corpus docs (7)
 
 README.md
 codex/DESIGN.md
 docs/cutover-checklist.md
 docs/task-files-reference.md
+docs/qhaway.md
 opencode/DESIGN.md
 pi/DESIGN.md

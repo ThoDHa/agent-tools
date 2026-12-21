@@ -26,7 +26,7 @@ content.
 | `skills/` | The seven-skill corpus (`documentation-standards` is the repo-side symlink to its rules-home source) |
 | `lib/` | `rules-generator-common.sh`, the shared generator scaffold |
 | `bin/` | The executable surface: the real `tasks` CLI plus `task-metrics`, `oc-continue` |
-| `docs/` | `task-files-reference.md`, the human protocol documentation |
+| `docs/` | `task-files-reference.md`, the human protocol documentation; `qhaway.md`, the qhaway standalone installation contract |
 | `pi/` | The pi consumer: the two generators and `DESIGN.md` |
 | `opencode/` | The opencode consumer: `opencode.json`, `cli.json`, the task-storage-guard plugin; `rules/` and `agents/` are repo-side symlinks into the core homes |
 | `claudecode/` | The Claude Code consumer: `settings.json` and the skills cross-link; the deployed `~/.claude/CLAUDE.md` is a generated copy, not a link |

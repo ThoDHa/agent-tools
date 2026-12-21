@@ -51,7 +51,7 @@
           "qhaway",
           "serve",
           "--dir",
-          "/home/khave/.config/opencode/qhaway-memory"
+          "/home/khave/.local/share/qhaway"
         ],
         "disabled": false,
         "timeout": {
