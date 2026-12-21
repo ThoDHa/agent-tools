@@ -274,12 +274,14 @@ clean-stow-opencode:
 		rm -f $(STOW_TARGET)/.config/opencode/opencode.json \
 			$(STOW_TARGET)/.config/opencode/cli.json \
 			$(STOW_TARGET)/.config/opencode/rules/* \
-			$(STOW_TARGET)/.config/opencode/agents; \
+			$(STOW_TARGET)/.config/opencode/agents \
+			$(STOW_TARGET)/.config/opencode/plugin/task-storage-guard.ts; \
 	fi
 
 # Clean up files that external tools are known to clobber before stowing.
 # Each entry is intentional. Do not remove without understanding the conflict:
-#   .config/opencode/{opencode.json,cli.json,rules/*,agents}: stow-owned
+#   .config/opencode/{opencode.json,cli.json,rules/*,agents,
+#     plugin/task-storage-guard.ts}: stow-owned
 #     links that external tools overwrite in place (clean-stow-opencode)
 #   .claude/settings.json: may exist from a prior manual claude setup
 #     (~/.claude also holds runtime data, so the removal is targeted)
