@@ -95,3 +95,32 @@ Filled at the preparation head by the unit-5 worker; every entry is an exit-stat
 - Installed-command resolution from a project directory: the deployed `~/.local/bin/tasks` chain resolved from this repository's working tree through the live store for the board operations this dispatch ran (the section read and the log writes all executed through the deployed command); `tasks lint --project agent-tools` answered exit 0 from this working tree, and `test-cli-live` 43 / 0 pins the full resolution matrix on fixtures.
 - Rollback revisions re-recorded at this head: dotfiles `d54369d` (tree clean), store `a753e87` (derived-dashboard churn plus the disclosed `tests/lib/harness.sh` comment edit; `bin/` and `Makefile` clean; consent item 5), pi checkout `68ab117` (origin in SSH form; consent item 2 stands), all matching the records above.
 - The codex consumer's pre-switch state: the host carries no codex (no `~/.codex`, no binary), so the switch deploys nothing codex; the consumer's correctness is proven by the installer matrix's 8 codex combinations and 7 codex-absent combinations (the link resolves into the checkout, the generated copy matches a fresh generation, user auth survives both runs, no surface without the selection).
+
+## Post-switch execution record (the unit-5 cutover dispatch, the user's go)
+
+Executed 2026-12-20 by the cutover dispatch at agent-tools head `10a7ea5` (the fix-round commit; base commit recorded before any stage ran). Every stage ran against the live home in the checklist's order; no halt fired at any point.
+
+Consent prerequisites: item 1 executed first (each of the four litellm links verified a symlink into `dev/.dotfiles/litellm/` before removal; the directory now holds nothing; the real `litellm/` subdir the record named was already absent on this host). Item 2 landed second (`git remote set-url origin https://github.com/ThoDHa/pi.git`, verified by `remote get-url`). Item 3 resolved by stage 3's restow (the current seven-agent set). Item 4 ruled PUBLIC by the user (pushes remain the manager's). Item 5 landed by the manager on the sanctioned stream before the dispatch (`7d9d665`; the store's `bin/` and `Makefile` stay clean).
+
+Stage 1: the dotfiles `agents` package unstowed surgically (10 links: the 3 helpers plus 7 skill SKILL.md links), then the installer's pass (`make stow-ai`) stowed `common` (10 links into `dev/agent-tools/`) with its pi-sync tail compiling the six-agent fleet through the now-green ownership gate. Proof: `readlink -f ~/.local/bin/{tasks,task-metrics,oc-continue}` all resolve under `dev/agent-tools/bin/`; the deployed command answered `tasks lint --project agent-tools` (rc 0) and a Work Log section read from this project directory, and every interim board log of this dispatch rode the new chain.
+
+Stage 2: all seven skills resolve into the checkout (`skills/`, with documentation-standards through `rules/`); the corpus gates ran exit-gated green: lint-corpus 10/10 clean, agents-md 26/0, pi-agents 41/0, gate-wiring 89/0.
+
+Stage 3: the dotfiles `opencode` package unstowed surgically (14 links), then `make stow-opencode` landed all 14 (opencode.json, cli.json, the plugin guard via `opencode/`; the four rules and seven agents through the checkout's core homes). Proof: every link's `readlink -f` under `dev/agent-tools/`.
+
+Stage 4: the installer's pi flow (`./bootstrap/setup.sh --ai --tool=pi`) ran green: `stow-ai` idempotent, the clone pulled (still `68ab117`, no upstream movement), `core.hooksPath` `.githooks`, the fleet compiled (6 agents, 1 opencode-only skip), `~/.pi/agent/AGENTS.md` regenerated from the corpus now resolving through the switched opencode rules, claude and codex refreshes correctly skipped (no managed deployments), and the installer's own verification passed (pi binary, origin ThoDHa/pi in HTTPS, settings tracked).
+
+Stage 5: no-op proven: no `~/.codex`, no codex binary, `STOW_PACKAGES` resolves to `common opencode` (claudecode and codex in the skip set).
+
+Stage 6: landed in the consent pass; the directory verified link-free.
+
+Post-switch battery, every count matching the preparation baseline (the switch introduced no regression):
+
+- Deployment-equivalence comparison (the comparator ran as the record's ad-hoc shape): skills diff across the old and new package sources is 52 delta lines in 26 hunks, every line a sanctioned relative-path repoint (the `242da73` class: `../../../../opencode/.config/opencode/rules/core.md#conformance` to `../../rules/core.md#conformance` and `../../../../docs/task-files-reference.md*` to `../../docs/task-files-reference.md*`); zero content deltas. Helper identity: `tasks` byte-identical to the store binary; `task-metrics` and `oc-continue` byte-identical to the old dotfiles real files.
+- `make test` rc 0 at the switched head: lint-corpus 10 clean, agents-md 26/0, pi-agents 41/0, gate-wiring 89/0, installer matrix 432/0 (depth section ran), access suites 309/0, board battery 2211/0, hazard 61/0, maintenance 28/0, cli-live 43/0, pi-extractor 46/0, oc-continue 231/0, pi suite 80/0/1 (the named model-gateway skip), task-storage 79/0, adversarial 100/0.
+- `test-cli-live` 43/0 rc 0 and `test-maintenance-retarget` 28/0 rc 0 re-run named.
+- `make status`: helpers deployed, common 4/4 and opencode 8/8 complete, claudecode/codex correctly not deployed, completeness: complete. The base stamp reads absent: the host's base deployment predates the marker mechanism, the same pre-existing condition the installer's own gate accepts; not a cutover defect.
+- `make test-links` rc 0: every managed surface OK, claudecode/codex correctly skipped, the claude/codex AGENTS.md copies correctly skipped as unmanaged.
+- `make verify` rc 0 (the container floor): battery 2183/0/28 labeled root-geometry skips, hazard 61/0, installer matrix 430/0/1 named root-probe skip, all prerequisite-suite lines 0 failed.
+
+Rollback posture unchanged: the dotfiles tree stays clean at `d54369d` with both AI packages in-tree (their unstow left no residue in the tree itself), the store stays at `7d9d665` with `bin/tasks` in place, the pi checkout at `68ab117` with its origin now HTTPS (the re-point the rollback chain tolerates: the restore steps re-stow from the dotfiles worktree, not the pi clone). Unit 6's rollback exercise runs on the user's second explicit go.
