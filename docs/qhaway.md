@@ -43,10 +43,10 @@ The extraction landed with 0.7.3 in both carriers while the latest release at th
 
 ## Verification checklist
 
-Run these steps after any store move, pin bump, or config change. Each step gates on its exit status.
+Run these steps after any store move, pin bump, or config change. Each step gates on the condition stated for it.
 
 1. Stop every live server first (`pgrep -af '[q]haway serve'`, then kill each PID): a running server holds its `--dir` open, and a stale one re-creates a missing directory on its next write, forking the memory across two stores.
-2. `uvx --python 3.14 --from qhaway==<version> qhaway check --dir /home/khave/.local/share/qhaway` exits 0: the package's own read-only validation, covering topic counts, orphan backups, dangling wikilinks, and stale drift.
+2. `uvx --python 3.14 --from qhaway==<version> qhaway check --dir <store>` run before and after the change, capturing the findings output both times: the package's own read-only validation, covering topic counts, orphan backups, dangling wikilinks, and stale drift. The gate is parity of the two findings reports, not exit 0: this store carries long-standing content findings (dangling wikilinks, supersedes drift, a memory budget overrun) that make `check` exit 1 on every run, and byte-identical findings across a move prove the content carried unchanged; exit 0 at both runs is the clean special case.
 3. `pi mcp list` reports the qhaway server connected with its tools listed and exits 0: the first-serve proof that the pi entry works at the current path and pin.
 4. `pgrep -af '[q]haway serve'` shows no process carrying an old `--dir` path.
 5. A fresh harness session runs a `recall` and gets the store's topic counts back.

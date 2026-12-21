@@ -41,7 +41,7 @@ rules/qhaway-memory.md
 README.md
 codex/DESIGN.md
 docs/cutover-checklist.md
-docs/task-files-reference.md
 docs/qhaway.md
+docs/task-files-reference.md
 opencode/DESIGN.md
 pi/DESIGN.md
