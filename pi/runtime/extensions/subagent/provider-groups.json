@@ -1,0 +1,13 @@
+{
+  "default": "zai",
+  "groups": {
+    "zai": {
+      "advisor": "zai/glm-5.3",
+      "planner": "zai/glm-5.3",
+      "reviewer": "zai/glm-5.3",
+      "scout": "zai/glm-5.3-flash",
+      "verifier": "zai/glm-5.3-flash",
+      "worker": "zai/glm-5.3-flash"
+    }
+  }
+}
