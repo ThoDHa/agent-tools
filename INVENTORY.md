@@ -36,7 +36,7 @@ rules/documentation-standards/SKILL.md
 rules/execution-standards.md
 rules/qhaway-memory.md
 
-## Corpus docs (7)
+## Corpus docs (23)
 
 README.md
 codex/DESIGN.md
@@ -45,3 +45,19 @@ docs/qhaway.md
 docs/task-files-reference.md
 opencode/DESIGN.md
 pi/DESIGN.md
+pi/runtime/docs/workspace-fence.md
+pi/runtime/extensions/fence-ast/vendor/ATTRIBUTION.md
+pi/runtime/extensions/manager-body.md
+pi/runtime/extensions/periscope/README.md
+pi/runtime/extensions/subagent/README.md
+pi/runtime/extensions/subagent/agents/planner.md
+pi/runtime/extensions/subagent/agents/reviewer.md
+pi/runtime/extensions/subagent/agents/scout.md
+pi/runtime/extensions/subagent/agents/worker.md
+pi/runtime/extensions/subagent/prompts/implement-and-review.md
+pi/runtime/extensions/subagent/prompts/implement.md
+pi/runtime/extensions/subagent/prompts/scout-and-plan.md
+pi/runtime/prompts/manager.md
+pi/runtime/tests/README.md
+pi/runtime/tests/task-storage-isolation/probes/bwrap-probes.md
+pi/runtime/tests/task-storage-isolation/probes/opencode-surface.md
