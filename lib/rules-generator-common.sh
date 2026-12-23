@@ -1,7 +1,7 @@
 #!/bin/bash
-# Shared scaffold for the compilers that render dotfiles sources into
-# deployed agent instruction files: the color palette, the
-# stowed-versus-repo rules directory resolution, and the output-path
+# Shared scaffold for the compilers that render the repository's rule
+# sources into deployed agent instruction files: the color palette, the
+# repository-relative rules directory resolution, and the output-path
 # argument contract. A rules compiler sources this file from the
 # repository's lib directory, then calls rules_generator_init with its
 # default output path and forwards its own arguments; init resolves
@@ -16,7 +16,7 @@
 # through the repository root, so the root is always this file's parent
 # directory.
 #
-# Globals set on source: RED, GREEN, YELLOW, NC, DOTFILES_REPO
+# Globals set on source: RED, GREEN, YELLOW, NC, REPO_ROOT
 # Globals set by rules_generator_parse_output_arg: OUTPUT_PATH
 # Globals set by rules_generator_init: RULES_DIR, OUTPUT_FILE
 
@@ -28,17 +28,15 @@ NC='\033[0m'
 # The library sits directly under the repository root, so the root is one
 # level up from this file whichever compiler sourced it, including a
 # compiler running through a stow symlink.
-DOTFILES_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
-# Resolve the rules directory into RULES_DIR: prefer the stowed location
-# (what opencode actually uses); fall back to the repo copy when the
-# opencode package is not stowed (opencode absent).
+# Resolve the rules directory into RULES_DIR: the repository's own rules
+# corpus, resolved from the root this file sits under. Generation reads
+# the source it deploys from on every host, independent of stow state, so
+# a host's stowed deployment can never feed the compiler a foreign or
+# derived copy of the corpus.
 rules_generator_resolve_rules_dir() {
-    RULES_DIR="$HOME/.config/opencode/rules"
-    if [ ! -d "$RULES_DIR" ]; then
-        RULES_DIR="$DOTFILES_REPO/rules"
-        echo "  opencode rules not stowed — using repo copy: $RULES_DIR"
-    fi
+    RULES_DIR="$REPO_ROOT/rules"
 }
 
 # Apply the output-location contract into OUTPUT_PATH: an optional first

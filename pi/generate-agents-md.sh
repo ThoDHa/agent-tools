@@ -1,10 +1,11 @@
 #!/bin/bash
-# Generate ~/.pi/agent/AGENTS.md from opencode rules
+# Generate ~/.pi/agent/AGENTS.md from the agent-tools rules corpus.
 # Combines the four rule files into a single document for pi
 
 set -e
 
-# Shared scaffold (colors, rules-dir fallback, output-path contract).
+# Shared scaffold (colors, repository-relative rules-dir resolution,
+# output-path contract).
 # The layout contract places lib/ one level above this script, so the
 # library resolves from the script's own location: through stow symlinks
 # (readlink -f first), in any git checkout at any depth, and in non-git
@@ -44,7 +45,7 @@ done
 cat > "$OUTPUT_FILE" << 'EOF'
 # User Instructions (AGENTS.md)
 
-Generated from the dotfiles opencode rules by `make sync-agents-md`; verify with `make test-agents-md`. Source of truth: `~/.config/opencode/rules/core.md`, `coding-standards.md`, `execution-standards.md`, and `qhaway-memory.md`; the four sections below are their full verbatim text in that order. This single artifact serves pi directly and Claude Code through the `~/.claude/CLAUDE.md` symlink; memory or content edits belong in the opencode rules source files, never in this generated artifact.
+Generated from the agent-tools rules corpus by `make sync-agents-md`; verify with `make test-agents-md`. Source of truth: the rules corpus at the agent-tools repository root (`core.md`, `coding-standards.md`, `execution-standards.md`, and `qhaway-memory.md`); the four sections below are their full verbatim text in that order. This artifact serves pi, Claude Code, and codex through generated copies (`~/.pi/agent/AGENTS.md`, `~/.claude/CLAUDE.md`, and `~/.codex/AGENTS.md`, real files, never links); memory or content edits belong in the rules corpus source files, never in this generated artifact.
 
 EOF
 

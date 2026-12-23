@@ -95,6 +95,34 @@ fi
 	&& ok "non-git copy generation produces the artifact" \
 	|| bad "non-git copy generation produces the artifact"
 
+# Host stow state is ignored: the generator resolves its rules corpus
+# script-relatively from the repository root (the layout contract), never
+# through the host's stowed deployment, so a doctored stowed farm cannot
+# leak its bytes into the compiled artifact. The scratch home carries a
+# farm whose core.md differs from the repository's by one marker line;
+# generation under that HOME must stay byte-identical to the repository
+# generation above, doctored bytes absent. Scratch paths only, HOME
+# overridden per invocation: host state is never written.
+section "generator: host stow state is ignored"
+stow_farm="$ROOT/stowhome/.config/opencode/rules"
+mkdir -p "$stow_farm"
+for rule_basename in "${RULE_BASENAMES[@]}"; do
+	cp "$REPO_ROOT/rules/$rule_basename" "$stow_farm/$rule_basename"
+done
+printf '%s\n' "STOW-FARM-PROBE-MARKER-CORE" >> "$stow_farm/core.md"
+stow_out="$ROOT/stow-probe/AGENTS.md"
+if HOME="$ROOT/stowhome" "$GENERATOR" "$stow_out" >/dev/null 2>&1; then
+	ok "generation succeeds under a doctored stowed home"
+else
+	bad "generation succeeds under a doctored stowed home"
+fi
+! grep -q "STOW-FARM-PROBE-MARKER-CORE" "$stow_out" \
+	&& ok "doctored stowed-farm bytes are absent from the generated artifact" \
+	|| bad "doctored stowed-farm bytes are absent from the generated artifact"
+cmp -s "$fresh" "$stow_out" \
+	&& ok "generation under a stowed home matches the repository corpus (byte-identical)" \
+	|| bad "generation under a stowed home matches the repository corpus (byte-identical)"
+
 # Header contract: the provenance paragraph names the exact reconcile
 # commands, independent of host state so the pin holds on CI too.
 header="$(sed -n '3p' "$fresh")"

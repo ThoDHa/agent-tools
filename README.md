@@ -45,10 +45,11 @@ installed).
 The compiled instruction surfaces refresh with one pass each: `make
 sync-pi-agents` compiles `~/.pi/agent/agents` from the fleet sources, and
 `make sync-agents-md` generates `AGENTS.md` from the rules corpus and
-refreshes both deployed copies of it (pi's `~/.pi/agent/AGENTS.md` and the
-claude copy at `~/.claude/CLAUDE.md`, written as a real file). The
-generated outputs are byte-stable: `make test-agents-md` and `make
-test-pi-agents` prove the deployed artifacts match a fresh generation.
+refreshes all three deployed copies of it (pi's `~/.pi/agent/AGENTS.md`,
+the claude copy at `~/.claude/CLAUDE.md`, and the codex copy at
+`~/.codex/AGENTS.md`, each written as a real file). The generated outputs
+are byte-stable: `make test-agents-md` and `make test-pi-agents` prove the
+deployed artifacts match a fresh generation.
 
 ## The tasks CLI
 

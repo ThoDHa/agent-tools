@@ -1,8 +1,8 @@
 #!/bin/bash
-# Generate pi agent files from the opencode fleet agents.
+# Generate pi agent files from the repository's agents corpus.
 #
-# Single source of truth: the opencode agent .md files in the opencode
-# fleet agents directory.
+# Single source of truth: the agent .md files in the agents/ directory
+# at the repository root.
 # Each dual-harness source carries a "# pi: model=<bare-id> tools=<list>"
 # comment in its frontmatter; this script compiles that comment together
 # with the filename (the agent name), description, and body into a real
@@ -48,7 +48,7 @@ AGENT_SRC_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)/agents"
 rules_generator_parse_output_arg "$HOME/.pi/agent/agents" "output-dir" "$@"
 OUTPUT_DIR="$OUTPUT_PATH"
 
-echo -e "${YELLOW}Generating pi agents from the opencode fleet...${NC}"
+echo -e "${YELLOW}Generating pi agents from the agents corpus...${NC}"
 echo "  Agent sources: $AGENT_SRC_DIR"
 echo "  Output: $OUTPUT_DIR"
 
