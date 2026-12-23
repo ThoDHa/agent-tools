@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Corpus lint: mechanical drift checks over the tracked documentation
-# corpus (corpus-review finding 16). Ten checks run in order and the
+# corpus (corpus-review finding 16). Twelve checks run in order and the
 # lint fails fast on the first finding, printing `FAIL: <file>:<line>:
 # <what>`:
 #
@@ -29,7 +29,8 @@
 #                             worker 130, verifier 120, reviewer 152,
 #                             planner 125, advisor 95, scout 105), rules 190,
 #                             SKILL.md 396, README/DESIGN under 335,
-#                             task-files reference 625, plus the
+#                             task-files reference 625, orchestration 340,
+#                             qhaway 62, plus the
 #                             report-shape needle (the reference
 #                             template's fenced headings and the
 #                             skill's minimal list stay pinned equal);
@@ -55,6 +56,19 @@
 #                             stripped from both sides); every table
 #                             row needs a tracked agent file, every
 #                             tracked agent file needs a row
+#  11. orchestration          docs/orchestration.md's exact H2 and H3
+#      section-set pin        heading lines pinned by the in-script
+#                             manifest (count, text, and order), so a
+#                             heading addition, removal, or rename fails
+#                             until the manifest is updated in the same
+#                             change
+#  12. orchestration          every H3 contract block carries exactly one
+#      anchor liveness        Anchor line, and every semicolon-separated
+#                             clause of each Anchor resolves through the
+#                             grammar, the pinned exception map, or the
+#                             pinned external-path list; any clause
+#                             resolving through none fails closed naming
+#                             file, line, and clause
 #
 # Reads only tracked files (git ls-files basis), so the result is
 # reproducible locally and in CI. The lint's own files (this script, the
@@ -109,7 +123,7 @@ RULES_SCOPE="rules"
 INVENTORY="INVENTORY.md"
 MAKEFILE="Makefile"
 DESIGN_ROLES_FILE="opencode/DESIGN.md"
-CORPUS_SCOPES=("$SKILL_SCOPE" "$AGENTS_SCOPE" "$RULES_SCOPE" "README.md" "opencode/DESIGN.md" "pi/DESIGN.md" "codex/DESIGN.md" "docs/task-files-reference.md" "$INVENTORY")
+CORPUS_SCOPES=("$SKILL_SCOPE" "$AGENTS_SCOPE" "$RULES_SCOPE" "README.md" "opencode/DESIGN.md" "pi/DESIGN.md" "codex/DESIGN.md" "docs/task-files-reference.md" "docs/orchestration.md" "docs/qhaway.md" "$INVENTORY")
 
 # The corpus-docs class names no directory in its heading; the parser
 # marks it with this placeholder and the membership check switches to
@@ -153,6 +167,16 @@ BUDGET_CORPUS_DOC_LINES=335
 # lines) with the registry headroom formula below (ten percent, rounded
 # up to a multiple of 5, so 60), like the agent files' per-file entries.
 BUDGET_TASK_FILES_REFERENCE_LINES=625
+# Per-file budgets for the two docs/ corpus docs with dedicated checks:
+# set at AGENTTOOLS-6 from their measured base-commit states
+# (orchestration 305, qhaway 52) with the registry headroom formula
+# (the larger of ten percent and 10 lines, rounded up to a multiple of
+# 5, so 35 and 10), like the agent files' per-file entries; the
+# additive-raise rule binds later growth to a sanctioned growth event.
+declare -A BUDGET_DOC_FILE_LINES=(
+	[docs/orchestration.md]=340
+	[docs/qhaway.md]=62
+)
 declare -A BUDGET_AGENT_FILE_LINES=(
 	[agents/manager.md]=385
 	[agents/worker.md]=130
@@ -243,7 +267,7 @@ check_em_dashes() {
 		assert_present "$file"
 		scan_em_dashes "$file"
 	done < <(md_corpus_files; printf '%s\n' "$MAKEFILE")
-	echo "  1/10 em-dash sweep: clean"
+	echo "  1/12 em-dash sweep: clean"
 }
 
 heading_slugs() { # file; prints GitHub-style anchor slugs for its headings
@@ -342,7 +366,7 @@ check_links() {
 			fi
 		done < <(extract_links "$file")
 	done < <(md_corpus_files)
-	echo "  2/10 link liveness: clean"
+	echo "  2/12 link liveness: clean"
 }
 
 scan_headings() { # file
@@ -387,7 +411,7 @@ check_headings() {
 		assert_present "$file"
 		scan_headings "$file"
 	done < <(md_corpus_files)
-	echo "  3/10 heading structure: clean"
+	echo "  3/12 heading structure: clean"
 }
 
 parse_inventory() { # emits C<class> and E<entry> records
@@ -478,7 +502,7 @@ check_inventory_counts() {
 				"class '<$name>' heading count ${INV_COUNT[$name]} != list length ${INV_ENTRY_TOTAL[$name]}"
 		fi
 	done
-	echo "  4/10 INVENTORY heading counts: clean"
+	echo "  4/12 INVENTORY heading counts: clean"
 }
 
 inventory_corpus_docs_members() {
@@ -517,7 +541,7 @@ check_inventory_membership() {
 				"membership drift in class '<$name>' vs $source_desc: missing [$missing] extra [$extra]"
 		fi
 	done
-	echo "  5/10 INVENTORY membership: clean"
+	echo "  5/12 INVENTORY membership: clean"
 }
 
 # Budget-header truth check: the file header's check-6 enumeration
@@ -545,12 +569,15 @@ check_budget_header_truth() {
 	' "$self_file")"
 	joined="${joined//$'\n'/ }"
 	for needle in manager worker verifier reviewer planner advisor scout \
-		rules "SKILL.md" "README/DESIGN under" "task-files reference"; do
+		rules "SKILL.md" "README/DESIGN under" "task-files reference" \
+		orchestration qhaway; do
 		case "$needle" in
 			rules) expected=$BUDGET_RULE_LINES ;;
 			"SKILL.md") expected=$BUDGET_SKILL_LINES ;;
 			"README/DESIGN under") expected=$BUDGET_CORPUS_DOC_LINES ;;
 			"task-files reference") expected=$BUDGET_TASK_FILES_REFERENCE_LINES ;;
+			orchestration) expected="${BUDGET_DOC_FILE_LINES[docs/orchestration.md]-}" ;;
+			qhaway) expected="${BUDGET_DOC_FILE_LINES[docs/qhaway.md]-}" ;;
 			*) expected="${BUDGET_AGENT_FILE_LINES[$AGENTS_SCOPE/$needle.md]-}" ;;
 		esac
 		actual="$(header_figures "$joined" "$needle")"
@@ -630,6 +657,13 @@ check_line_budgets() {
 			"$RULES_SCOPE"/*.md) budget=$BUDGET_RULE_LINES ;;
 			"$SKILL_SCOPE"/*/SKILL.md) budget=$BUDGET_SKILL_LINES ;;
 			docs/task-files-reference.md) budget=$BUDGET_TASK_FILES_REFERENCE_LINES ;;
+			docs/orchestration.md | docs/qhaway.md)
+				budget="${BUDGET_DOC_FILE_LINES[$file]-}"
+				if [[ -z "$budget" ]]; then
+					fail_at "$file" 1 \
+						"doc has no line budget; add '$file' to BUDGET_DOC_FILE_LINES"
+				fi
+				;;
 			README.md | opencode/DESIGN.md | pi/DESIGN.md | codex/DESIGN.md) budget=$BUDGET_CORPUS_DOC_LINES ;;
 		esac
 		[[ -n "$budget" ]] || continue
@@ -652,7 +686,11 @@ check_line_budgets() {
 		is_tracked "$file" || fail_at "$file" 1 \
 			"line budget mapped for a file that is not tracked; remove or rename the entry"
 	done
-	echo "  6/10 line budgets: clean"
+	for file in "${!BUDGET_DOC_FILE_LINES[@]}"; do
+		is_tracked "$file" || fail_at "$file" 1 \
+			"line budget mapped for a file that is not tracked; remove or rename the entry"
+	done
+	echo "  6/12 line budgets: clean"
 }
 
 # Map-identity check: the planner and advisor files carry one shared
@@ -729,7 +767,7 @@ check_map_identity() {
 			exit 1
 		}
 	}' "$MAP_ID_PLANNER" "$MAP_ID_ADVISOR"
-	echo "  7/10 shell rule identity: clean"
+	echo "  7/12 shell rule identity: clean"
 }
 
 # Verifier shell-order pin: the verifier permissions list is deny-first
@@ -854,7 +892,7 @@ check_verifier_map_order() {
 			exit 1
 		}
 	}' "$VERIFIER_SHELL_FILE"
-	echo "  8/10 verifier shell rule ordering: clean"
+	echo "  8/12 verifier shell rule ordering: clean"
 }
 
 # Verify-recipe pin: the containerized make verify gate is the
@@ -881,7 +919,7 @@ check_verify_recipe_pin() {
 		[[ "$recipe" == *"$flag"* ]] || fail_at "$MAKEFILE" 1 \
 			"verify recipe lost the docker flag '$flag'; the FLEET-1-7 review DC1 rationale pins the container gate's isolation shape verbatim"
 	done
-	echo "  9/10 verify-recipe docker pin: clean"
+	echo "  9/12 verify-recipe docker pin: clean"
 }
 
 # Roles model identity: the Roles table's Model column in the opencode
@@ -1013,7 +1051,436 @@ check_roles_model_identity() {
 		[[ -n "${ROLES_SEEN[$path]+x}" ]] || fail_at "$path" 1 \
 			"tracked agent file has no roles table row in $DESIGN_ROLES_FILE"
 	done < <(git ls-files -- "$AGENTS_SCOPE" | grep -E '\.md$' | sort)
-	echo "  10/10 roles model identity: clean"
+	echo "  10/12 roles model identity: clean"
+}
+
+# Orchestration maintenance pin (AGENTTOOLS-6, the AGENTTOOLS-4 review's
+# DC-1 deferral): docs/orchestration.md maps the landed corpus contract
+# set, and its maintenance rule (a change that alters a documented
+# contract updates the document in the same change) is mechanical here
+# through two checks. Check 11 pins the section set: the exact H2 and H3
+# heading lines in order, compared against the manifest below (the
+# REPORT_SHAPE_HEADINGS idiom scaled up), so any heading addition,
+# removal, or rename fails until the manifest is deliberately updated in
+# the same change. Check 12 pins anchor liveness: every H3 contract
+# block carries exactly one Anchor line, and every semicolon-separated
+# clause of each Anchor resolves through exactly one of three surfaces:
+# the grammar (skill and rule section forms, the charter rule-number
+# form, the file-plus-heading form, file-only and multi-file lists), the
+# exception map (the irregular paragraph, frontmatter, feature-literal,
+# and paraphrase needles, each entry pinning the literal its target file
+# must contain so drift on either side fails the pair), and the pinned
+# external-path list (out-of-repo paths the lint cannot read; a listed
+# path passes untouched, an unlisted one fails until the list is
+# deliberately extended). Any clause resolving through none fails closed
+# naming file, line, and clause.
+ORCH_DOC="docs/orchestration.md"
+ORCH_SECTION_MANIFEST=(
+	"## Purpose and Scope"
+	"## The Manager Mode"
+	"### The two shapes"
+	"### The fixed fleet as the standing answer"
+	"### Activation and deactivation"
+	"### Delegation as default"
+	"### The retained acts"
+	"### The direct-execution exceptions"
+	"### Solo"
+	"### The dual postures"
+	"## The Fleet Roles"
+	"### The seven charters"
+	"### The model line"
+	"### The permission postures"
+	"### The two-level dispatch tree"
+	"### The independence rules"
+	"### The scout lane"
+	"### Judgment routing"
+	"### The trim's outcome"
+	"## The Board Protocol"
+	"### The store geometry"
+	"### The write ownership"
+	"### The reports namespace"
+	"### Dispatch by reference"
+	"### The lifecycle"
+	"### The planning phase"
+	"### The closure protocol"
+	"## The Per-Unit Pipeline"
+	"### The dispatch shapes"
+	"### Context continuity"
+	"### The verification-and-review pair"
+	"### The unit tiers"
+	"### The verifier's contract"
+	"### The reviewer's dual mandate"
+	"### The second adversarial memo"
+	"### Reconciliation"
+	"### The one-disposition rule"
+	"### The doc-unit pipeline"
+	"## The Gate Machinery"
+	"### The execution sign-off gate"
+	"### The standing waiver"
+	"### The risk tier"
+	"### The plan-review gate"
+	"### Checkpoint gating"
+	"### The flash-manager triage checklist"
+	"### The stamped decision"
+	"## The Failure Semantics"
+	"### The failure classification"
+	"### The single retry"
+	"### The standing restart grant"
+	"### The reconstruction duty"
+	"### The backoff clock"
+	"### The usage-limit windows"
+	"### The timeout caps"
+	"### The denial relay"
+	"## The Git Authority Model"
+	"### The division of labor"
+	"### The commit contract"
+	"### History shaping"
+	"### Push discipline"
+	"## The Worktree Lifecycle"
+	"### The worktree regime"
+	"### Verification isolation"
+	"### Teardown"
+	"## Question Batching and User Communication"
+	"### The classification"
+	"### The escalation triggers"
+	"### The content floors"
+	"### The verbatim-first relay"
+	"### The reporting duty"
+	"## The Closure Surfaces"
+	"### Batch closure"
+	"### The watchdog audit"
+	"### Scratch cleanup"
+	"## The Dual-Harness Realizations"
+	"### The dispatch economy"
+	"### The opencode realization"
+	"### The pi realization"
+	"### The task-storage isolation family"
+	"## Provenance"
+)
+
+ANCHOR_EXTERNAL_PATHS=(
+	'/home/khave/dev/tasks/agent-tools/current/AGENTTOOLS-3-20261220-0852-trim-the-fleet-to-the-glm-agents.md'
+	'/home/khave/dev/tasks/agent-tools/current/AGENTTOOLS-2-20261220-0458-extract-the-shared-ai-tooling-and-tasks-cli-into-agent-tools.md'
+	'~/.pi/agent/extensions/subagent/README.md'
+	'~/.pi/agent/docs/workspace-fence.md'
+	'~/.pi/agent/extensions/task-storage-isolation.ts'
+)
+
+ANCHOR_EXCEPTION_NEEDLES=(
+	$'the manager frontmatter\'s six `subagent` allows in `agents/manager.md`'
+	$'`agents/manager.md` opening paragraph'
+	$'`agents/manager.md` maximal-delegation paragraph (the retained-acts sentence)'
+	$'`agents/manager.md` maximal-delegation paragraph'
+	$'`agents/manager.md` closing grant'
+	$'`agents/manager.md` Flash-manager hardening'
+	$'`agents/manager.md` Flash-manager hardening (verbatim-first)'
+	$'`agents/manager.md` Flash-manager hardening (batch close)'
+	$'`agents/worker.md` commits paragraph'
+	$'`agents/reviewer.md` debate paragraph'
+	$'`agents/reviewer.md` plan-review dispatch'
+	$'`agents/advisor.md` (watchdog audits)'
+	$'the frontmatter model pins of the seven charters'
+	$'the frontmatter of the seven charters'
+	$'the `subagent` rules in the seven charters\' frontmatter'
+	$'the core rule\'s failure-reporting requirements'
+	$'the Makefile\'s `sync-pi-agents` and `sync-agents-md` targets'
+	$'the execution-standards rule\'s Scratch Cleanup section'
+)
+ANCHOR_EXCEPTION_PAIRS=(
+	"agents/manager.md:subagent"
+	"agents/manager.md:You MUST delegate as much work as possible"
+	"agents/manager.md:retained-acts sentence"
+	"agents/manager.md:retained-acts sentence"
+	"agents/manager.md:the grant removed amend's ask gate"
+	"agents/manager.md:Flash-manager hardening"
+	"agents/manager.md:Flash-manager hardening"
+	"agents/manager.md:Flash-manager hardening"
+	"agents/worker.md:making commit checkpoints is yours"
+	"agents/reviewer.md:governs the exchange"
+	"agents/reviewer.md:plan-review dispatch"
+	"agents/advisor.md:watchdog audits"
+	"agents/manager.md:model:;agents/worker.md:model:;agents/verifier.md:model:;agents/reviewer.md:model:;agents/planner.md:model:;agents/advisor.md:model:;agents/scout.md:model:"
+	"agents/manager.md:permissions:;agents/worker.md:permissions:;agents/verifier.md:permissions:;agents/reviewer.md:permissions:;agents/planner.md:permissions:;agents/advisor.md:permissions:;agents/scout.md:permissions:"
+	"agents/manager.md:subagent;agents/worker.md:subagent;agents/verifier.md:subagent;agents/reviewer.md:subagent;agents/planner.md:subagent;agents/advisor.md:subagent;agents/scout.md:subagent"
+	"rules/core.md:Failure Response Requirements"
+	"Makefile:sync-pi-agents;Makefile:sync-agents-md"
+	"rules/execution-standards.md:Scratch Cleanup"
+)
+declare -A ANCHOR_EXCEPTION=()
+for _i in "${!ANCHOR_EXCEPTION_NEEDLES[@]}"; do
+	ANCHOR_EXCEPTION["${ANCHOR_EXCEPTION_NEEDLES[_i]}"]="${ANCHOR_EXCEPTION_PAIRS[_i]}"
+done
+unset _i
+
+orch_heading_lines() { # file; prints the ## and ### heading lines outside fences, in order
+	awk "${FENCE_AWK}"'
+	{
+		if (fence_toggle($0)) next
+		if (in_fence()) next
+		if ($0 ~ /^#{2,3} /) print
+	}' "$1"
+}
+
+md_heading_texts() { # file; prints every heading text (hashes stripped) outside fences
+	awk "${FENCE_AWK}"'
+	{
+		if (fence_toggle($0)) next
+		if (in_fence()) next
+		if ($0 !~ /^#{1,6} /) next
+		text = $0
+		sub(/^#{1,6} +/, "", text)
+		sub(/[[:space:]]*#+[[:space:]]*$/, "", text)
+		print text
+	}' "$1"
+}
+
+heading_named() { # file name; exact heading text, or exact after dropping one trailing parenthetical
+	local texts name="$2"
+	texts="$(md_heading_texts "$1")"
+	if grep -Fxq -- "$name" <<<"$texts"; then return 0; fi
+	name="${name% (*)}"
+	if [[ -n "$name" ]]; then grep -Fxq -- "$name" <<<"$texts"; fi
+}
+
+names_resolve() { # file names_string; the clause's section names all resolve as headings of the file
+	# A multi-name clause splits on ", " (dropping the list "and ") or on
+	# " and "; " and " also occurs inside single heading texts (Activation
+	# and Deactivation, Separation of Code and Test Changes), so when the
+	# token split fails the whole string retries as one name.
+	local file="$1" names_string="$2" name ok
+	if [[ "$names_string" == *", "* ]]; then
+		while IFS= read -r name; do
+			if [[ "$name" == "and "* ]]; then name="${name#and }"; fi
+			heading_named "$file" "$name" || return 1
+		done < <(sed 's/, /\n/g' <<<"$names_string")
+		return 0
+	fi
+	ok=1
+	while IFS= read -r name; do
+		heading_named "$file" "$name" || { ok=0; break; }
+	done < <(sed 's/ and /\n/g' <<<"$names_string")
+	if [[ "$ok" == 1 ]]; then return 0; fi
+	heading_named "$file" "$names_string"
+}
+
+repo_path_resolves() { # path; a tracked, present file, or a path carrying tracked files
+	if is_tracked "$1" && [[ -f $1 ]]; then return 0; fi
+	if [[ -d $1 ]] && [[ -n "$(git ls-files -- "$1")" ]]; then return 0; fi
+	return 1
+}
+
+external_path_listed() { # span
+	local p
+	for p in "${ANCHOR_EXTERNAL_PATHS[@]}"; do
+		if [[ "$1" == "$p" ]]; then return 0; fi
+	done
+	return 1
+}
+
+charter_rule_exists() { # file N; the charter's ordered-list rule region carries item N
+	awk '/^[0-9]+\. /{n=$1; sub(/\.$/, "", n); print n}' "$1" | grep -Fxq -- "$2"
+}
+
+extract_anchor_lines() { # file; prints "line<TAB>anchor text" per Anchor clause line
+	awk -v file="$1" "${FENCE_AWK}"'
+	{
+		if (fence_toggle($0)) next
+		if (in_fence()) next
+		if ($0 !~ /Anchor: /) next
+		text = $0
+		sub(/^.*Anchor: /, "", text)
+		printf "%d\t%s\n", NR, text
+	}' "$1"
+}
+
+resolve_anchor_clause() { # src_file src_line clause; one clause resolves through one pinned surface or fails
+	local src="$1" ln="$2" clause re rest target names_string name span spans p pairs pair tgt lit num2 ok
+	clause="$3"
+	while [[ "$clause" == *" " ]]; do clause="${clause% }"; done
+	clause="${clause%.}"
+	spans="$(grep -oE '`[^`]+`' <<<"$clause" | sed 's/^`//; s/`$//' || true)"
+	# Surface 1: any clause naming an out-of-repo path routes here, and
+	# every such path must be on the pinned allowlist.
+	ok=0
+	while IFS= read -r span; do
+		if [[ -z "$span" ]]; then continue; fi
+		if [[ "$span" == "~"* || "$span" == "/"* ]]; then
+			ok=1
+			external_path_listed "$span" || fail_at "$src" "$ln" \
+				"anchor names unlisted external path '$span'; extending ANCHOR_EXTERNAL_PATHS is a deliberate edit"
+		fi
+	done <<<"$spans"
+	if [[ "$ok" == 1 ]]; then return 0; fi
+	# Surface 2: the exception map, needle spelling exact.
+	if [[ -n "${ANCHOR_EXCEPTION[$clause]+x}" ]]; then
+		pairs="${ANCHOR_EXCEPTION[$clause]}"
+		while IFS= read -r pair; do
+			tgt="${pair%%:*}"
+			lit="${pair#*:}"
+			assert_present "$tgt"
+			grep -Fq -- "$lit" "$tgt" || fail_at "$src" "$ln" \
+				"anchor needle '$clause' drifts: '$tgt' no longer contains '$lit'; the needle and its target text are a pinned pair"
+		done < <(tr ';' '\n' <<<"$pairs")
+		return 0
+	fi
+	# Surface 3a: the skill and rule section forms.
+	re='^the ([a-z-]+) (skill|rule)'"'"'s (.+)$'
+	if [[ "$clause" =~ $re ]]; then
+		case "${BASH_REMATCH[2]}:${BASH_REMATCH[1]}" in
+			skill:delegation | skill:task-files | skill:git-protocol | skill:simplify-review) target="skills/${BASH_REMATCH[1]}/SKILL.md" ;;
+			rule:core | rule:coding-standards | rule:execution-standards) target="rules/${BASH_REMATCH[1]}.md" ;;
+			*) fail_at "$src" "$ln" \
+				"anchor names unknown ${BASH_REMATCH[2]} '${BASH_REMATCH[1]}'; adding it to the anchor grammar's owner table is a deliberate edit" ;;
+		esac
+		assert_present "$target"
+		rest="${BASH_REMATCH[3]}"
+		rest="${rest% (*)}"
+		if [[ "$rest" == *" section" ]]; then rest="${rest% section}"
+		elif [[ "$rest" == *" sections" ]]; then rest="${rest% sections}"; fi
+		names_resolve "$target" "$rest" || fail_at "$src" "$ln" \
+			"anchor section drift: '$rest' is not (all) heading(s) of '$target'"
+		return 0
+	fi
+	# Surface 3b: the charter rule-number form.
+	re='^`([^`]+)` rules? ([0-9]+)( and [0-9]+)?( \([^()]*\))?$'
+	if [[ "$clause" =~ $re ]]; then
+		target="${BASH_REMATCH[1]}"
+		is_tracked "$target" || fail_at "$src" "$ln" \
+			"anchor rule cite names untracked file '$target'"
+		assert_present "$target"
+		num2="${BASH_REMATCH[3]:-}"
+		num2="${num2# and }"
+		for name in "${BASH_REMATCH[2]}" "$num2"; do
+			if [[ -z "$name" ]]; then continue; fi
+			charter_rule_exists "$target" "$name" || fail_at "$src" "$ln" \
+				"anchor cites $target rule $name; the charter's rule list carries no such numbered line"
+		done
+		return 0
+	fi
+	# Surface 3c: the markdown-link form.
+	re='^\[[^]]+\]\(([^)]+)\)( (.*))?$'
+	if [[ "$clause" =~ $re ]]; then
+		target="$(resolve_link_path "$src" "${BASH_REMATCH[1]}")"
+		is_tracked "$target" || fail_at "$src" "$ln" \
+			"anchor link resolves to untracked '$target'"
+		assert_present "$target"
+		rest="${BASH_REMATCH[3]:-}"
+		if [[ -n "$rest" ]]; then
+			names_resolve "$target" "$rest" || fail_at "$src" "$ln" \
+				"anchor section drift: '$rest' is not (all) heading(s) of '$target'"
+		fi
+		return 0
+	fi
+	# Surface 3d: a leading repo path (backticked or bare .md) with
+	# optional prose: heading-shaped prose must resolve as headings,
+	# a known lowercase annotation passes, anything else fails closed.
+	target=""
+	re='^`([^`]+)`( (.*))?$'
+	if [[ "$clause" =~ $re ]]; then
+		target="${BASH_REMATCH[1]}"
+		rest="${BASH_REMATCH[3]:-}"
+	else
+		re='^([A-Za-z0-9][A-Za-z0-9/._-]*\.md)( (.*))?$'
+		if [[ "$clause" =~ $re ]]; then
+			target="${BASH_REMATCH[1]}"
+			rest="${BASH_REMATCH[3]:-}"
+		fi
+	fi
+	if [[ -n "$target" ]]; then
+		repo_path_resolves "$target" || fail_at "$src" "$ln" \
+			"anchor path '$target' resolves to no tracked file or directory"
+		assert_present "$target"
+		if [[ -n "$rest" ]]; then
+			if [[ "$rest" == [A-Z]* ]]; then
+				names_resolve "$target" "$rest" || fail_at "$src" "$ln" \
+					"anchor section drift: '$rest' is not (all) heading(s) of '$target'"
+			else
+				case "$rest" in
+					header) ;;
+					*) fail_at "$src" "$ln" \
+						"anchor path annotation '$rest' is not a pinned form; make it deliberate" ;;
+				esac
+			fi
+		fi
+		return 0
+	fi
+	# Surface 3e: file-only and multi-file lists, every backticked span
+	# a tracked path.
+	if [[ -n "$spans" ]]; then
+		ok=1
+		while IFS= read -r span; do
+			if [[ -z "$span" ]]; then continue; fi
+			repo_path_resolves "$span" || { ok=0; break; }
+		done <<<"$spans"
+		if [[ "$ok" == 1 ]]; then return 0; fi
+	fi
+	fail_at "$src" "$ln" \
+		"anchor clause resolves through no pinned surface: '$clause'; new anchor forms are deliberate grammar, exception-map, or external-path extensions"
+}
+
+check_orchestration_sections() {
+	local -a actual
+	local i
+	assert_present "$ORCH_DOC"
+	mapfile -t actual < <(orch_heading_lines "$ORCH_DOC")
+	if [[ "${#actual[@]}" -ne "${#ORCH_SECTION_MANIFEST[@]}" ]]; then
+		fail_at "$ORCH_DOC" 1 \
+			"heading count ${#actual[@]} differs from the pinned manifest's ${#ORCH_SECTION_MANIFEST[@]}; heading additions and removals are deliberate paired edits of ORCH_SECTION_MANIFEST"
+	fi
+	for i in "${!ORCH_SECTION_MANIFEST[@]}"; do
+		if [[ "${actual[i]}" != "${ORCH_SECTION_MANIFEST[i]}" ]]; then
+			fail_at "$ORCH_DOC" 1 \
+				"heading $((i + 1)) is '${actual[i]}'; the manifest pins '${ORCH_SECTION_MANIFEST[i]}' in order; heading renames are deliberate paired edits of ORCH_SECTION_MANIFEST"
+		fi
+	done
+	echo " 11/12 orchestration section-set pin: clean"
+}
+
+check_orchestration_anchors() {
+	local ln atext clause rest
+	assert_present "$ORCH_DOC"
+	# Exactly one Anchor line per H3 contract block.
+	awk -v file="$ORCH_DOC" "${FENCE_AWK}"'
+	{
+		if (fence_toggle($0)) next
+		if (in_fence()) next
+		if ($0 ~ /^### /) {
+			if (current != "" && anchors != 1) {
+				printf "FAIL: %s:%d: contract \x27%s\x27 carries %d Anchor lines; exactly one required\n", file, NR, current, anchors
+				exit 1
+			}
+			current = $0
+			sub(/^### +/, "", current)
+			anchors = 0
+			next
+		}
+		if ($0 ~ /Anchor: /) anchors++
+	}
+	END {
+		if (current == "") {
+			printf "FAIL: %s:1: no H3 contract blocks found\n", file
+			exit 1
+		}
+		if (anchors != 1) {
+			printf "FAIL: %s:%d: contract \x27%s\x27 carries %d Anchor lines; exactly one required\n", file, NR, current, anchors
+			exit 1
+		}
+	}' "$ORCH_DOC"
+	# Every clause of every Anchor line resolves.
+	while IFS=$'\t' read -r ln atext; do
+		rest="$atext"
+		while [[ -n "$rest" ]]; do
+			if [[ "$rest" == *"; "* ]]; then
+				clause="${rest%%; *}"
+				rest="${rest#*; }"
+			else
+				clause="$rest"
+				rest=""
+			fi
+			resolve_anchor_clause "$ORCH_DOC" "$ln" "$clause"
+		done
+	done < <(extract_anchor_lines "$ORCH_DOC")
+	echo " 12/12 orchestration anchor liveness: clean"
 }
 
 check_preflight() { # the structural basis every later check assumes
@@ -1042,7 +1509,9 @@ main() {
 	check_verifier_map_order
 	check_verify_recipe_pin
 	check_roles_model_identity
-	echo "Corpus lint passed: 10 checks clean"
+	check_orchestration_sections
+	check_orchestration_anchors
+	echo "Corpus lint passed: 12 checks clean"
 }
 
 main "$@"
