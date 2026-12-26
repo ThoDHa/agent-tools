@@ -1,0 +1,68 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  gates:
+    name: Corpus gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run corpus gates
+        run: |
+          make lint-corpus
+          make test-gate-wiring
+          make check-bootstrap
+
+  suites:
+    name: Host test suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run full test suite
+        run: make test
+
+  cli:
+    name: Tasks CLI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run CLI suites
+        run: |
+          make test-tasks
+          make test-tasks-hazard
+          make test-cli-live
+          make test-maintenance-retarget
+
+  agents:
+    name: Agent generation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run agent generation tests
+        run: |
+          make test-agents-md
+          make test-pi-agents
+
+  docker:
+    name: Container verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run container battery
+        run: |
+          export ISOLATION_ALLOW_DEGRADED=1
+          export GIT_AUTHOR_NAME="CI"
+          export GIT_AUTHOR_EMAIL="ci@github.com"
+          export GIT_COMMITTER_NAME="CI"
+          export GIT_COMMITTER_EMAIL="ci@github.com"
+          make verify
