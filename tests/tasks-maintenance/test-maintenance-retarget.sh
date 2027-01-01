@@ -37,11 +37,14 @@ PATCH="$REPO_ROOT/docs/store-maintenance-retarget.patch"
 # binary; bump only with a deliberate, reviewed CLI change.
 BASELINE_REF="5009562"
 
-# Assertion self-pin: 3 prepared-patch-and-landing-state + 4
-# patch-application + 9 external-binary sweep + 5 clean round-trip + 2
-# inverted-control + 4 byte-equivalence + 1 close-out. Bump in the change
-# that shifts it.
-EXPECTED_ASSERTIONS=28
+# Assertion self-pin, branch-aware: the suite's LANDING_STATE branches
+# assert different totals, so the pin is picked once the live store's
+# landing state is resolved below, not statically at the head.
+# Pre-landing: 3 prepared-patch-and-landing-state + 4 patch-application
+# + 9 external-binary sweep + 5 clean round-trip + 2 inverted-control
+# + 4 byte-equivalence + 1 close-out = 28. Landed: patch-application
+# runs its 2 landed-shape checks and inverted-control its 1, so
+# 3 + 2 + 9 + 5 + 1 + 4 + 1 = 25. Bump in the change that shifts it.
 
 FIX="$(mktemp -d /tmp/at-maintenance.XXXXXX)"
 trap 'rm -rf "$FIX"' EXIT
@@ -103,6 +106,15 @@ case "$mk_state" in
         LANDING_STATE="unknown"
         bad "the live store Makefile's TASKS_BIN line is neither the pre-landing nor the landed shape: '$mk_state'"
         ;;
+esac
+
+# The branch-aware pin itself: unknown keeps it unset, because the
+# landing-state bad above already fails the run and a count asserted
+# against an unknown branch would only add a misleading second failure.
+EXPECTED_ASSERTIONS=""
+case "$LANDING_STATE" in
+    pre) EXPECTED_ASSERTIONS=28 ;;
+    landed) EXPECTED_ASSERTIONS=25 ;;
 esac
 
 section "the prepared patch applies to the live store Makefile"
