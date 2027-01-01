@@ -43,14 +43,24 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-BASE_COMMIT="8897f2d"
+# The pins below were first recorded as 8897f2d (charters), ac56b7a
+# (skill homes), and 4d52cd9 (harness); a later history rewrite left
+# those SHAs dangling in every ref of this repo. They map one-to-one by
+# exact commit subject to main's rewritten equivalents, each match
+# unique in this repo (agent-tools) across all its refs and an ancestor
+# of HEAD; subject-equivalent commits also exist in the dotfiles repo's
+# lineages (its current line and the backup-390 chain) but resolve in no
+# ref of this repo, so they cannot serve as script pins. The three
+# remain linear (e2e124e -> bd0ea9c -> 496025a, whose parent 29d6665 is
+# the pre-migration tree the full revert must restore).
+BASE_COMMIT="e2e124e"
 # Newest-first revert order: the stage-3 charters commit, then stage-2
 # skill homes, then stage-1 harness, so each revert sees its parent's
 # state and no conflict can arise between sequential stages.
 MIGRATION_COMMITS=(
-	8897f2d  # feat: migrate the seven fleet charters to CLI-only task access
-	ac56b7a  # feat: migrate the authoritative skill homes to CLI-only access
-	4d52cd9  # feat: add the task-access verb map and migration harness
+	e2e124e  # feat: migrate the seven fleet charters to CLI-only task access
+	bd0ea9c  # feat: migrate the authoritative skill homes to CLI-only access
+	496025a  # feat: add the task-access verb map and migration harness
 )
 # The proof's suite list for the reverted tree, cross-checked against the
 # scratch tree's own `test:` recipe below before any suite runs. The live
@@ -60,6 +70,15 @@ MIGRATION_COMMITS=(
 # keeps running them and the recipe comparison stays exact.
 EXPECTED_SUITES=(lint-corpus test-smoke test-links test-rules test-task-metrics test-pi-extractor test-oc-continue test-pi-continue test-agents-md test-pi-agents test-pi-extensions test-pi)
 REVERTED_MOVED_SUITES=(test-tasks test-tasks-hazard)
+# REVERTED_TRIMMED_SUITES records suites the GLM trim (64fc39e) deleted
+# from the LIVE tree outright instead of moving. The register does not
+# shrink EXPECTED_SUITES: the reverted tree predates the trim, so its
+# era-correct expectation still runs test-pi-continue (the same
+# era-truthfulness REVERTED_MOVED_SUITES applies to the store-moved
+# gates). The deletion is live-tree-only, and the pre-flight assertion
+# below machine-checks it: no recorded suite may appear in the live
+# Makefile's test: recipe.
+REVERTED_TRIMMED_SUITES=(test-pi-continue)
 # Host-deployment suites (the verify-inner comment reserves them to the
 # host): they check the host's stow deployment structure, a property of
 # the host that the migration commits never touch, so they run against
@@ -263,6 +282,14 @@ else
 	bad "escape-hatch fallback wording present in the landed contract (task-files skill)"
 fi
 
+live_test_recipe="$(awk '/^test:/{print; exit}' "$MAIN_TREE/Makefile" | sed 's/^test:[ \t]*//')"
+[[ -n "$live_test_recipe" ]] || die "the live Makefile has no test: recipe; REVERTED_TRIMMED_SUITES has nothing to be checked against"
+for trimmed in "${REVERTED_TRIMMED_SUITES[@]}"; do
+	[[ " $live_test_recipe " != *" $trimmed "* ]] ||
+		die "trimmed suite $trimmed runs in the LIVE tree's test: recipe: the trim's live-tree deletion no longer holds"
+done
+ok "no REVERTED_TRIMMED_SUITES suite appears in the live tree's test: recipe (${#REVERTED_TRIMMED_SUITES[@]} checked)"
+
 board_digest() { # -> "<file count> <digest>" for the live board's files
 	local count digest
 	count="$(find "$LIVE_BOARD" -type f | wc -l)"
@@ -291,9 +318,9 @@ ok "scratch checkout at $BASE_COMMIT"
 echo "== revert the migration commits (newest first) =="
 # The pre-migration reference is the harness commit's parent: linear
 # history puts the three migration commits directly on top of it, so the
-# full revert must restore this tree byte-for-byte (8897f2d^ is only one
+# full revert must restore this tree byte-for-byte (e2e124e^ is only one
 # step back, the skill-homes stage).
-PRE_MIGRATION_REF="4d52cd9^"
+PRE_MIGRATION_REF="496025a^"
 for commit in "${MIGRATION_COMMITS[@]}"; do
 	if ! git -C "$SCRATCH/repo" revert --no-edit "$commit" >> "$SCRATCH/revert.log" 2>&1; then
 		bad "revert of $commit failed (see $SCRATCH/revert.log)"
@@ -311,6 +338,16 @@ else
 	git -C "$SCRATCH/repo" diff --stat "$PRE_MIGRATION_REF" HEAD | head -10 >> "$RESULTS_FILE" || true
 fi
 
+# Congenitally era-dead leg: the reverted tree never bore a Makefile in
+# any era of this repo. The Makefile has exactly one add (7cd5cf0,
+# 2026-12-20) and no deletes, and this script's birth commit (e2f7541,
+# 2026-11-14) is an ancestor of that add whose tree, like the
+# pre-migration tree (29d6665), contains no Makefile; the make-based
+# deployment and suite legs below, which target the reverted scratch
+# tree, were unreachable by construction from birth. Every run
+# therefore dies at the deployment leg; whether the proof is re-bound,
+# retired, or relabeled is a pending user decision, and the exit
+# semantics stay untouched until it lands.
 echo "== scratch-HOME deployment of the reverted tree =="
 REAL_HOME="$HOME"
 export HOME="$SCRATCH/home"
@@ -367,7 +404,7 @@ fi
 cp -R "$SCRATCH/repo" "$SCRATCH/board-repo"
 cp -R "$LIVE_BOARD" "$SCRATCH/board-repo/.tasks"
 # The export leg runs the ROLLED-BACK CLI, so the path is the reverted
-# tree's own pre-move home (opencode/.local/bin at 4d52cd9^), not the
+# tree's own pre-move home (opencode/.local/bin at 496025a^), not the
 # current tree's bin home.
 rollback_tasks="$SCRATCH/board-repo/opencode/.local/bin/tasks"
 export_records="$SCRATCH/rollback-export.jsonl"
