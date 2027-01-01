@@ -1066,9 +1066,9 @@ check_roles_model_identity() {
 # entries and bin/oc-continue's DEFAULT_MODEL literal, and they resolve
 # through a third, providers.openai.models in
 # opencode/.config/opencode/opencode.json, which nothing else gates
-# (the groups map guards the frontmatter pair, the literal assert pins
-# the DEFAULT_MODEL value in tests/oc-continue, the config map stays
-# ungated). A pin landing without its config entry leaves opencode
+# (the groups map guards the `# pi: model=` directives, the literal
+# assert pins the DEFAULT_MODEL value in tests/oc-continue, the config
+# map stays ungated). A pin landing without its config entry leaves opencode
 # dispatches failing resolution while pi keeps routing, invisible
 # until the first dispatch, so this check requires every
 # openai/-prefixed pin on either surface to name a key of that map.
