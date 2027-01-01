@@ -1,3 +1,6 @@
 # Python bytecode caches (the smoke library imports)
 __pycache__/
 *.pyc
+
+# Isolated git worktrees created by dispatch tooling
+.worktrees/
