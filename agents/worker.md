@@ -1,8 +1,8 @@
 ---
 description: "The fleet's code-writing agent: implements delegated units end to end"
 mode: subagent
-# pi: model=glm-5.3-flash tools=read, bash, edit, write thinking=high
-model: zai-coding-plan/glm-5.3-flash
+# pi: model=gpt-6.2-sol tools=read, bash, edit, write thinking=high
+model: openai/gpt-6.2-sol
 permissions:
   - { action: edit, resource: "*", effect: allow }
   - { action: edit, resource: ".tasks/**", effect: deny }

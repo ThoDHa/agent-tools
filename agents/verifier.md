@@ -1,8 +1,8 @@
 ---
 description: Runs tests, linters, and typecheckers and reports raw results without interpretation
 mode: subagent
-# pi: model=glm-5.3-flash tools=read, bash thinking=low
-model: zai-coding-plan/glm-5.3-flash
+# pi: model=gpt-6.2-sol tools=read, bash thinking=medium
+model: openai/gpt-6.2-sol
 permissions:
   - { action: edit, resource: "*", effect: deny }
   - { action: edit, resource: ".tasks/**", effect: deny }

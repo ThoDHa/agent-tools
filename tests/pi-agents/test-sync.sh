@@ -151,17 +151,23 @@ done
 
 # Thinking-chart emission pins: every chart source (the six EXT-36 chart
 # roles, per PI-4 Decision Log DC-3) must compile its exact chart level
-# into a thinkingLevel key. The values mirror the chart canonical in the pi
-# repo's tests/subagent-thinking-level.test.mjs (CHART_LEVELS); the
-# shape contract above accepts a key-less file, and on CI no deployed-
-# fleet pin exists, so a dropped or mistyped directive token would
-# otherwise surface only as a red pin on chart-carrying hosts.
-for entry in advisor:max planner:high reviewer:max worker:high verifier:low scout:low; do
+# into a thinkingLevel key and its deployed model id into the model key.
+# The values mirror the chart canonical in the pi repo's
+# tests/subagent-thinking-level.test.mjs (CHART_LEVELS); the shape
+# contract above accepts a key-less file, and on CI no deployed-fleet pin
+# exists, so a dropped or mistyped directive token would otherwise
+# surface only as a red pin on chart-carrying hosts.
+for entry in advisor:xhigh:gpt-6.3-astra planner:high:gpt-6.3-astra reviewer:high:gpt-6.3-astra worker:high:gpt-6.2-sol verifier:medium:gpt-6.2-sol scout:medium:gpt-6-luna; do
 	chart_name="${entry%%:*}"
-	chart_level="${entry##*:}"
+	chart_model="${entry##*:}"
+	chart_rest="${entry#*:}"
+	chart_level="${chart_rest%%:*}"
 	grep -qE "^thinkingLevel: $chart_level$" "$fresh/$chart_name.md" \
 		&& ok "$chart_name.md compiles the chart thinking level ($chart_level)" \
 		|| bad "$chart_name.md compiles the chart thinking level ($chart_level)"
+	grep -qE "^model: ${chart_model//./\\.}$" "$fresh/$chart_name.md" \
+		&& ok "$chart_name.md compiles the deployed model pin ($chart_model)" \
+		|| bad "$chart_name.md compiles the deployed model pin ($chart_model)"
 done
 
 # Detach policy pin: scout is dispatchable detached, so the generated

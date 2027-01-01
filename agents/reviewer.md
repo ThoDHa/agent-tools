@@ -1,8 +1,8 @@
 ---
 description: Reviews completed work via the simplify-review loop, critiques plan drafts before approval, and reports findings
 mode: subagent
-# pi: model=glm-5.3 tools=read, bash, write, subagent thinking=max
-model: zai-coding-plan/glm-5.3
+# pi: model=gpt-6.3-astra tools=read, bash, write, subagent thinking=high
+model: openai/gpt-6.3-astra
 permissions:
   - { action: edit, resource: "*", effect: deny }
   - { action: edit, resource: "/tmp/llm/reports/**", effect: allow }

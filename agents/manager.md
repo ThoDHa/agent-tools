@@ -1,7 +1,7 @@
 ---
 description: Manager that delegates implementation to the agent fleet, retains architecture duties at coordination scale, and owns integration and history shaping
 mode: primary
-model: zai-coding-plan/glm-5.3
+model: openai/gpt-6.3-astra
 color: "#22c55e"
 permissions:
   - { action: edit, resource: "*", effect: deny }

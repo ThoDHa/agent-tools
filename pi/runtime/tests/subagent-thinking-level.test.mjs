@@ -31,8 +31,8 @@
  *   undefined (the current default behavior, unchanged tolerance).
  * - the deployed fleet chart, a separate environment-dependent check: the
  *   six live agent files under ~/.pi/agent/agents load with the chart's
- *   per-agent values (advisor max, planner high, reviewer max,
- *   worker high, verifier low, scout low). The fleet is gitignored machine config the
+ *   per-agent values (advisor xhigh, planner high, reviewer high,
+ *   worker high, verifier medium, scout medium). The fleet is gitignored machine config the
  *   repo does not carry, so on a host without the deployed directory the
  *   check skips with a printed name instead of failing run-all on machines
  *   that never deployed the fleet (the posture run-all.sh documents); where
@@ -169,12 +169,12 @@ const AGENTS_SOURCE = fs.readFileSync(path.join(WORKTREE_ROOT, "extensions", "su
 const LIVE_AGENT_DIR = path.join(os.homedir(), ".pi", "agent");
 const LIVE_AGENTS_DIR = path.join(LIVE_AGENT_DIR, "agents");
 const CHART_LEVELS = {
-	advisor: "max",
+	advisor: "xhigh",
 	planner: "high",
-	reviewer: "max",
+	reviewer: "high",
 	worker: "high",
-	verifier: "low",
-	scout: "low",
+	verifier: "medium",
+	scout: "medium",
 };
 
 function readDeclaredVocabulary() {

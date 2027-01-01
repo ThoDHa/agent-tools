@@ -1,8 +1,8 @@
 ---
 description: Fast codebase recon that returns compressed context for handoff to other agents
 mode: subagent
-# pi: model=glm-5.3-flash tools=read, bash thinking=low
-model: zai-coding-plan/glm-5.3-flash
+# pi: model=gpt-6-luna tools=read, bash thinking=medium
+model: openai/gpt-6-luna
 permissions:
   - { action: edit, resource: "*", effect: deny }
   - { action: edit, resource: ".tasks/**", effect: deny }
