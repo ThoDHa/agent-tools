@@ -84,6 +84,12 @@ OPENCODE_CONFIG := $(STOW_TARGET)/.config/opencode
 # pi agent generator (compiled from the fleet agents)
 PI_AGENTS_GENERATOR := $(CURDIR)/pi/generate-pi-agents.sh
 
+# The subagent extension's tracked provider groups map, deployed beside the
+# compiled agents by sync-pi-agents: group routing outranks the compiled
+# frontmatter pins at dispatch, so a deployed copy left stale by a manual
+# cp silently overrides the freshly compiled pins.
+PI_PROVIDER_GROUPS := $(CURDIR)/pi/runtime/extensions/subagent/provider-groups.json
+
 # pi AGENTS.md generator (compiled from the rules corpus)
 AGENTS_MD_GENERATOR := $(CURDIR)/pi/generate-agents-md.sh
 
@@ -350,12 +356,27 @@ stow-claudecode:
 # name), "# pi:" directive, description, and body). The write is
 # ownership-gated at the target itself, so every caller (the installer's
 # step, the stow tails) is contained: only a managed pi deployment receives
-# the compiled fleet.
+# the compiled fleet. The same gated pass deploys the tracked subagent
+# provider groups map beside the compiled agents: group routing outranks
+# the compiled frontmatter pins at dispatch, so deploying the fleet without
+# the map (or leaving the map stale behind a manual cp) would let an old
+# copy silently override the fresh pins. The map copy is atomic the way
+# the generator's own writes are: mktemp inside the deployed subagent dir
+# keeps the mv a same-filesystem rename, so an interrupted sync leaves
+# the previous map in place instead of a truncated file the loader
+# silently degrades from.
 sync-pi-agents:
 	@echo "Syncing pi agents from the fleet..."
 	@test -f $(PI_AGENTS_GENERATOR) || (echo "ERROR: Generator script not found at $(PI_AGENTS_GENERATOR)" && exit 1)
+	@test -f $(PI_PROVIDER_GROUPS) || (echo "ERROR: Provider groups map not found at $(PI_PROVIDER_GROUPS)" && exit 1)
 	@if $(pi_deployment_managed); then \
-		$(PI_AGENTS_GENERATOR) "$(STOW_TARGET)/.pi/agent/agents"; \
+		$(PI_AGENTS_GENERATOR) "$(STOW_TARGET)/.pi/agent/agents" && \
+		mkdir -p "$(STOW_TARGET)/.pi/agent/extensions/subagent" && \
+		map_tmp=$$(mktemp "$(STOW_TARGET)/.pi/agent/extensions/subagent/.provider-groups.json.XXXXXX") && \
+		trap 'rm -f "$$map_tmp"' EXIT && \
+		cp "$(PI_PROVIDER_GROUPS)" "$$map_tmp" && \
+		mv "$$map_tmp" "$(STOW_TARGET)/.pi/agent/extensions/subagent/provider-groups.json" && \
+		trap - EXIT; \
 	else \
 		echo "Skipping the pi agents compile (no managed pi deployment: ~/.pi/agent must be a clone carrying the pinned origin $(PI_ORIGIN))"; \
 	fi
@@ -952,7 +973,7 @@ help:
 	@echo "  make unstow-codex       - Unstow codex package"
 	@echo ""
 	@echo "Compiled Instruction Surfaces:"
-	@echo "  make sync-pi-agents     - Compile ~/.pi/agent/agents from the fleet"
+	@echo "  make sync-pi-agents     - Compile ~/.pi/agent/agents and deploy the provider groups map"
 	@echo "  make sync-agents-md     - Generate AGENTS.md and refresh the deployed copies (pi, claude, codex)"
 	@echo "  make pin-manager-body   - Regenerate the manager body digest pin (rejects missing or empty body)"
 	@echo ""

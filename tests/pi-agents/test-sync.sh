@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 #
-# Staleness check for the compiled pi agent files: regenerates the
-# ~/.pi/agent/agents set into a temp scratch dir through the generator's
-# output-dir argument and diffs every file against the live copy. The
-# generator's output-dir contract runs on every host (scratch-only);
-# only the host compare and the comparator self-test skip when
-# ~/.pi/agent/agents is absent (CI and the verify container have no pi).
-# The staleness check fails with a summarized diff and the sync
-# remediation when stale. The comparator is self-tested against a
-# doctored scratch copy so a comparator that can no longer detect drift
-# fails loudly instead of passing vacuously. Host state is never
-# written.
+# Staleness check for the two deployed pi sync artifacts: regenerates
+# the ~/.pi/agent/agents set into a temp scratch dir through the
+# generator's output-dir argument and diffs every file against the live
+# copy, and compares the deployed
+# ~/.pi/agent/extensions/subagent/provider-groups.json against the
+# tracked repo copy. The generator's output-dir contract runs on every
+# host (scratch-only); only the host compares and the comparator
+# self-test skip when ~/.pi/agent/agents is absent (CI and the verify
+# container have no pi). The staleness checks fail with a summarized
+# diff and the sync remediation when stale. The comparator is
+# self-tested against a doctored scratch copy so a comparator that can
+# no longer detect drift fails loudly instead of passing vacuously.
+# Host state is never written.
 
 set -uo pipefail
 
@@ -170,6 +172,63 @@ for entry in advisor:xhigh:gpt-6.3-astra planner:high:gpt-6.3-astra reviewer:hig
 		|| bad "$chart_name.md compiles the deployed model pin ($chart_model)"
 done
 
+# Default-group cross-pin: group routing resolves before the compiled
+# agents' frontmatter pins apply at dispatch, so a provider-groups.json
+# entry that drifts from its fleet agent's "# pi: model=" pin silently
+# overrides the pin with nothing else catching it. The check covers the
+# default group only: non-default groups exist to diverge, since that
+# divergence is what the /provider switch is for. Reads the repo copies
+# only, so it runs on CI too; parsing takes python3 first, jq fallback,
+# and neither parser present fails the check rather than skipping it.
+echo "== pin: default provider group matches the fleet model pins =="
+groups_file="$REPO_ROOT/pi/runtime/extensions/subagent/provider-groups.json"
+[[ -f "$groups_file" ]] \
+	&& ok "provider-groups.json exists in the repo" \
+	|| bad "provider-groups.json exists in the repo"
+# Each line: role<TAB>bare model id (provider prefix stripped), sorted by role.
+default_entries=""
+if command -v python3 >/dev/null 2>&1; then
+	default_entries="$(python3 -c '
+import json, sys
+with open(sys.argv[1]) as handle:
+	doc = json.load(handle)
+group = doc.get("groups", {}).get(doc.get("default"), {})
+for role in sorted(group):
+	print(role + "\t" + group[role].rsplit("/", 1)[-1])
+' "$groups_file" 2>/dev/null)" || default_entries=""
+elif command -v jq >/dev/null 2>&1; then
+	default_entries="$(jq -r '.groups[.default] | to_entries | sort_by(.key)[] | "\(.key)\t\(.value | split("/") | last)"' "$groups_file" 2>/dev/null)" || default_entries=""
+else
+	bad "default group entries parse from provider-groups.json (no JSON parser on host: python3 nor jq)"
+fi
+[[ -n "$default_entries" ]] \
+	&& ok "default group entries parse from provider-groups.json" \
+	|| bad "default group entries parse from provider-groups.json"
+
+fleet_pin() { # role; prints the fleet agent's "# pi: model=" bare model id, empty when the directive is absent
+	local pin
+	pin="$(sed -n 's/^# pi: model=\([^ ]*\).*/\1/p' "$REPO_ROOT/agents/$1.md")"
+	printf '%s' "${pin##*/}"
+}
+
+while IFS=$'\t' read -r group_role group_id; do
+	[[ -n "$group_role" ]] || continue
+	pin="$(fleet_pin "$group_role")"
+	if [[ -n "$pin" && "$pin" == "$group_id" ]]; then
+		ok "$group_role's default-group id ($group_id) matches the fleet pin"
+	else
+		bad "$group_role's default-group id ($group_id) does not match the fleet pin (${pin:-<no # pi: model= directive>})"
+	fi
+done <<< "$default_entries"
+
+# Reverse direction: every pinned fleet agent must appear in the default
+# group, or that agent dispatches outside the declared routing entirely.
+pinned_roles="$(grep -lE '^# pi: model=' "$REPO_ROOT"/agents/*.md | xargs -n1 basename | sed 's/\.md$//' | sort)"
+group_roles="$(printf '%s\n' "$default_entries" | awk -F'\t' 'NF {print $1}' | sort)"
+[[ "$pinned_roles" == "$group_roles" ]] \
+	&& ok "default group covers exactly the pinned fleet agents" \
+	|| bad "default group covers exactly the pinned fleet agents (fleet: ${pinned_roles:-none}; group: ${group_roles//$'\n'/, })"
+
 # Detach policy pin: scout is dispatchable detached, so the generated
 # file must not carry the generator's optional detach key. Without this
 # assertion two silent regression paths can stay green, both re-barring
@@ -225,6 +284,26 @@ else
 		name="$(basename "$f")"
 		[[ -f "$fresh/$name" ]] || { bad "host has $name with no fleet source (stale leftover)"; stale=1; }
 	done
+
+	# Deployed groups map staleness: the sync target deploys the tracked
+	# map beside the compiled agents, and the loader reads only the
+	# deployed copy at dispatch (load problems surface solely through the
+	# /provider status command), so a stale or missing deployed map
+	# silently disables group routing with nothing catching it between
+	# syncs. Group routing's starting state is the untracked
+	# provider-routing.local.json sidecar, machine-local by contract, so
+	# it stays uncovered on purpose.
+	map_repo="$REPO_ROOT/pi/runtime/extensions/subagent/provider-groups.json"
+	map_host="$HOME/.pi/agent/extensions/subagent/provider-groups.json"
+	if [[ -f "$map_host" ]] && cmp -s "$map_repo" "$map_host"; then
+		ok "deployed provider groups map is byte-identical to the repo copy"
+	else
+		bad "deployed provider groups map is byte-identical to the repo copy"
+		echo "  Stale deployed provider groups map: $map_host does not match the tracked repo copy."
+		diff -u "$map_repo" "$map_host" | sed -n "1,${DIFF_SUMMARY_LINES}p" | sed 's/^/    /' || true
+		echo "  Remediation: $REMEDIATION"
+		stale=1
+	fi
 
 	echo "== comparator self-test (doctored scratch copy, host untouched) =="
 	doctored="$ROOT/doctored-agents"
