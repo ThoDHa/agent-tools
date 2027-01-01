@@ -99,7 +99,7 @@
 #                                            productive cycles
 #   oc-continue run -n 3 --follow "ship it"  background, tailing live output
 #                                            in this terminal until Ctrl-C
-#   oc-continue run -m zai-coding-plan/glm-5.3 fix tui, model override passed
+#   oc-continue run -m openai/gpt-6.3-astra fix tui, model override passed
 #                                            through to opencode
 #   oc-continue at 22:30                     one-shot tonight at 22:30
 #   oc-continue in 45m "run the test suite"  one-shot after a 45m pause
@@ -120,7 +120,7 @@
 #                     (default 90: about 15h at the default 10m park);
 #                     a productive session resets the count
 #   OC_MODEL            default model for opencode runs (default
-#                     zai-coding-plan/glm-5.3); an explicit -m/--model passthrough
+#                     openai/gpt-6.3-astra); an explicit -m/--model passthrough
 #                     flag always wins; empty disables the default
 #   OC_STATE_DIR      state directory override (testing)
 
@@ -155,7 +155,7 @@ MIN_PROGRESS_SECONDS="${OC_MIN_PROGRESS_SECONDS:-20}"
 NO_PROGRESS_LIMIT="${OC_NO_PROGRESS_LIMIT:-90}"
 # Default model pinned on every opencode invocation unless the caller
 # passes -m/--model or OC_MODEL overrides (empty OC_MODEL disables).
-DEFAULT_MODEL='zai-coding-plan/glm-5.3'
+DEFAULT_MODEL='openai/gpt-6.3-astra'
 # Anchored the way the A/B driver pins it: a bare 429 inside a number or a
 # timestamp must not read as a quota event.
 QUOTA_REGEX='(^|[^0-9])429([^0-9]|$)|quota|rate.?limit|usage.?limit|credits? (exhausted|exceeded)|exceeded your'

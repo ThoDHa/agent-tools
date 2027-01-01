@@ -931,7 +931,8 @@ assert_not_contains "the ride default never claims your quota is fresh" \
 fresh model_default
 oc run pin me >/dev/null 2>&1
 wait_for 10 engine_idle && ok "default-model run completes" || bad "default-model run completes"
-assert_invocation "no model flag pins the GLM 5.3 default after passthrough flags" 1 \
+assert_eq "DEFAULT_MODEL pins the openai fleet default" "openai/gpt-6.3-astra" "$default_model"
+assert_invocation "no model flag pins the configured default after passthrough flags" 1 \
 	run --continue --auto --model "$default_model" "$(with_marker "pin me")"
 
 fresh model_env

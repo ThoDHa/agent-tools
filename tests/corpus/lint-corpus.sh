@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Corpus lint: mechanical drift checks over the tracked documentation
-# corpus (corpus-review finding 16). Twelve checks run in order and the
+# corpus (corpus-review finding 16). Thirteen checks run in order and the
 # lint fails fast on the first finding, printing `FAIL: <file>:<line>:
 # <what>`:
 #
@@ -56,13 +56,20 @@
 #                             stripped from both sides); every table
 #                             row needs a tracked agent file, every
 #                             tracked agent file needs a row
-#  11. orchestration          docs/orchestration.md's exact H2 and H3
+#  11. openai pin             every openai/-prefixed frontmatter model
+#      config coverage        pin in agents/*.md and bin/oc-continue's
+#                             DEFAULT_MODEL literal names a key in
+#                             providers.openai.models of
+#                             opencode/.config/opencode/opencode.json,
+#                             so a pin landing without its config
+#                             entry fails at the adding commit
+#  12. orchestration          docs/orchestration.md's exact H2 and H3
 #      section-set pin        heading lines pinned by the in-script
 #                             manifest (count, text, and order), so a
 #                             heading addition, removal, or rename fails
 #                             until the manifest is updated in the same
 #                             change
-#  12. orchestration          every H3 contract block carries exactly one
+#  13. orchestration          every H3 contract block carries exactly one
 #      anchor liveness        Anchor line, and every semicolon-separated
 #                             clause of each Anchor resolves through the
 #                             grammar, the pinned exception map, or the
@@ -267,7 +274,7 @@ check_em_dashes() {
 		assert_present "$file"
 		scan_em_dashes "$file"
 	done < <(md_corpus_files; printf '%s\n' "$MAKEFILE")
-	echo "  1/12 em-dash sweep: clean"
+	echo "  1/13 em-dash sweep: clean"
 }
 
 heading_slugs() { # file; prints GitHub-style anchor slugs for its headings
@@ -366,7 +373,7 @@ check_links() {
 			fi
 		done < <(extract_links "$file")
 	done < <(md_corpus_files)
-	echo "  2/12 link liveness: clean"
+	echo "  2/13 link liveness: clean"
 }
 
 scan_headings() { # file
@@ -411,7 +418,7 @@ check_headings() {
 		assert_present "$file"
 		scan_headings "$file"
 	done < <(md_corpus_files)
-	echo "  3/12 heading structure: clean"
+	echo "  3/13 heading structure: clean"
 }
 
 parse_inventory() { # emits C<class> and E<entry> records
@@ -502,7 +509,7 @@ check_inventory_counts() {
 				"class '<$name>' heading count ${INV_COUNT[$name]} != list length ${INV_ENTRY_TOTAL[$name]}"
 		fi
 	done
-	echo "  4/12 INVENTORY heading counts: clean"
+	echo "  4/13 INVENTORY heading counts: clean"
 }
 
 inventory_corpus_docs_members() {
@@ -541,7 +548,7 @@ check_inventory_membership() {
 				"membership drift in class '<$name>' vs $source_desc: missing [$missing] extra [$extra]"
 		fi
 	done
-	echo "  5/12 INVENTORY membership: clean"
+	echo "  5/13 INVENTORY membership: clean"
 }
 
 # Budget-header truth check: the file header's check-6 enumeration
@@ -690,7 +697,7 @@ check_line_budgets() {
 		is_tracked "$file" || fail_at "$file" 1 \
 			"line budget mapped for a file that is not tracked; remove or rename the entry"
 	done
-	echo "  6/12 line budgets: clean"
+	echo "  6/13 line budgets: clean"
 }
 
 # Map-identity check: the planner and advisor files carry one shared
@@ -767,7 +774,7 @@ check_map_identity() {
 			exit 1
 		}
 	}' "$MAP_ID_PLANNER" "$MAP_ID_ADVISOR"
-	echo "  7/12 shell rule identity: clean"
+	echo "  7/13 shell rule identity: clean"
 }
 
 # Verifier shell-order pin: the verifier permissions list is deny-first
@@ -892,7 +899,7 @@ check_verifier_map_order() {
 			exit 1
 		}
 	}' "$VERIFIER_SHELL_FILE"
-	echo "  8/12 verifier shell rule ordering: clean"
+	echo "  8/13 verifier shell rule ordering: clean"
 }
 
 # Verify-recipe pin: the containerized make verify gate is the
@@ -919,7 +926,7 @@ check_verify_recipe_pin() {
 		[[ "$recipe" == *"$flag"* ]] || fail_at "$MAKEFILE" 1 \
 			"verify recipe lost the docker flag '$flag'; the FLEET-1-7 review DC1 rationale pins the container gate's isolation shape verbatim"
 	done
-	echo "  9/12 verify-recipe docker pin: clean"
+	echo "  9/13 verify-recipe docker pin: clean"
 }
 
 # Roles model identity: the Roles table's Model column in the opencode
@@ -1051,18 +1058,124 @@ check_roles_model_identity() {
 		[[ -n "${ROLES_SEEN[$path]+x}" ]] || fail_at "$path" 1 \
 			"tracked agent file has no roles table row in $DESIGN_ROLES_FILE"
 	done < <(git ls-files -- "$AGENTS_SCOPE" | grep -E '\.md$' | sort)
-	echo "  10/12 roles model identity: clean"
+	echo "  10/13 roles model identity: clean"
+}
+
+# OpenAI pin config coverage: the fleet's openai/ model pins live on
+# two hand-maintained surfaces, the agents/*.md frontmatter model
+# entries and bin/oc-continue's DEFAULT_MODEL literal, and they resolve
+# through a third, providers.openai.models in
+# opencode/.config/opencode/opencode.json, which nothing else gates
+# (the groups map guards the frontmatter pair, the literal assert pins
+# the DEFAULT_MODEL value in tests/oc-continue, the config map stays
+# ungated). A pin landing without its config entry leaves opencode
+# dispatches failing resolution while pi keeps routing, invisible
+# until the first dispatch, so this check requires every
+# openai/-prefixed pin on either surface to name a key of that map.
+# The check is one-way by design: a config key no pin names is a
+# deliberate spare entry, and non-openai pins stay out of scope. The
+# config side is required unconditionally by design: the config is a
+# tracked, always-present repo file, and the check fails closed on its
+# absence even once no openai pin remains. The
+# config side is parsed with python3's json module (the test-rules
+# baseURL extraction's precedent); the pins are extracted line-based
+# like every other check here, the frontmatter parse shared with the
+# roles-model identity check.
+OC_CONFIG="opencode/.config/opencode/opencode.json"
+OC_CONTINUE="bin/oc-continue"
+
+openai_config_models() { # file; prints the providers.openai.models keys, one per line
+	python3 - "$1" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+try:
+    with open(path, encoding="utf-8") as fh:
+        cfg = json.load(fh)
+except OSError as exc:
+    print(f"FAIL: {path}: cannot read the opencode config: {exc}")
+    sys.exit(1)
+except ValueError as exc:
+    print(f"FAIL: {path}: the opencode config is not valid JSON: {exc}")
+    sys.exit(1)
+models = None
+if isinstance(cfg, dict):
+    providers = cfg.get("providers")
+    if isinstance(providers, dict):
+        openai = providers.get("openai")
+        if isinstance(openai, dict):
+            models = openai.get("models")
+if not isinstance(models, dict) or not models:
+    print(f"FAIL: {path}: providers.openai.models is missing, empty, or not an object; the openai pin coverage check has no config side to match against")
+    sys.exit(1)
+for key in models:
+    print(key)
+PY
+}
+
+oc_continue_default_model() { # file; prints the DEFAULT_MODEL literal value
+	awk -F"'" '
+	/^DEFAULT_MODEL=/ {
+		n++
+		value = $2
+	}
+	END {
+		if (n != 1) {
+			printf "FAIL: %s:1: %d DEFAULT_MODEL assignment lines; exactly one single-quoted literal required\n", FILENAME, n + 0
+			exit 1
+		}
+		if (value == "") {
+			printf "FAIL: %s:1: the DEFAULT_MODEL literal is empty or not single-quoted\n", FILENAME
+			exit 1
+		}
+		print value
+	}' "$1"
+}
+
+check_openai_pin_config_coverage() {
+	local file model pin default_model key
+	local -A CONFIG_KEYS=()
+	command -v python3 >/dev/null || fail_at "$OC_CONFIG" 1 \
+		"python3 is not available; the config side of this check parses $OC_CONFIG with it"
+	assert_present "$OC_CONFIG"
+	assert_present "$OC_CONTINUE"
+	while IFS= read -r key; do
+		case "$key" in
+			FAIL:*) printf '%s\n' "$key"; exit 1 ;;
+		esac
+		CONFIG_KEYS["$key"]=1
+	done < <(openai_config_models "$OC_CONFIG")
+	while IFS= read -r file; do
+		model="$(frontmatter_model "$file")" || { printf '%s\n' "$model"; exit 1; }
+		case "$model" in
+			openai/*) ;;
+			*) continue ;;
+		esac
+		pin="${model#openai/}"
+		[[ -n "${CONFIG_KEYS[$pin]+x}" ]] || fail_at "$file" 1 \
+			"frontmatter model pin '$model' names no providers.openai.models key in $OC_CONFIG; add the config entry in the same change or re-pin"
+	done < <(git ls-files -- "$AGENTS_SCOPE" | grep -E '\.md$' | sort)
+	default_model="$(oc_continue_default_model "$OC_CONTINUE")" || { printf '%s\n' "$default_model"; exit 1; }
+	case "$default_model" in
+		openai/*)
+			pin="${default_model#openai/}"
+			[[ -n "${CONFIG_KEYS[$pin]+x}" ]] || fail_at "$OC_CONTINUE" 1 \
+				"DEFAULT_MODEL '$default_model' names no providers.openai.models key in $OC_CONFIG; add the config entry in the same change or re-pin"
+			;;
+	esac
+	echo "  11/13 openai pin config coverage: clean"
 }
 
 # Orchestration maintenance pin (AGENTTOOLS-6, the AGENTTOOLS-4 review's
 # DC-1 deferral): docs/orchestration.md maps the landed corpus contract
 # set, and its maintenance rule (a change that alters a documented
 # contract updates the document in the same change) is mechanical here
-# through two checks. Check 11 pins the section set: the exact H2 and H3
+# through two checks. Check 12 pins the section set: the exact H2 and H3
 # heading lines in order, compared against the manifest below (the
 # REPORT_SHAPE_HEADINGS idiom scaled up), so any heading addition,
 # removal, or rename fails until the manifest is deliberately updated in
-# the same change. Check 12 pins anchor liveness: every H3 contract
+# the same change. Check 13 pins anchor liveness: every H3 contract
 # block carries exactly one Anchor line, and every semicolon-separated
 # clause of each Anchor resolves through exactly one of three surfaces:
 # the grammar (skill and rule section forms, the charter rule-number
@@ -1433,7 +1546,7 @@ check_orchestration_sections() {
 				"heading $((i + 1)) is '${actual[i]}'; the manifest pins '${ORCH_SECTION_MANIFEST[i]}' in order; heading renames are deliberate paired edits of ORCH_SECTION_MANIFEST"
 		fi
 	done
-	echo " 11/12 orchestration section-set pin: clean"
+	echo " 12/13 orchestration section-set pin: clean"
 }
 
 check_orchestration_anchors() {
@@ -1480,7 +1593,7 @@ check_orchestration_anchors() {
 			resolve_anchor_clause "$ORCH_DOC" "$ln" "$clause"
 		done
 	done < <(extract_anchor_lines "$ORCH_DOC")
-	echo " 12/12 orchestration anchor liveness: clean"
+	echo " 13/13 orchestration anchor liveness: clean"
 }
 
 check_preflight() { # the structural basis every later check assumes
@@ -1509,9 +1622,10 @@ main() {
 	check_verifier_map_order
 	check_verify_recipe_pin
 	check_roles_model_identity
+	check_openai_pin_config_coverage
 	check_orchestration_sections
 	check_orchestration_anchors
-	echo "Corpus lint passed: 12 checks clean"
+	echo "Corpus lint passed: 13 checks clean"
 }
 
 main "$@"

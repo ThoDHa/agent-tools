@@ -1,6 +1,19 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "providers": {
+    "openai": {
+      "models": {
+        "gpt-6.3-astra": {
+          "name": "GPT-6.3 Astra"
+        },
+        "gpt-6.2-sol": {
+          "name": "GPT-6.2 Sol"
+        },
+        "gpt-6-luna": {
+          "name": "GPT-6 Luna"
+        }
+      }
+    },
     "thoai-local": {
       "package": "aisdk:@ai-sdk/openai-compatible",
       "name": "ThOAI Local GPU Server",
